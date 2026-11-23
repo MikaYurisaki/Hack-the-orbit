@@ -192,7 +192,7 @@ bridgeGroup.add(bridgeRing);
 let bridgeLabel = null;
 let bridgeLabelText = "";
 
-function updateBridgeLabel(text, camDist) {
+function updateBridgeLabel(text, camDist, back = false) {
   if (!text) {
     if (bridgeLabel) bridgeLabel.visible = false;
     return;
@@ -214,10 +214,11 @@ function updateBridgeLabel(text, camDist) {
   bridgeLabel.visible = true;
   bridgeLabel.position.copy(pos).addScaledVector(pos.clone().normalize(), Math.max(0.03, camDist * 0.018));
   bridgeLabel.scale.set(camDist * 0.15, camDist * 0.034, 1);
+  bridgeLabel.material.opacity = back ? 0.4 : 1;
 }
 
 const bridgePathGeo = new THREE.BufferGeometry();
-bridgePathGeo.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(48 * 3), 3));
+bridgePathGeo.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(640 * 3), 3));
 bridgePathGeo.setDrawRange(0, 0);
 const bridgePathLine = new THREE.Line(bridgePathGeo, new THREE.LineBasicMaterial({
   color: 0xffd18f, transparent: true, opacity: 1, blending: THREE.AdditiveBlending,
@@ -255,6 +256,57 @@ function getBridgeSprite(id, color) {
   return sp;
 }
 
+/* 两点之间沿球面走大圆弧，半径在两端之间过渡：星间链路和路由都贴球面，
+   不会像直线弦那样从球体里穿过去 */
+const ARC_SEG_ISL = 8;
+const ARC_SEG_PATH = 12;
+const _arcA = new THREE.Vector3();
+const _arcB = new THREE.Vector3();
+const _arcAxis = new THREE.Vector3();
+const _arcTmp = new THREE.Vector3();
+const _arcUp = new THREE.Vector3(0, 1, 0);
+
+function pushArc(out, a, b, steps = ARC_SEG_PATH, liftK = 0) {
+  const ra = a.length() || 1;
+  const rb = b.length() || 1;
+  _arcA.copy(a).divideScalar(ra);
+  _arcB.copy(b).divideScalar(rb);
+  const dot = Math.max(-1, Math.min(1, _arcA.dot(_arcB)));
+  const ang = Math.acos(dot);
+  if (ang < 1e-4) {
+    out.push(a.clone());
+    out.push(b.clone());
+    return out;
+  }
+  _arcAxis.crossVectors(_arcA, _arcB);
+  if (_arcAxis.lengthSq() < 1e-9) _arcAxis.crossVectors(_arcUp, _arcA).cross(_arcA);
+  _arcAxis.normalize();
+  // 抬升随跨度增长，短跳几乎平直，长跳拱成明显的弧；中段最高，两端仍落在卫星上
+  const lift = Math.min(0.06, ang * liftK);
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const r = ra + (rb - ra) * t + Math.sin(Math.PI * t) * lift;
+    _arcTmp.copy(_arcA).applyAxisAngle(_arcAxis, ang * t).multiplyScalar(r);
+    out.push(_arcTmp.clone());
+  }
+  return out;
+}
+
+/* 点是否被地球挡住（用于把背面的锁定圈压暗，避免看起来浮在球里） */
+const _occV = new THREE.Vector3();
+const _occDir = new THREE.Vector3();
+function occludedByEarth(p) {
+  const c = camera.position;
+  _occDir.copy(p).sub(c);
+  const len = _occDir.length();
+  if (len < 1e-6) return false;
+  _occDir.divideScalar(len);
+  const t = -c.dot(_occDir);
+  if (t <= 0 || t >= len) return false;
+  _occV.copy(c).addScaledVector(_occDir, t);
+  return _occV.length() < 0.998;
+}
+
 function rebuildBridgeISLEdges() {
   const key = topology ? `${topology.orbit}:${(topology.edges || []).length}` : "none";
   if (key === bridgeIslKey) return;
@@ -269,7 +321,9 @@ function rebuildBridgeISLEdges() {
   if (!topology || !topology.edges || !topology.edges.length) return;
   bridgeIslEdges = topology.edges.map((e) => [e.a, e.b]);
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(bridgeIslEdges.length * 6), 3));
+  const verts = bridgeIslEdges.length * ARC_SEG_ISL * 2 * 3;
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(verts), 3));
+  geo.setDrawRange(0, 0);
   bridgeIsl = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({
     color: 0x63b6dd, transparent: true, opacity: 0.34,
   }));
@@ -394,42 +448,53 @@ function renderBridgeScene(view) {
 
   if (bridgeIsl) {
     const arr = bridgeIsl.geometry.attributes.position.array;
+    const cap = arr.length;
     let k = 0;
+    const buf = [];
     for (const [ia, ib] of bridgeIslEdges) {
       const pa = bridgePositions.get(ia);
       const pb = bridgePositions.get(ib);
-      if (!pa || !pb) {
-        const q = pa || pb || new THREE.Vector3();
-        for (let i = 0; i < 2; i++) { arr[k++] = q.x; arr[k++] = q.y; arr[k++] = q.z; }
-        continue;
+      if (!pa || !pb) continue;
+      buf.length = 0;
+      pushArc(buf, pa, pb, ARC_SEG_ISL);
+      for (let i = 0; i < buf.length - 1 && k + 6 <= cap; i++) {
+        const p = buf[i];
+        const q = buf[i + 1];
+        arr[k++] = p.x; arr[k++] = p.y; arr[k++] = p.z;
+        arr[k++] = q.x; arr[k++] = q.y; arr[k++] = q.z;
       }
-      arr[k++] = pa.x; arr[k++] = pa.y; arr[k++] = pa.z;
-      arr[k++] = pb.x; arr[k++] = pb.y; arr[k++] = pb.z;
     }
     bridgeIsl.geometry.attributes.position.needsUpdate = true;
+    bridgeIsl.geometry.setDrawRange(0, k / 3);
     bridgeIsl.material.opacity = sel ? 0.07 : 0.34;
   }
 
   if (sel && bridgePositions.has(sel)) {
+    const selPos = bridgePositions.get(sel);
+    const back = occludedByEarth(selPos);
     bridgeRing.visible = true;
-    bridgeRing.position.copy(bridgePositions.get(sel));
+    bridgeRing.position.copy(selPos);
     const pulse = 1 + Math.sin(performance.now() / 330) * 0.13;
     bridgeRing.scale.setScalar(dotSize * 5.2 * pulse);
+    bridgeRing.material.opacity = back ? 0.32 : 1;
   } else {
     bridgeRing.visible = false;
   }
-  updateBridgeLabel(sel || "", camDist);
+  updateBridgeLabel(sel || "", camDist, sel && bridgePositions.get(sel) ? occludedByEarth(bridgePositions.get(sel)) : false);
 
+  // 路由也走弧线：地面站 → 逐跳 → 目标星
   const pts = [];
   if (path.length) {
-    pts.push(gsPosition.clone());
+    let prev = gsPosition.clone();
     for (const id of path) {
       const p = bridgePositions.get(id);
-      if (p) pts.push(p.clone());
+      if (!p) continue;
+      pushArc(pts, prev, p, ARC_SEG_PATH, 0.22);
+      prev = p;
     }
   }
   const arr2 = bridgePathGeo.attributes.position.array;
-  const n = Math.min(pts.length, 48);
+  const n = Math.min(pts.length, arr2.length / 3);
   for (let i = 0; i < n; i++) {
     arr2[i * 3] = pts[i].x;
     arr2[i * 3 + 1] = pts[i].y;
@@ -1110,6 +1175,7 @@ function updateTrackLine() {
     trackLine.geometry.dispose();
     trackLine.material.dispose();
   }
+  trackLine = null;
   if (!track.length) return;
   const pts = track.map((p) => toScene(p)).filter((p) => Number.isFinite(p.x));
   const hex = orbitColor(activeOrbit).replace("#", "0x");
@@ -1118,6 +1184,8 @@ function updateTrackLine() {
     new THREE.LineDashedMaterial({ color: Number(hex), dashSize: 0.09, gapSize: 0.06, transparent: true, opacity: 0.8 })
   );
   trackLine.computeLineDistances();
+  // 定时刷新会重建这条线，必须跟着当前视图决定显隐，否则会漏进指挥中心
+  trackLine.visible = document.body.dataset.view !== "bridge";
   scene.add(trackLine);
 }
 
