@@ -1,0 +1,127 @@
+# Hack the Orbit · 空天地一体化卫星网络安全靶场
+
+**Link-in-the-loop satellite cyber range.** 轨道几何不是动画背景，而是位于每一包数据的必经路径上。
+
+一个**链路在环**的星地网络安全教学靶场原型：链路代理按实时解算的斜距、仰角、多普勒、AOS/LOS 和星间路由注入时延、丢包与真断链，同一份计算结果同时驱动靶标生命周期和 Web 态势。
+
+在线演示：<http://119.45.187.186:18080/>
+
+![欢迎页：卫星态势与遥测](docs/screenshots/welcome.png)
+
+M3 在 M2 的 LEO 星座互联之上，完成了两件关键事：
+
+1. **MEO/GEO 也是多星星座**，三种轨道共 44 颗星；
+2. **每颗星对应一道独立靶场题**，共 44 个独立 flag、会话与判分记录。切题不是换一个标签，而是真的改变目标星、ISL 路由、靶标实例和 flag。
+
+## 界面
+
+前端为两个独立视图，顶栏 Tab 或 URL hash（`#welcome` / `#attack`）可切换：
+
+- **态势总览**：3D 地球、星座与 ISL 网格、当前路由高亮、链路遥测（仰角/斜距/时延/多普勒/AOS-LOS）、星座-题目映射、三轨道对比。
+- **攻击终端**：目标锁定 HUD（目标星/载荷/路由/跳数/单程时延/链路状态）+ 四步解题流程（建立身份 → 锁定目标 → 接入星座 → 提交 FLAG）+ 终端日志与题目进度。
+
+![攻击终端：目标锁定与提交面板](docs/screenshots/attack-console.png)
+
+## 当前能力
+
+- **三种轨道、44 颗星**：LEO 32 星（真实 ISS TLE/SGP4 派生，4 面 × 8 星）；MEO 8 星（2 面 × 4 星，解析圆轨道）；GEO 4 星（不同经度中继星）。三者共用同一套 `metrics()` 与链路代理。
+- **星间激光链路（ISL）**：面内环形链路 + 相邻面同相位跨面链路；按各轨道真实几何和距离上限动态判定可用性，Dijkstra 求最小时延路径。
+- **一星一题映射**：每颗星有唯一 challenge slug（`L01-01`、`M01-03`、`G04` 等）、独立动态 flag、独立判分。选题后自动切到该星所在轨道，并高亮「地面站 → 接入星 → ISL 中继 → 目标星」的完整路径。
+- **五类载荷题型**：
+  1. 地面站命令注入与明文遥测（GS-CMD）
+  2. CCSDS 帧长度有符号解析溢出（CCSDS）
+  3. 星载认证弱 PRNG 令牌预测（AUTH）
+  4. 导航电文弱校验与序列预测（NAV）
+  5. 星间路由度量符号注入（ISL）
+- **按会话链路仿真**：每支队伍一条 asyncio TCP 代理；每包数据按星地斜距 + ISL 各跳传播与处理时延注入时延，丢包按跳数累乘；卫星低于最低仰角时直接断开连接。
+- **过境切换与状态检查点**：按仰角选出当前接入星（带滞回与最短驻留）。切换时旧 TCP 连接断开，重新计算 ISL 路由，并保存会话检查点；重连后靶标恢复同一道题的会话状态。
+- **服务端权威判分**：按 `(队伍, 卫星题目)` 独立生成 HMAC 动态 flag；数据库只存哈希；提示扣分、按题重置、事件审计全部在服务端。
+- **Web 态势**：Three.js 3D 地球（真实纹理、夜光、云层、大气辉光、星空），可拖拽旋转/滚轮缩放；卫星按载荷着色，ISL 网格、高亮路由路径与流动光点；一星一题面板、跳数/ISL 时延/端到端单程时延、切换倒计时、三轨道同屏对比。纹理与依赖全部本地化，离线可用。
+- **教师端**：队伍进度汇总、AOS/LOS/切换事件审计、成绩 CSV 导出（UTF-8 BOM，Excel 可直接打开）。
+
+## 快速启动
+
+需要 Python 3.10+。首次运行会尝试拉取 CelesTrak TLE；拉不到时自动回退到仓库内的 `data/iss.tle` 缓存，离线也能跑。
+
+```bash
+git clone git@github.com:MikaYurisaki/Hack-the-orbit.git
+cd Hack-the-orbit
+
+python -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 18080
+```
+
+Windows 下把 `.venv/bin/` 换成 `.venv\Scripts\`。打开 <http://127.0.0.1:18080/>。
+
+> 靶场默认只生成到本地可用的 `nc 127.0.0.1 <端口>` 连接命令。部署到公网时设置 `RANGE_PUBLIC_HOST` 为服务器地址，否则选手拿到的命令不可用。
+
+### 课堂加速演示
+
+```bash
+RANGE_SIM_SPEED=3 \
+RANGE_SIM_START_ISO=2026-11-23T10:30:00Z \
+.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 18080
+```
+
+这组参数下 LEO 接入星立即可见，约 25 秒后发生一次真实的接入星切换；切换前后目标载荷星与 ISL 路由会同步重算。`RANGE_SIM_START_ISO` 固定仿真起点，便于复现；`RANGE_SIM_SPEED` 把真实 1 秒映射为 3 秒仿真时间。重启服务即可重置演示窗口。
+
+## 环境变量
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `RANGE_SIM_SPEED` | `1` | 仿真时间倍率 |
+| `RANGE_SIM_START_ISO` | 空 | 固定仿真起始时刻，ISO 8601 |
+| `RANGE_ACTIVE_ORBIT` | `leo` | 启动时激活的轨道 |
+| `RANGE_PUBLIC_HOST` | `127.0.0.1` | 页面展示给选手的 nc 地址，公网部署必须改为服务器地址 |
+| `RANGE_FLAG_SECRET` | 本地演示值 | 动态 flag HMAC 密钥，生产必须覆盖 |
+
+## 主要接口
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/api/health` | 健康检查、星座与题库规模 |
+| GET | `/api/link?token=...` | 队伍当前链路参数、目标星与 AOS/LOS |
+| GET | `/api/orbits` | 三轨道同屏数据 |
+| GET | `/api/topology?orbit=leo` | 指定轨道的节点、ISL 与星-题映射 |
+| POST | `/api/orbit` | 切换当前链路轨道 |
+| GET | `/api/track?orbit=leo` | 轨道地面轨迹 |
+| GET | `/api/challenges` | 44 道题（按轨道分组） |
+| POST | `/api/team` | 创建队伍，分配代理端口与全题 flag |
+| POST | `/api/challenge` | 切换目标星 / 靶题（自动切轨道） |
+| POST | `/api/submit` | 提交指定题 flag |
+| POST | `/api/hint` | 获取指定题提示并扣分 |
+| POST | `/api/reset` | 重置指定题并作废旧 flag |
+| GET | `/api/state?token=...` | 队伍进度与事件 |
+| GET | `/api/events?limit=50` | 审计事件 |
+| GET | `/api/teacher/summary` | 教师端汇总 |
+| GET | `/api/teacher/export.csv` | 教师端成绩导出 |
+| WS | `/ws` | 态势与全轨道参数推送 |
+
+链路代理端口：`19000 + 队伍ID`。防火墙需放行 `18080` 与 `19000-19020`。
+
+## 目录
+
+```
+app/config.py       轨道/星座/端口/仿真参数
+app/challenges.py   44 道题注册表（星-题映射）
+app/orbit.py        唯一的物理真相源（SGP4 + 解析轨道 + ISL 路由）
+app/link_proxy.py   每会话用户态链路代理（星地 + 多跳 ISL）
+app/target.py       五类载荷靶标服务
+app/main.py         FastAPI 控制面与判分
+static/             Web 态势与攻击终端（Three.js 已本地化，离线可用）
+docs/               演示脚本、实验手册
+docs/screenshots/   README 页面截图
+tests/              端到端集成测试（含过境切换测试）
+```
+
+## 范围说明
+
+这是**链路/协议级数字孪生**，不是射频仿真。轨道与链路损伤在软件层真实作用于数据流，但不模拟调制解调、天线方向图或 SDR 半实物。真 SDR 接入是后续扩展方向。
+
+## 文档与测试
+
+- `docs/演示脚本.md`：5 分钟现场演示流程（含过境切换）
+- `docs/实验手册_v0.1.md`：题型教学说明、writeup 与修复建议
+- `tests/integration_test.py`：三轨道、一星一题、五类载荷与判分闭环
+- `tests/handover_test.py`：跨过境的会话检查点迁移回归测试

@@ -1,0 +1,257 @@
+"""端到端回归测试：三轨道多星座 + 一星一题 + 五类载荷 + 判分闭环。
+
+用法：
+    python tests/integration_test.py [BASE_URL]
+
+默认 BASE_URL=http://127.0.0.1:18080。需要先启动服务。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import socket
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:18080"
+HOST = "127.0.0.1" if "127.0.0.1" in BASE or "localhost" in BASE else BASE.split("//")[1].split(":")[0]
+
+
+def api(path: str, data: dict | None = None) -> dict:
+    body = json.dumps(data).encode() if data is not None else None
+    req = urllib.request.Request(
+        BASE + path, data=body, headers={"Content-Type": "application/json"}
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.load(resp)
+
+
+def drain(sock: socket.socket, wait: float = 1.0) -> str:
+    sock.settimeout(wait)
+    out = b""
+    try:
+        while True:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            out += chunk
+    except Exception:
+        pass
+    return out.decode("utf-8", "ignore")
+
+
+def connect(port: int) -> tuple[socket.socket, str]:
+    sock = socket.create_connection((HOST, port), timeout=15)
+    return sock, drain(sock, 1.2)
+
+
+def run(port: int, commands: list[str]) -> str:
+    sock, out = connect(port)
+    for cmd in commands:
+        sock.sendall((cmd + "\n").encode())
+        time.sleep(0.25)
+        out += drain(sock, 1.0)
+    sock.close()
+    return out
+
+
+def submit(token: str, flag: str, slug: str) -> dict:
+    return api("/api/submit", {"token": token, "flag": flag, "challenge": slug})
+
+
+def select(token: str, slug: str) -> dict:
+    return api("/api/challenge", {"token": token, "slug": slug})
+
+
+def wait_target(token: str, slug: str, orbit: str, timeout: int = 12) -> dict:
+    deadline = time.time() + timeout
+    latest = {}
+    while time.time() < deadline:
+        latest = api(f"/api/link?token={urllib.parse.quote(token)}")
+        if latest.get("orbit") == orbit and latest.get("target_satellite_id") == slug:
+            return latest
+        time.sleep(0.4)
+    raise AssertionError(f"target {slug}@{orbit} not reflected in link: {latest}")
+
+
+def flag_from_text(text: str) -> str | None:
+    m = re.search(r"SATCTF\{[0-9A-F]+\}", text)
+    return m.group(0) if m else None
+
+
+def solve_ground(port: int) -> str | None:
+    for _ in range(5):
+        out = run(port, ["TELEMETRY", "SCAN", "EXEC cat /tmp/satellite_flag.txt"])
+        flag = flag_from_text(out)
+        if flag:
+            return flag
+    return None
+
+
+def solve_ccsds(port: int) -> str | None:
+    for _ in range(5):
+        out = run(port, ["SPEC", "TM", "TC 08 23 C1 00 FF FF"])
+        m = re.search(r"dump \(hex\): ([0-9a-f ]+)", out)
+        if m:
+            raw = bytes.fromhex(m.group(1).replace(" ", ""))
+            return raw.split(b"\x00")[0].decode().split(":", 1)[1]
+    return None
+
+
+def solve_weak_prng(port: int) -> str | None:
+    modulus, multiplier, increment = 1 << 32, 1103515245, 12345
+    for _ in range(5):
+        sock, out = connect(port)
+        sock.sendall(b"TOKEN\n")
+        time.sleep(0.4)
+        out += drain(sock, 2.0)
+        m = re.search(r"TOKEN (\d+) (\d+)", out)
+        if not m:
+            sock.close()
+            continue
+        t1, t2 = map(int, m.groups())
+        x1 = None
+        for low in range(1 << 16):
+            cand = (t1 << 16) | low
+            if ((multiplier * cand + increment) % modulus) >> 16 == t2:
+                x1 = cand
+                break
+        if x1 is None:
+            sock.close()
+            continue
+        x2 = (multiplier * x1 + increment) % modulus
+        prediction = ((multiplier * x2 + increment) % modulus) >> 16
+        sock.sendall(f"AUTH {prediction}\n".encode())
+        time.sleep(0.4)
+        out += drain(sock, 2.0)
+        sock.close()
+        flag = flag_from_text(out)
+        if flag:
+            return flag
+    return None
+
+
+def solve_nav(port: int) -> str | None:
+    for _ in range(5):
+        sock, out = connect(port)
+        sock.sendall(b"EPH\n")
+        time.sleep(0.4)
+        out += drain(sock, 2.0)
+        m = re.search(r"EPH 2 seq=(\d+) crc=(\d+)", out)
+        if m:
+            seq, crc = m.groups()
+            sock.sendall(f"SPOOF {seq} {crc}\n".encode())
+            time.sleep(0.4)
+            out += drain(sock, 2.0)
+        sock.close()
+        flag = flag_from_text(out)
+        if flag:
+            return flag
+    return None
+
+
+def solve_isl(port: int) -> str | None:
+    for _ in range(5):
+        out = run(port, ["TOPO", "ROUTE GW TGT", "LINK R2 TGT FF", "DUMP"])
+        flag = flag_from_text(out)
+        if flag:
+            return flag
+    return None
+
+
+def main() -> None:
+    health = api("/api/health")
+    assert health["ok"], health
+    assert set(health["orbits"]) == {"leo", "meo", "geo"}, health
+    assert health["satellites"] == {"leo": 32, "meo": 8, "geo": 4}, health
+    assert health["challenges"] == 44, health
+    print("[PASS] health: 3 orbits / 44 satellites / 44 challenges")
+
+    all_challenges = api("/api/challenges")
+    assert len(all_challenges) == 44, len(all_challenges)
+    assert len({c["slug"] for c in all_challenges}) == 44
+    assert {c["family"] for c in all_challenges} == {
+        "ground-station", "ccsds-overflow", "weak-prng", "nav-spoof", "isl-route"
+    }
+    print("[PASS] challenge registry: one unique challenge per satellite")
+
+    team = api("/api/team", {"name": "regression"})
+    token, port = team["token"], team["proxy_port"]
+
+    # 星-题映射：切题即切换目标星、轨道与 ISL 路径。
+    targets = {}
+    for slug, orbit in (("L01-01", "leo"), ("L02-01", "leo"), ("M01-01", "meo"), ("G01", "geo")):
+        select(token, slug)
+        link = wait_target(token, slug, orbit)
+        targets[slug] = link["target_satellite_id"]
+        if orbit == "leo":
+            assert len(link["satellites"]) == 32, len(link["satellites"])
+        elif orbit == "meo":
+            assert len(link["satellites"]) == 8, len(link["satellites"])
+        else:
+            assert len(link["satellites"]) == 4, len(link["satellites"])
+    assert len(set(targets.values())) >= 3, targets
+    print(f"[PASS] per-satellite target mapping across orbits: {targets}")
+
+    # 五类载荷均可通过真实链路代理取回本星独立 flag 并判分。
+    cases = [
+        ("G02", "geo", solve_ground, "ground-station"),
+        ("G03", "geo", solve_ccsds, "ccsds-overflow"),
+        ("G04", "geo", solve_weak_prng, "weak-prng"),
+        ("G01", "geo", solve_nav, "nav-spoof"),
+        ("M01-03", "meo", solve_isl, "isl-route"),
+    ]
+    flags = {}
+    for slug, orbit, solver, family in cases:
+        select(token, slug)
+        wait_target(token, slug, orbit)
+        flag = solver(port)
+        assert flag, f"challenge {slug} ({family}) flag not received through link proxy"
+        result = submit(token, flag, slug)
+        assert result["correct"], (slug, result)
+        flags[slug] = flag
+        print(f"[PASS] {slug} {family}: flag through proxy + judging")
+
+    cross = submit(token, flags["G02"], "G03")
+    assert cross["correct"] is False, "flag must be bound to one satellite challenge"
+    print("[PASS] flags are isolated per satellite")
+
+    st = api("/api/state?token=" + token)
+    assert st["team"]["score"] == 500, st["team"]
+    assert all(c["solved"] for c in st["challenges"] if c["slug"] in flags), st["challenges"]
+    print("[PASS] per-satellite progress and total score")
+
+    hint = api("/api/hint", {"token": token, "challenge": "G03"})
+    assert hint["hint_used"] == 1 and hint["penalty"] == 20, hint
+    reset = api("/api/reset", {"token": token, "challenge": "G03"})
+    assert reset["ok"], reset
+    assert submit(token, flags["G03"], "G03")["correct"] is False
+    print("[PASS] hint penalty and old flag invalidation after reset")
+
+    # LEO 星座与 ISL 网格。
+    api("/api/orbit", {"orbit": "leo"})
+    link = api("/api/link")
+    assert link["orbit"] == "leo" and link["satellite_id"], link
+    assert len(link["satellites"]) == 32, len(link["satellites"])
+    assert link["handover_seq"] >= 1, link
+    topo = api("/api/topology?orbit=leo")
+    assert len(topo["nodes"]) == 32 and len(topo["edges"]) == 64, topo
+    meo_topo = api("/api/topology?orbit=meo")
+    geo_topo = api("/api/topology?orbit=geo")
+    assert len(meo_topo["nodes"]) == 8 and len(geo_topo["nodes"]) == 4
+    print(f"[PASS] multi-orbit mesh: LEO 32/64, MEO {len(meo_topo['nodes'])}, GEO {len(geo_topo['nodes'])}")
+
+    summary = api("/api/teacher/summary")
+    assert summary["teams"] >= 1 and summary["challenges"] == 44, summary
+    csv_text = urllib.request.urlopen(BASE + "/api/teacher/export.csv", timeout=15).read().decode("utf-8-sig")
+    assert csv_text.splitlines()[0].startswith("team_id,team_name,challenge"), csv_text[:200]
+    print("[PASS] teacher summary and CSV export")
+
+    print("\nALL TESTS PASSED")
+
+
+if __name__ == "__main__":
+    main()

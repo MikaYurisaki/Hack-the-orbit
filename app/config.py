@@ -1,0 +1,270 @@
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA_DIR = ROOT / "data"
+FLAGS_DIR = ROOT / "flags"
+DB_PATH = ROOT / "data" / "range.db"
+STATIC_DIR = ROOT / "static"
+
+# 地面站：西安
+GS_LAT_DEG = 34.3416
+GS_LON_DEG = 108.9398
+GS_ALT_KM = 0.4
+
+# 最低可用仰角。具体值由各轨道定义覆盖。
+MIN_ELEV_DEG = 10.0
+
+# S 波段上行频率，用于多普勒解算
+UPLINK_FREQ_HZ = 2.2e9
+
+# 仿真时间加速倍率。教学演示可设为 5，让一次 LEO 过境在约一分半内完成。
+SIM_SPEED = float(os.environ.get("RANGE_SIM_SPEED", "1"))
+
+# 固定仿真起始时刻（ISO 8601）。用于可复现的演示与测试。
+SIM_START_ISO = os.environ.get("RANGE_SIM_START_ISO", "")
+
+SPEED_OF_LIGHT_KM_S = 299792.458
+EARTH_RADIUS_KM = 6378.137
+EARTH_MU_KM3_S2 = 398600.4418
+EARTH_ROTATION_RAD_S = 7.2921150e-5
+
+# 每队伍的链路代理起始端口
+PROXY_PORT_BASE = 19000
+
+# 演示页面展示的公网地址，部署时可覆盖
+SERVER_PUBLIC_HOST = os.environ.get("RANGE_PUBLIC_HOST", "127.0.0.1")
+TARGET_HOST = "127.0.0.1"
+
+# 五类载荷靶标服务端口。每一类服务承载多颗卫星的独立题目实例。
+TARGET_PORTS = {
+    "ground-station": 17001,
+    "ccsds-overflow": 17002,
+    "weak-prng": 17003,
+    "nav-spoof": 17004,
+    "isl-route": 17005,
+}
+
+# 链路代理参数
+BANDWIDTH_BYTES_PER_SEC = 8192
+CHUNK_SIZE = 1024
+
+# 动态 flag 签名密钥，生产环境应从环境变量注入
+FLAG_SECRET = os.environ.get("RANGE_FLAG_SECRET", "m1-local-demo-secret-change-me")
+
+# 默认展示轨道，可用 RANGE_ACTIVE_ORBIT 覆盖
+DEFAULT_ORBIT = os.environ.get("RANGE_ACTIVE_ORBIT", "leo")
+
+FAMILY_LABELS = {
+    "ground-station": "GS-CMD",
+    "ccsds-overflow": "CCSDS",
+    "weak-prng": "AUTH",
+    "nav-spoof": "NAV",
+    "isl-route": "ISL",
+}
+
+FAMILY_COLORS = {
+    "ground-station": "#5dcaa5",
+    "ccsds-overflow": "#ffd166",
+    "weak-prng": "#7ab8ff",
+    "nav-spoof": "#c792ea",
+    "isl-route": "#ff8f70",
+}
+
+# 轨道定义。LEO 用真实 TLE/SGP4；MEO 用解析圆轨道；GEO 用固定经度轨道。
+# 三个轨道都拥有多颗卫星，且每颗卫星对应一个独立靶场题实例。
+ORBIT_DEFS: dict[str, dict] = {
+    "leo": {
+        "label": "LEO · Starlink 式 4×8 星座",
+        "short": "LEO",
+        "mode": "sgp4",
+        "min_elev_deg": 10.0,
+        "loss_floor": 0.01,
+        "loss_slope": 0.08,
+        "color": "#2f8f6b",
+        "note": "真实 TLE 驱动，32 颗星 / 4 个轨道面，过境只有几分钟，LOS 后必须等待下一圈。",
+        "constellation": {
+            "planes": 4,
+            "sats_per_plane": 8,
+            "family_by_plane": ["ground-station", "ccsds-overflow", "weak-prng", "isl-route"],
+            "isl_max_range_km": 6800.0,
+            "isl_processing_ms": 0.35,
+            "isl_loss_per_hop": 0.004,
+        },
+    },
+    "meo": {
+        "label": "MEO · 导航星座 2×4",
+        "short": "MEO",
+        "mode": "circular",
+        "alt_km": 20200.0,
+        "inclination_deg": 55.0,
+        "raan_deg": 75.0,
+        "phase_deg": 210.0,
+        "epoch": "2026-11-23T00:00:00Z",
+        "min_elev_deg": 5.0,
+        "loss_floor": 0.005,
+        "loss_slope": 0.03,
+        "color": "#7a5cc4",
+        "note": "典型导航星座高度，8 颗星分两轨道面，约 12 小时一圈，可见窗口长，传播时延明显高于 LEO。",
+        "constellation": {
+            "planes": 2,
+            "sats_per_plane": 4,
+            "raan_step_deg": 90.0,
+            "phase_step_deg": 45.0,
+            "family_cycle": ["nav-spoof", "weak-prng", "isl-route", "ccsds-overflow"],
+            "isl_max_range_km": 46000.0,
+            "isl_processing_ms": 0.8,
+            "isl_loss_per_hop": 0.002,
+        },
+    },
+    "geo": {
+        "label": "GEO · 中继星座 4 星",
+        "short": "GEO",
+        "mode": "fixed_longitude",
+        "alt_km": 35786.0,
+        "min_elev_deg": 5.0,
+        "loss_floor": 0.002,
+        "loss_slope": 0.01,
+        "color": "#c47a1e",
+        "note": "4 颗不同经度的中继星，对西安近乎恒定可见，单程传播时延约 120ms，与 LEO 的切换体验完全不同。",
+        "constellation": {
+            "longitudes_deg": [75.0, 105.0, 135.0, 165.0],
+            "family_cycle": ["nav-spoof", "ground-station", "ccsds-overflow", "weak-prng"],
+            "isl_max_range_km": 85000.0,
+            "isl_processing_ms": 1.2,
+            "isl_loss_per_hop": 0.001,
+        },
+    },
+}
+
+# 兼容旧配置引用
+LEO_PLANES = ORBIT_DEFS["leo"]["constellation"]["planes"]
+LEO_SATS_PER_PLANE = ORBIT_DEFS["leo"]["constellation"]["sats_per_plane"]
+PAYLOAD_SLUGS = tuple(FAMILY_LABELS)
+PAYLOAD_LABELS = FAMILY_LABELS
+PAYLOAD_COLORS = FAMILY_COLORS
+ISL_MAX_RANGE_KM = ORBIT_DEFS["leo"]["constellation"]["isl_max_range_km"]
+ISL_HOP_PROCESSING_MS = ORBIT_DEFS["leo"]["constellation"]["isl_processing_ms"]
+ISL_LOSS_PER_HOP = ORBIT_DEFS["leo"]["constellation"]["isl_loss_per_hop"]
+
+
+def _family_for(key: str, plane: int, slot: int, index: int) -> str:
+    c = ORBIT_DEFS[key]["constellation"]
+    if key == "leo":
+        return c["family_by_plane"][plane % len(c["family_by_plane"])]
+    cycle = c["family_cycle"]
+    return cycle[index % len(cycle)]
+
+
+def build_constellation(key: str) -> list[dict]:
+    """构建指定轨道的多星清单。每颗星有一个独立 challenge slug。"""
+    definition = ORBIT_DEFS[key]
+    c = definition["constellation"]
+    specs: list[dict] = []
+
+    if definition["mode"] == "sgp4":
+        for plane in range(c["planes"]):
+            for slot in range(c["sats_per_plane"]):
+                index = plane * c["sats_per_plane"] + slot
+                family = _family_for(key, plane, slot, index)
+                specs.append({
+                    "id": f"L{plane + 1:02d}-{slot + 1:02d}",
+                    "label": f"P{plane + 1}-S{slot + 1}",
+                    "plane": plane,
+                    "slot": slot,
+                    "raan_offset_deg": plane * (360.0 / c["planes"]),
+                    "ma_offset_deg": slot * (360.0 / c["sats_per_plane"]),
+                    "family": family,
+                    "payload": family,
+                    "payload_label": FAMILY_LABELS[family],
+                    "color": FAMILY_COLORS[family],
+                })
+    elif definition["mode"] == "circular":
+        for plane in range(c["planes"]):
+            for slot in range(c["sats_per_plane"]):
+                index = plane * c["sats_per_plane"] + slot
+                family = _family_for(key, plane, slot, index)
+                specs.append({
+                    "id": f"M{plane + 1:02d}-{slot + 1:02d}",
+                    "label": f"MP{plane + 1}-S{slot + 1}",
+                    "plane": plane,
+                    "slot": slot,
+                    "raan_offset_deg": plane * c["raan_step_deg"],
+                    "ma_offset_deg": slot * c["phase_step_deg"] + plane * c["phase_step_deg"] / 2.0,
+                    "family": family,
+                    "payload": family,
+                    "payload_label": FAMILY_LABELS[family],
+                    "color": FAMILY_COLORS[family],
+                })
+    elif definition["mode"] == "fixed_longitude":
+        for slot, lon in enumerate(c["longitudes_deg"]):
+            family = _family_for(key, 0, slot, slot)
+            specs.append({
+                "id": f"G{slot + 1:02d}",
+                "label": f"RELAY-{slot + 1:02d}",
+                "plane": 0,
+                "slot": slot,
+                "lon_deg": lon,
+                "family": family,
+                "payload": family,
+                "payload_label": FAMILY_LABELS[family],
+                "color": FAMILY_COLORS[family],
+            })
+    else:
+        raise ValueError(f"unsupported orbit mode: {definition['mode']}")
+    return specs
+
+
+CONSTELLATIONS: dict[str, list[dict]] = {
+    key: build_constellation(key) for key in ORBIT_DEFS
+}
+
+LEO_CONSTELLATION = CONSTELLATIONS["leo"]
+
+
+def build_isl_edges(key: str) -> list[dict]:
+    """面内环形链路 + 相邻面同相位跨面链路。"""
+    specs = CONSTELLATIONS[key]
+    by_plane: dict[int, list[dict]] = {}
+    for s in specs:
+        by_plane.setdefault(s["plane"], []).append(s)
+    planes = [by_plane[p] for p in sorted(by_plane)]
+    edges: list[dict] = []
+    for group in planes:
+        for i, a in enumerate(group):
+            b = group[(i + 1) % len(group)]
+            edges.append({"a": a["id"], "b": b["id"], "kind": "intra"})
+    for i in range(len(planes) - 1):
+        for a, b in zip(planes[i], planes[i + 1]):
+            edges.append({"a": a["id"], "b": b["id"], "kind": "inter"})
+    # LEO 四面包成环；MEO 两面之间已有跨面链路，不再重复连接首尾。
+    if len(planes) > 2:
+        for a, b in zip(planes[-1], planes[0]):
+            edges.append({"a": a["id"], "b": b["id"], "kind": "inter"})
+    return edges
+
+
+ISL_EDGES: dict[str, list[dict]] = {
+    key: build_isl_edges(key) for key in ORBIT_DEFS
+}
+
+# 每类载荷的默认入口星，用于兼容旧版 family slug 选择。
+DEFAULT_CHALLENGE_BY_FAMILY: dict[str, str] = {}
+for _key, _specs in CONSTELLATIONS.items():
+    for _s in _specs:
+        DEFAULT_CHALLENGE_BY_FAMILY.setdefault(_s["family"], _s["id"])
+
+LEGACY_SLUG_TO_FAMILY = {
+    "ground-station": "ground-station",
+    "ccsds-overflow": "ccsds-overflow",
+    "weak-prng": "weak-prng",
+    "nav-spoof": "nav-spoof",
+    "isl-route": "isl-route",
+}
+
+# 切换滞回：当前服务星仍可见、且没有明显更优候选时不切换，避免仰角抖动导致乒乓。
+HANDOVER_HYSTERESIS_DEG = 6.0
+HANDOVER_MIN_DWELL_SEC = 45.0
+
+# 过境切换后，靶标会话检查点的保留时间（真实秒）。
+CHECKPOINT_TTL_SEC = 1800

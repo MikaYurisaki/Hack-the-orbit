@@ -1,0 +1,755 @@
+"""控制面：FastAPI + SQLite + WebSocket。
+
+服务端是唯一可信状态源：轨道物理、队伍、按卫星独立动态 flag、判分、
+提示扣分、重置、事件审计。每颗卫星一道题，切题即改变目标星与 ISL 路径。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import hashlib
+import hmac
+import io
+import secrets
+import sqlite3
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import challenges, config
+from .challenges import DEFAULT_BY_FAMILY, ORDERED, REGISTRY, resolve
+from .link_proxy import LinkProxy
+from .orbit import ConstellationEngine
+from .target import TargetService, flag_path
+
+DB: sqlite3.Connection | None = None
+ORBITS: dict[str, ConstellationEngine] = {}
+ACTIVE_ORBIT = config.DEFAULT_ORBIT
+PROXY: LinkProxy | None = None
+TARGETS: TargetService | None = None
+STATE: dict = {
+    "current": {}, "events": {}, "all": {}, "active": ACTIVE_ORBIT,
+    "_visible": {}, "_handover_seq": {},
+}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS teams (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  token TEXT NOT NULL UNIQUE,
+  port INTEGER NOT NULL,
+  score INTEGER NOT NULL DEFAULT 0,
+  hint_used INTEGER NOT NULL DEFAULT 0,
+  solved INTEGER NOT NULL DEFAULT 0,
+  flag_hash TEXT NOT NULL,
+  active_challenge TEXT NOT NULL DEFAULT 'L01-01',
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS challenges (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  slug TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  port INTEGER NOT NULL,
+  family TEXT NOT NULL DEFAULT '',
+  orbit TEXT NOT NULL DEFAULT '',
+  satellite_id TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS progress (
+  team_id INTEGER NOT NULL,
+  challenge_id INTEGER NOT NULL,
+  flag_hash TEXT NOT NULL,
+  hint_used INTEGER NOT NULL DEFAULT 0,
+  solved INTEGER NOT NULL DEFAULT 0,
+  score INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (team_id, challenge_id)
+);
+CREATE TABLE IF NOT EXISTS submissions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  team_id INTEGER NOT NULL,
+  challenge_id INTEGER NOT NULL DEFAULT 1,
+  flag_hash TEXT NOT NULL,
+  correct INTEGER NOT NULL,
+  ts TEXT NOT NULL,
+  challenge TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  type TEXT NOT NULL,
+  payload TEXT NOT NULL
+);
+"""
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _ensure_column(conn: sqlite3.Connection, table: str, name: str, ddl: str) -> None:
+    cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+    if name not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+
+
+def init_db() -> sqlite3.Connection:
+    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    config.FLAGS_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(config.DB_PATH, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA)
+
+    _ensure_column(conn, "teams", "active_challenge", "TEXT NOT NULL DEFAULT 'L01-01'")
+    _ensure_column(conn, "challenges", "family", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "challenges", "orbit", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "challenges", "satellite_id", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "submissions", "challenge_id", "INTEGER NOT NULL DEFAULT 1")
+    _ensure_column(conn, "submissions", "challenge", "TEXT NOT NULL DEFAULT ''")
+
+    # M1 -> M3 迁移：旧 family 题目映射到该 family 的默认入口星，
+    # 旧 flag 文件按 (team, challenge) 复制到新命名，历史成绩保留。
+    rows = conn.execute("SELECT id, slug FROM challenges").fetchall()
+    legacy_rows = [r for r in rows if r["slug"] in DEFAULT_BY_FAMILY]
+    if legacy_rows:
+        for row in legacy_rows:
+            new_slug = DEFAULT_BY_FAMILY[row["slug"]]
+            new_id = REGISTRY[new_slug]["id"]
+            if new_id != row["id"]:
+                conn.execute(
+                    "UPDATE OR IGNORE progress SET challenge_id=? WHERE challenge_id=?",
+                    (new_id, row["id"]),
+                )
+                conn.execute("DELETE FROM progress WHERE challenge_id=?", (row["id"],))
+                conn.execute(
+                    "UPDATE submissions SET challenge_id=?, challenge=? WHERE challenge_id=?",
+                    (new_id, new_slug, row["id"]),
+                )
+            for team in conn.execute("SELECT id FROM teams").fetchall():
+                old_file = flag_path(team["id"], row["slug"])
+                legacy_file = config.FLAGS_DIR / f"{team['id']}.txt"
+                new_file = flag_path(team["id"], new_slug)
+                if new_file.exists():
+                    continue
+                src = old_file if old_file.exists() else legacy_file
+                if src.exists():
+                    new_file.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+        for team in conn.execute("SELECT id, active_challenge FROM teams").fetchall():
+            mapped = resolve(team["active_challenge"]) or "L01-01"
+            if mapped != team["active_challenge"]:
+                conn.execute("UPDATE teams SET active_challenge=? WHERE id=?", (mapped, team["id"]))
+        conn.execute("DELETE FROM challenges")
+        conn.commit()
+
+    for item in ORDERED:
+        conn.execute(
+            "INSERT OR REPLACE INTO challenges(id,slug,title,port,family,orbit,satellite_id)"
+            " VALUES(?,?,?,?,?,?,?)",
+            (item["id"], item["slug"], item["title"], item["port"],
+             item["family"], item["orbit"], item["satellite_id"]),
+        )
+
+    # 为每支队伍、每颗卫星建立独立的判分与 flag 记录。
+    for team in conn.execute("SELECT id FROM teams").fetchall():
+        for item in ORDERED:
+            row = conn.execute(
+                "SELECT 1 FROM progress WHERE team_id=? AND challenge_id=?",
+                (team["id"], item["id"]),
+            ).fetchone()
+            path = flag_path(team["id"], item["slug"])
+            if row:
+                if not path.exists():
+                    digest = write_flag(team["id"], item["slug"], new_flag(team["id"], item["slug"]))
+                    conn.execute(
+                        "UPDATE progress SET flag_hash=? WHERE team_id=? AND challenge_id=?",
+                        (digest, team["id"], item["id"]),
+                    )
+                continue
+            if path.exists():
+                flag_hash = hashlib.sha256(path.read_text(encoding="utf-8").strip().encode()).hexdigest()
+            else:
+                flag_hash = write_flag(team["id"], item["slug"], new_flag(team["id"], item["slug"]))
+            conn.execute(
+                "INSERT INTO progress(team_id,challenge_id,flag_hash) VALUES(?,?,?)",
+                (team["id"], item["id"], flag_hash),
+            )
+    conn.commit()
+    return conn
+
+
+def add_event(event_type: str, payload: str) -> None:
+    assert DB is not None
+    DB.execute(
+        "INSERT INTO events(ts,type,payload) VALUES(?,?,?)",
+        (now_iso(), event_type, payload),
+    )
+    DB.commit()
+
+
+def new_flag(team_id: int | str, slug: str) -> str:
+    msg = f"{team_id}:{slug}:{time.time_ns()}".encode()
+    mac = hmac.new(config.FLAG_SECRET.encode(), msg, hashlib.sha256).hexdigest()[:16].upper()
+    return f"SATCTF{{{mac}}}"
+
+
+def write_flag(team_id: int | str, slug: str, flag: str) -> str:
+    path = flag_path(team_id, slug)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(flag + "\n", encoding="utf-8")
+    return hashlib.sha256(flag.encode()).hexdigest()
+
+
+def challenge_getter(team_id: int) -> str:
+    assert DB is not None
+    row = DB.execute("SELECT active_challenge FROM teams WHERE id=?", (team_id,)).fetchone()
+    return row["active_challenge"] if row else "L01-01"
+
+
+def target_state(team_id: str | int, slug: str) -> dict:
+    """靶标服务读取本队本题的链路视图，而不是全局默认视图。"""
+    item = REGISTRY.get(slug)
+    orbit = item["orbit"] if item else config.DEFAULT_ORBIT
+    base = STATE["all"].get(orbit) or STATE["current"] or {}
+    return LinkProxy._context(base, slug)
+
+
+def refresh_state() -> None:
+    """高频路径：只做一次轨道传播，不扫描 AOS/LOS。"""
+    for key, engine in ORBITS.items():
+        try:
+            snapshot = engine.metrics().as_dict()
+        except Exception:
+            continue
+        STATE["all"][key] = snapshot
+
+        visible = bool(snapshot.get("visible"))
+        previous_visible = STATE["_visible"].get(key)
+        if previous_visible is not None and visible != previous_visible:
+            add_event("aos" if visible else "los",
+                      f"{key} {snapshot.get('satellite')} elev={snapshot.get('elevation_deg')}")
+        STATE["_visible"][key] = visible
+
+        seq = int(snapshot.get("handover_seq", 0) or 0)
+        previous_seq = STATE["_handover_seq"].get(key)
+        if previous_seq is not None and seq != previous_seq:
+            hoop = snapshot.get("handover") or {}
+            add_event("handover",
+                      f"{hoop.get('from', '?')} -> {hoop.get('to', '?')} "
+                      f"@ {hoop.get('at', '')} (seq {seq})")
+        STATE["_handover_seq"][key] = seq
+
+    STATE["current"] = STATE["all"].get(ACTIVE_ORBIT, {})
+
+
+def update_events() -> None:
+    """低频路径：AOS/LOS 与下次切换预测，30 秒一次。"""
+    for key, engine in ORBITS.items():
+        try:
+            STATE["all"].setdefault(key, {}).update(engine.next_events())
+        except Exception:
+            pass
+    STATE["events"] = {
+        k: {x: STATE["all"][k].get(x) for x in ("next_aos", "next_los", "next_handover", "next_handover_to")}
+        for k in STATE["all"]
+    }
+
+
+async def tick() -> None:
+    while True:
+        refresh_state()
+        await asyncio.sleep(0.5)
+
+
+async def refresh_events() -> None:
+    while True:
+        try:
+            update_events()
+        except Exception:
+            pass
+        await asyncio.sleep(30)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global DB, PROXY, TARGETS
+    DB = init_db()
+    ORBITS.update({key: ConstellationEngine(key) for key in config.ORBIT_DEFS})
+    refresh_state()
+    update_events()
+
+    PROXY = LinkProxy(lambda: STATE["current"], challenge_getter)
+    TARGETS = TargetService(target_state)
+    await TARGETS.start_all()
+
+    rows = DB.execute("SELECT id, port FROM teams").fetchall()
+    for row in rows:
+        try:
+            await PROXY.start(row["port"], row["id"])
+        except OSError:
+            pass
+
+    tick_task = asyncio.create_task(tick())
+    events_task = asyncio.create_task(refresh_events())
+    add_event("boot", "multi-orbit per-satellite challenge range started")
+    try:
+        yield
+    finally:
+        tick_task.cancel()
+        events_task.cancel()
+        if PROXY:
+            await PROXY.stop_all()
+        if TARGETS:
+            await TARGETS.stop_all()
+        if DB:
+            DB.close()
+
+
+app = FastAPI(title="Space Cyber Range M3 · Per-Satellite Challenges", lifespan=lifespan)
+
+
+class TeamIn(BaseModel):
+    name: str
+
+
+class TokenIn(BaseModel):
+    token: str
+
+
+class SubmitIn(BaseModel):
+    token: str
+    flag: str
+    challenge: str | None = None
+
+
+class HintIn(BaseModel):
+    token: str
+    challenge: str | None = None
+
+
+class ResetIn(BaseModel):
+    token: str
+    challenge: str | None = None
+
+
+class OrbitIn(BaseModel):
+    orbit: str
+
+
+class ChallengeIn(BaseModel):
+    token: str
+    slug: str
+
+
+def team_by_token(token: str):
+    assert DB is not None
+    return DB.execute("SELECT * FROM teams WHERE token=?", (token,)).fetchone()
+
+
+def progress_row(team_id: int, slug: str):
+    assert DB is not None
+    item = REGISTRY.get(slug)
+    if item is None:
+        return None
+    return DB.execute(
+        "SELECT * FROM progress WHERE team_id=? AND challenge_id=?",
+        (team_id, item["id"]),
+    ).fetchone()
+
+
+def total_score(team_id: int) -> int:
+    assert DB is not None
+    row = DB.execute("SELECT COALESCE(SUM(score),0) AS s FROM progress WHERE team_id=?", (team_id,)).fetchone()
+    return int(row["s"])
+
+
+def nc_command(port: int) -> str:
+    return f"nc {config.SERVER_PUBLIC_HOST} {port}"
+
+
+@app.get("/api/health")
+async def health():
+    return {
+        "ok": True,
+        "active_orbit": ACTIVE_ORBIT,
+        "orbits": list(config.ORBIT_DEFS),
+        "satellites": {k: len(config.CONSTELLATIONS[k]) for k in config.ORBIT_DEFS},
+        "challenges": len(ORDERED),
+        "tle_fetched": STATE["current"].get("tle_fetched", False),
+        "satellite": STATE["current"].get("satellite"),
+    }
+
+
+def _link_payload(base: dict, token: str | None = None) -> dict:
+    if token and DB is not None:
+        team = team_by_token(token)
+        if team is not None:
+            slug = challenge_getter(team["id"])
+            item = REGISTRY.get(slug)
+            orbit = item["orbit"] if item else ACTIVE_ORBIT
+            base = LinkProxy._context(STATE["all"].get(orbit) or base, slug)
+            return {**base, **STATE["events"].get(orbit, {})}
+    return {**base, **STATE["events"].get(ACTIVE_ORBIT, {})}
+
+
+@app.get("/api/link")
+async def link(token: str | None = None):
+    return _link_payload(STATE["current"], token)
+
+
+@app.get("/api/orbits")
+async def orbits():
+    result = {}
+    for key, definition in config.ORBIT_DEFS.items():
+        result[key] = {
+            **STATE["all"].get(key, {}),
+            **STATE["events"].get(key, {}),
+            "label": definition["label"],
+            "note": definition["note"],
+            "color": definition["color"],
+            "satellite_count": len(config.CONSTELLATIONS[key]),
+        }
+    return {"active": ACTIVE_ORBIT, "orbits": result}
+
+
+@app.post("/api/orbit")
+async def switch_orbit(body: OrbitIn):
+    global ACTIVE_ORBIT
+    if body.orbit not in config.ORBIT_DEFS:
+        return JSONResponse(status_code=400, content={"error": "unknown orbit"})
+    ACTIVE_ORBIT = body.orbit
+    STATE["active"] = ACTIVE_ORBIT
+    STATE["current"] = STATE["all"].get(ACTIVE_ORBIT, {})
+    add_event("orbit_switch", ACTIVE_ORBIT)
+    return {"active": ACTIVE_ORBIT, "link": await link()}
+
+
+@app.get("/api/topology")
+async def topology(orbit: str = "leo"):
+    """ISL 拓扑：边、可用性与星-题映射。"""
+    engine = ORBITS.get(orbit)
+    if engine is None:
+        return JSONResponse(status_code=400, content={"error": "unknown orbit"})
+    return engine.topology()
+
+
+@app.get("/api/track")
+async def track(orbit: str = config.DEFAULT_ORBIT):
+    engine = ORBITS.get(orbit)
+    if engine is None:
+        return JSONResponse(status_code=400, content={"error": "unknown orbit"})
+    return {"orbit": orbit, "track": engine.track()}
+
+
+@app.get("/api/challenges")
+async def challenges_api(orbit: str | None = None):
+    items = ORDERED if not orbit else [c for c in ORDERED if c["orbit"] == orbit]
+    return [
+        {
+            "slug": c["slug"], "id": c["id"], "title": c["title"], "summary": c["summary"],
+            "port": c["port"], "orbit": c["orbit"], "family": c["family"],
+            "family_label": c["family_label"], "satellite_id": c["satellite_id"],
+            "satellite_label": c["satellite_label"], "color": c["color"],
+        }
+        for c in items
+    ]
+
+
+@app.post("/api/team")
+async def create_team(body: TeamIn):
+    assert DB is not None and PROXY is not None
+    name = body.name.strip() or "anonymous"
+    token = secrets.token_urlsafe(16)
+    cur = DB.execute(
+        "INSERT INTO teams(name,token,port,created_at,flag_hash,active_challenge)"
+        " VALUES(?,?,?,?,?,?)",
+        (name, token, 0, now_iso(), "", "L01-01"),
+    )
+    DB.commit()
+    team_id = cur.lastrowid
+    port = config.PROXY_PORT_BASE + team_id
+    DB.execute("UPDATE teams SET port=? WHERE id=?", (port, team_id))
+    for item in ORDERED:
+        flag_hash = write_flag(team_id, item["slug"], new_flag(team_id, item["slug"]))
+        DB.execute(
+            "INSERT INTO progress(team_id,challenge_id,flag_hash) VALUES(?,?,?)",
+            (team_id, item["id"], flag_hash),
+        )
+    DB.commit()
+    await PROXY.start(port, team_id)
+    add_event("team_created", f"{name}#{team_id}")
+    return {
+        "id": team_id, "name": name, "token": token, "proxy_port": port,
+        "nc_command": nc_command(port), "active_challenge": "L01-01",
+        "target_satellite_id": "L01-01", "orbit": "leo",
+    }
+
+
+@app.post("/api/challenge")
+async def select_challenge(body: ChallengeIn):
+    global ACTIVE_ORBIT
+    assert DB is not None
+    team = team_by_token(body.token)
+    if team is None:
+        return JSONResponse(status_code=401, content={"error": "invalid token"})
+    slug = resolve(body.slug)
+    if slug is None:
+        return JSONResponse(status_code=400, content={"error": "unknown challenge"})
+    item = REGISTRY[slug]
+    old_slug = challenge_getter(team["id"])
+
+    DB.execute("UPDATE teams SET active_challenge=? WHERE id=?", (slug, team["id"]))
+    DB.commit()
+
+    # 选题自动切到目标星所在轨道；态势页与数据通路同时跟随。
+    ACTIVE_ORBIT = item["orbit"]
+    STATE["active"] = ACTIVE_ORBIT
+    STATE["current"] = STATE["all"].get(ACTIVE_ORBIT, {})
+    engine = ORBITS.get(ACTIVE_ORBIT)
+    if engine:
+        engine.set_target(slug)
+
+    if PROXY is not None:
+        PROXY.clear_checkpoint(team["id"])
+    if TARGETS is not None:
+        for c in ORDERED:
+            TARGETS.invalidate(team["id"], c["slug"])
+    add_event("challenge_switch", f"team#{team['id']} {old_slug} -> {slug} ({item['orbit']})")
+    return {
+        "active_challenge": slug,
+        "challenge_title": item["title"],
+        "family": item["family"],
+        "orbit": item["orbit"],
+        "target_satellite_id": slug,
+        "proxy_port": team["port"],
+        "nc_command": nc_command(team["port"]),
+    }
+
+
+@app.post("/api/submit")
+async def submit(body: SubmitIn):
+    assert DB is not None
+    team = team_by_token(body.token)
+    if team is None:
+        return JSONResponse(status_code=401, content={"error": "invalid token"})
+    slug = resolve(body.challenge) or challenge_getter(team["id"])
+    progress = progress_row(team["id"], slug)
+    if progress is None:
+        return JSONResponse(status_code=400, content={"error": "unknown challenge"})
+    item = REGISTRY[slug]
+    digest = hashlib.sha256(body.flag.strip().encode()).hexdigest()
+    correct = hmac.compare_digest(digest, progress["flag_hash"])
+    DB.execute(
+        "INSERT INTO submissions(team_id,challenge_id,flag_hash,correct,ts,challenge)"
+        " VALUES(?,?,?,?,?,?)",
+        (team["id"], item["id"], digest, int(correct), now_iso(), slug),
+    )
+    score = progress["score"]
+    if correct and not progress["solved"]:
+        score = max(0, 100 - progress["hint_used"] * 20)
+        DB.execute(
+            "UPDATE progress SET solved=1,score=? WHERE team_id=? AND challenge_id=?",
+            (score, team["id"], item["id"]),
+        )
+        DB.execute("UPDATE teams SET score=? WHERE id=?", (total_score(team["id"]), team["id"]))
+        add_event("solve", f"team#{team['id']} solved {slug}")
+        message = f"correct, +{score} points ({slug})"
+    elif correct:
+        message = "correct, already solved"
+    else:
+        message = "incorrect flag"
+    DB.commit()
+    return {"correct": bool(correct), "message": message, "score": total_score(team["id"])}
+
+
+@app.post("/api/hint")
+async def hint(body: HintIn):
+    assert DB is not None
+    team = team_by_token(body.token)
+    if team is None:
+        return JSONResponse(status_code=401, content={"error": "invalid token"})
+    slug = resolve(body.challenge) or challenge_getter(team["id"])
+    progress = progress_row(team["id"], slug)
+    if progress is None:
+        return JSONResponse(status_code=400, content={"error": "unknown challenge"})
+    hints = REGISTRY[slug]["hints"]
+    used = min(progress["hint_used"], len(hints))
+    if used >= len(hints):
+        return {"hint": "no more hints", "hint_used": used, "penalty": used * 20}
+    DB.execute(
+        "UPDATE progress SET hint_used=hint_used+1 WHERE team_id=? AND challenge_id=?",
+        (team["id"], REGISTRY[slug]["id"]),
+    )
+    DB.commit()
+    add_event("hint", f"team#{team['id']} used hint {used + 1} on {slug}")
+    return {"hint": hints[used], "hint_used": used + 1, "penalty": (used + 1) * 20}
+
+
+@app.post("/api/reset")
+async def reset(body: ResetIn):
+    assert DB is not None
+    team = team_by_token(body.token)
+    if team is None:
+        return JSONResponse(status_code=401, content={"error": "invalid token"})
+    slug = resolve(body.challenge) or challenge_getter(team["id"])
+    progress = progress_row(team["id"], slug)
+    if progress is None:
+        return JSONResponse(status_code=400, content={"error": "unknown challenge"})
+    item = REGISTRY[slug]
+    flag = new_flag(team["id"], slug)
+    flag_hash = write_flag(team["id"], slug, flag)
+    DB.execute(
+        "UPDATE progress SET score=0,hint_used=0,solved=0,flag_hash=? "
+        "WHERE team_id=? AND challenge_id=?",
+        (flag_hash, team["id"], item["id"]),
+    )
+    DB.execute("UPDATE teams SET score=? WHERE id=?", (total_score(team["id"]), team["id"]))
+    DB.commit()
+    if PROXY is not None:
+        PROXY.clear_checkpoint(team["id"], slug)
+    if TARGETS is not None:
+        TARGETS.invalidate(team["id"], slug)
+    add_event("reset", f"team#{team['id']} reset {slug}")
+    return {"ok": True, "message": f"new flag issued for {slug}, old flag invalidated"}
+
+
+@app.get("/api/state")
+async def state(token: str):
+    assert DB is not None
+    team = team_by_token(token)
+    if team is None:
+        return JSONResponse(status_code=401, content={"error": "invalid token"})
+    subs = DB.execute(
+        "SELECT ts,challenge_id,correct,challenge FROM submissions WHERE team_id=? ORDER BY id DESC LIMIT 30",
+        (team["id"],),
+    ).fetchall()
+    submissions = [dict(s) for s in subs]
+    progress = []
+    for item in ORDERED:
+        row = progress_row(team["id"], item["slug"])
+        if row:
+            progress.append({
+                "slug": item["slug"], "title": item["title"], "orbit": item["orbit"],
+                "family": item["family"], "solved": bool(row["solved"]),
+                "score": row["score"], "hint_used": row["hint_used"],
+            })
+    events = DB.execute("SELECT ts,type,payload FROM events ORDER BY id DESC LIMIT 20").fetchall()
+    return {
+        "team": {
+            "id": team["id"], "name": team["name"], "port": team["port"],
+            "score": total_score(team["id"]),
+            "hint_used": team["hint_used"],
+            "solved": team["solved"],
+            "active_challenge": team["active_challenge"],
+        },
+        "active_challenge": REGISTRY.get(team["active_challenge"]),
+        "challenges": progress,
+        "submissions": submissions,
+        "events": [dict(e) for e in events],
+    }
+
+
+@app.get("/api/teacher/export.csv")
+async def teacher_export():
+    """教师端成绩导出。UTF-8 BOM 保证 Excel 直接打开不乱码。"""
+    assert DB is not None
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([
+        "team_id", "team_name", "challenge", "title", "orbit", "family", "solved", "score",
+        "hint_used", "submissions", "correct_submissions", "team_total", "created_at",
+    ])
+    for team in DB.execute("SELECT * FROM teams ORDER BY id").fetchall():
+        total = total_score(team["id"])
+        for item in ORDERED:
+            progress = progress_row(team["id"], item["slug"])
+            stats = DB.execute(
+                "SELECT COUNT(*) AS n, COALESCE(SUM(correct),0) AS c "
+                "FROM submissions WHERE team_id=? AND challenge_id=?",
+                (team["id"], item["id"]),
+            ).fetchone()
+            writer.writerow([
+                team["id"], team["name"], item["slug"], item["title"], item["orbit"], item["family"],
+                int(bool(progress and progress["solved"])),
+                progress["score"] if progress else 0,
+                progress["hint_used"] if progress else 0,
+                stats["n"], stats["c"], total, team["created_at"],
+            ])
+    return Response(
+        content="\ufeff" + buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="space-range-scores.csv"'},
+    )
+
+
+@app.get("/api/teacher/summary")
+async def teacher_summary():
+    assert DB is not None
+    teams = DB.execute("SELECT COUNT(*) AS n FROM teams").fetchone()["n"]
+    handovers = DB.execute(
+        "SELECT COUNT(*) AS n FROM events WHERE type='handover'"
+    ).fetchone()["n"]
+    per_orbit = {}
+    for key, defn in config.ORBIT_DEFS.items():
+        solved = DB.execute(
+            "SELECT COUNT(*) AS n FROM progress p JOIN challenges c ON c.id=p.challenge_id "
+            "WHERE c.orbit=? AND p.solved=1", (key,),
+        ).fetchone()["n"]
+        per_orbit[key] = {"satellites": len(config.CONSTELLATIONS[key]), "solved": solved}
+    per_family = {}
+    for family in config.TARGET_PORTS:
+        row = DB.execute(
+            "SELECT COUNT(*) AS solved FROM progress p JOIN challenges c ON c.id=p.challenge_id "
+            "WHERE c.family=? AND p.solved=1", (family,),
+        ).fetchone()
+        per_family[family] = {"solved": row["solved"]}
+    return {
+        "teams": teams, "handovers": handovers,
+        "challenges": len(ORDERED), "orbits": per_orbit, "families": per_family,
+    }
+
+
+@app.get("/api/events")
+async def events(limit: int = 50):
+    assert DB is not None
+    rows = DB.execute(
+        "SELECT ts,type,payload FROM events ORDER BY id DESC LIMIT ?",
+        (max(1, min(limit, 500)),),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@app.websocket("/ws")
+async def ws(websocket: WebSocket):
+    await websocket.accept()
+    try:
+        while True:
+            orbits_payload = {
+                key: {**STATE["all"].get(key, {}), **STATE["events"].get(key, {}),
+                      "label": config.ORBIT_DEFS[key]["label"],
+                      "color": config.ORBIT_DEFS[key]["color"],
+                      "satellite_count": len(config.CONSTELLATIONS[key])}
+                for key in config.ORBIT_DEFS
+            }
+            await websocket.send_json({
+                "type": "link", **STATE["current"],
+                **STATE["events"].get(ACTIVE_ORBIT, {}),
+                "active_orbit": ACTIVE_ORBIT,
+                "orbits": orbits_payload,
+            })
+            await asyncio.sleep(1.0)
+    except WebSocketDisconnect:
+        return
+    except Exception:
+        return
+
+
+app.mount("/static", StaticFiles(directory=config.STATIC_DIR), name="static")
+
+
+@app.get("/")
+async def index():
+    return FileResponse(config.STATIC_DIR / "index.html")

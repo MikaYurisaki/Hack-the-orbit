@@ -1,0 +1,695 @@
+"""轨道与链路解算：轨道模型 -> 可见性、斜距、AOS/LOS、多普勒、ISL 路由。
+
+这是唯一的物理真相源。链路代理、靶标服务和 Web 态势都读取同一个 metrics() 结果。
+LEO 使用真实 TLE/SGP4，MEO 使用解析圆轨道，GEO 使用固定经度轨道；三者都拥有
+多颗卫星，每颗卫星对应一个独立靶场题实例。
+"""
+
+from __future__ import annotations
+
+import heapq
+import math
+import urllib.request
+from dataclasses import dataclass, asdict, field
+from datetime import datetime, timedelta, timezone
+
+from sgp4.api import Satrec, jday
+
+from . import config
+from .challenges import info as challenge_info
+
+FALLBACK_TLE = """ISS (ZARYA)
+1 25544U 98067A   26001.00000000  .00016717  00000+0  10270-3 0  9990
+2 25544  51.6401 183.1234 0005000  90.0000 270.0000 15.50000000450000
+"""
+
+CELESTRAK_URL = "https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE"
+
+_TLE_CACHE: tuple[str, str, bool] | None = None
+
+
+def load_tle(timeout: float = 5.0) -> tuple[str, str, bool]:
+    """优先拉取最新 ISS TLE，失败则用本地缓存。返回 (line1, line2, 是否在线获取)。"""
+    global _TLE_CACHE
+    if _TLE_CACHE is not None:
+        return _TLE_CACHE
+    cached = config.DATA_DIR / "iss.tle"
+    try:
+        with urllib.request.urlopen(CELESTRAK_URL, timeout=timeout) as resp:
+            text = resp.read().decode("utf-8", "ignore").strip()
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        if len(lines) >= 3 and lines[0].upper().startswith("ISS"):
+            cached.write_text("\n".join(lines[:3]) + "\n", encoding="utf-8")
+            _TLE_CACHE = (lines[1], lines[2], True)
+            return _TLE_CACHE
+    except Exception:
+        pass
+
+    if cached.exists():
+        lines = [ln.strip() for ln in cached.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        if len(lines) >= 3:
+            _TLE_CACHE = (lines[1], lines[2], False)
+            return _TLE_CACHE
+
+    lines = [ln.strip() for ln in FALLBACK_TLE.splitlines() if ln.strip()]
+    _TLE_CACHE = (lines[1], lines[2], False)
+    return _TLE_CACHE
+
+
+def _gmst(jd_ut1: float) -> float:
+    t = jd_ut1 - 2451545.0
+    return math.radians((18.697374558 + 24.06570982441908 * t) % 24.0 * 15.0)
+
+
+def _gs_ecef() -> tuple[float, float, float]:
+    lat = math.radians(config.GS_LAT_DEG)
+    lon = math.radians(config.GS_LON_DEG)
+    f = 1.0 / 298.257223563
+    n = config.EARTH_RADIUS_KM / math.sqrt(1.0 - f * (2.0 - f) * math.sin(lat) ** 2)
+    h = config.GS_ALT_KM
+    x = (n + h) * math.cos(lat) * math.cos(lon)
+    y = (n + h) * math.cos(lat) * math.sin(lon)
+    z = (n * (1.0 - f) ** 2 + h) * math.sin(lat)
+    return x, y, z
+
+
+def _tle_checksum(line: str) -> int:
+    total = 0
+    for ch in line[:68]:
+        if ch.isdigit():
+            total += int(ch)
+        elif ch == "-":
+            total += 1
+    return total % 10
+
+
+def _derive_tle(base: str, satnum: int, raan_deg: float | None = None,
+                ma_deg: float | None = None) -> str:
+    """从 ISS TLE 派生伴星：只改星号、RAAN、平近点角，其余轨道要素继承。"""
+    chars = list(base[:68])
+    chars[2:7] = f"{satnum:05d}"
+    if raan_deg is not None:
+        chars[17:25] = f"{raan_deg % 360.0:8.4f}"[:8]
+    if ma_deg is not None:
+        chars[43:51] = f"{ma_deg % 360.0:8.4f}"[:8]
+    body = "".join(chars)
+    return body + str(_tle_checksum(body))
+
+
+@dataclass
+class LinkMetrics:
+    ts: str
+    orbit: str
+    orbit_label: str
+    satellite: str
+    elevation_deg: float
+    azimuth_deg: float
+    range_km: float
+    range_rate_km_s: float
+    delay_one_way_ms: float
+    doppler_hz: float
+    loss_probability: float
+    visible: bool
+    sat_ecef_unit: tuple[float, float, float]
+    sat_ecef_km: tuple[float, float, float]
+    tle_fetched: bool
+    data_source: str
+    # 星座字段
+    satellite_id: str = ""
+    satellites: list = field(default_factory=list)
+    handover_seq: int = 0
+    handover: dict = field(default_factory=dict)
+    next_satellite: dict = field(default_factory=dict)
+    # 星-题-路由字段
+    challenge: str = ""
+    challenge_title: str = ""
+    target_family: str = ""
+    target_satellite_id: str = ""
+    target_satellite: str = ""
+    payload: str = ""
+    route: list = field(default_factory=list)
+    route_hops: int = 0
+    isl_distance_km: float = 0.0
+    isl_delay_ms: float = 0.0
+    isl_loss_per_hop: float = 0.004
+    total_one_way_ms: float = 0.0
+    routes: dict = field(default_factory=dict)
+    challenge_routes: dict = field(default_factory=dict)
+
+    def as_dict(self) -> dict:
+        d = asdict(self)
+        d["sat_ecef_unit"] = list(self.sat_ecef_unit)
+        d["sat_ecef_km"] = list(self.sat_ecef_km)
+        return d
+
+
+class OrbitEngine:
+    """单颗星的轨道传播器。所有轨道模式共用同一套 metrics() 输出。"""
+
+    def __init__(self, key: str, definition: dict | None = None, name: str | None = None,
+                 tle: tuple[str, str] | None = None, tle_fetched: bool | None = None) -> None:
+        if definition is None and key not in config.ORBIT_DEFS:
+            raise KeyError(f"unknown orbit: {key}")
+        self.key = key
+        self.definition = definition or config.ORBIT_DEFS[key]
+        self.mode = self.definition["mode"]
+        self.satellite_name = name or self.definition["label"]
+        self.sat_id = key
+        self.spec: dict = {}
+        self.min_elev = float(self.definition.get("min_elev_deg", config.MIN_ELEV_DEG))
+        self.loss_floor = float(self.definition.get("loss_floor", 0.01))
+        self.loss_slope = float(self.definition.get("loss_slope", 0.08))
+        self.tle_fetched = False
+        self.satrec: Satrec | None = None
+        if self.mode == "sgp4":
+            if tle is not None:
+                line1, line2 = tle
+                self.tle_fetched = bool(tle_fetched)
+            else:
+                line1, line2, fetched = load_tle()
+                self.tle_fetched = fetched
+            self.satrec = Satrec.twoline2rv(line1, line2)
+        elif self.mode == "fixed_longitude":
+            self.longitude = math.radians(float(self.definition["lon_deg"]))
+            self.alt_km = float(self.definition["alt_km"])
+            self.orbit_radius = config.EARTH_RADIUS_KM + self.alt_km
+        elif self.mode == "circular":
+            self.alt_km = float(self.definition["alt_km"])
+            self.inclination = math.radians(float(self.definition["inclination_deg"]))
+            self.raan = math.radians(float(self.definition["raan_deg"]))
+            self.phase = math.radians(float(self.definition["phase_deg"]))
+            self.epoch = datetime.fromisoformat(
+                self.definition["epoch"].replace("Z", "+00:00")
+            ).astimezone(timezone.utc)
+            self.semi_major = config.EARTH_RADIUS_KM + self.alt_km
+            self.mean_motion = math.sqrt(
+                config.EARTH_MU_KM3_S2 / self.semi_major ** 3
+            )
+        else:
+            raise ValueError(f"unsupported orbit mode: {self.mode}")
+
+        self.gs = _gs_ecef()
+        self._gs_unit = self._unit(self.gs)
+        self._start_real = datetime.now(timezone.utc)
+        self._sim_start: datetime | None = None
+        if config.SIM_START_ISO:
+            self._sim_start = datetime.fromisoformat(
+                config.SIM_START_ISO.replace("Z", "+00:00")
+            ).astimezone(timezone.utc)
+
+    def sim_now(self) -> datetime:
+        """真实时间按倍率映射为仿真时间，便于课堂快速演示完整过境。"""
+        real = datetime.now(timezone.utc)
+        base = self._sim_start or self._start_real
+        if self._sim_start is not None and config.SIM_SPEED == 1.0:
+            return base
+        if config.SIM_SPEED == 1.0:
+            return real
+        return base + (real - self._start_real) * config.SIM_SPEED
+
+    @staticmethod
+    def _unit(vec: tuple[float, float, float]) -> tuple[float, float, float]:
+        norm = math.sqrt(sum(c * c for c in vec)) or 1.0
+        return tuple(c / norm for c in vec)  # type: ignore[return-value]
+
+    @staticmethod
+    def _jday(when: datetime) -> tuple[float, float]:
+        when = when.astimezone(timezone.utc)
+        return jday(when.year, when.month, when.day, when.hour, when.minute,
+                    when.second + when.microsecond / 1_000_000.0)
+
+    def _circular_state(self, when: datetime) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+        dt = (when - self.epoch).total_seconds()
+        u = self.phase + self.mean_motion * dt
+        ci, si = math.cos(self.inclination), math.sin(self.inclination)
+        cr, sr = math.cos(self.raan), math.sin(self.raan)
+
+        x0 = self.semi_major * math.cos(u)
+        y0 = self.semi_major * math.sin(u)
+        vx0 = -self.semi_major * self.mean_motion * math.sin(u)
+        vy0 = self.semi_major * self.mean_motion * math.cos(u)
+
+        y1, z1 = y0 * ci, y0 * si
+        vy1, vz1 = vy0 * ci, vy0 * si
+
+        x = x0 * cr - y1 * sr
+        y = x0 * sr + y1 * cr
+        vx = vx0 * cr - vy1 * sr
+        vy = vx0 * sr + vy1 * cr
+        return (x, y, z1), (vx, vy, vz1)
+
+    def _fixed_longitude_state(self, when: datetime) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+        jd, fr = self._jday(when)
+        g = _gmst(jd + fr)
+        cg, sg = math.cos(g), math.sin(g)
+        ex = self.orbit_radius * math.cos(self.longitude)
+        ey = self.orbit_radius * math.sin(self.longitude)
+        # ECI = Rz(g) * ECEF，使下游的 ECI->ECEF 旋转后得到固定经度。
+        rx = cg * ex - sg * ey
+        ry = sg * ex + cg * ey
+        gdot = config.EARTH_ROTATION_RAD_S
+        vx = gdot * (-sg * ex - cg * ey)
+        vy = gdot * (cg * ex - sg * ey)
+        return (rx, ry, 0.0), (vx, vy, 0.0)
+
+    def _state(self, when: datetime) -> tuple[tuple[float, float, float], tuple[float, float, float], float]:
+        jd, fr = self._jday(when)
+        if self.mode == "sgp4":
+            assert self.satrec is not None
+            err, r, v = self.satrec.sgp4(jd, fr)
+            if err or r is None or v is None:
+                raise RuntimeError(f"SGP4 propagation failed: {err}")
+            eci_r, eci_v = tuple(r), tuple(v)
+        elif self.mode == "circular":
+            eci_r, eci_v = self._circular_state(when)
+        else:
+            eci_r, eci_v = self._fixed_longitude_state(when)
+
+        g = _gmst(jd + fr)
+        cg, sg = math.cos(g), math.sin(g)
+        rx = cg * eci_r[0] + sg * eci_r[1]
+        ry = -sg * eci_r[0] + cg * eci_r[1]
+        rz = eci_r[2]
+        omega = config.EARTH_ROTATION_RAD_S
+        vx = cg * eci_v[0] + sg * eci_v[1] + omega * ry
+        vy = -sg * eci_v[0] + cg * eci_v[1] - omega * rx
+        vz = eci_v[2]
+        return (rx, ry, rz), (vx, vy, vz), jd + fr
+
+    def metrics(self, when: datetime | None = None) -> LinkMetrics:
+        when = when or self.sim_now()
+        (sx, sy, sz), (vx, vy, vz), _ = self._state(when)
+        dx, dy, dz = sx - self.gs[0], sy - self.gs[1], sz - self.gs[2]
+        rng = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if rng <= 0:
+            raise RuntimeError("zero range")
+
+        lat = math.radians(config.GS_LAT_DEG)
+        lon = math.radians(config.GS_LON_DEG)
+        sl, cl = math.sin(lat), math.cos(lat)
+        so, co = math.sin(lon), math.cos(lon)
+        east = -so * dx + co * dy
+        north = -sl * co * dx - sl * so * dy + cl * dz
+        up = cl * co * dx + cl * so * dy + sl * dz
+        horizontal = math.sqrt(east * east + north * north)
+        elev = math.degrees(math.atan2(up, horizontal))
+        az = math.degrees(math.atan2(east, north)) % 360.0
+        range_rate = (dx * vx + dy * vy + dz * vz) / rng
+        delay_ms = rng / config.SPEED_OF_LIGHT_KM_S * 1000.0
+        doppler = -(range_rate * 1000.0 / 299_792_458.0) * config.UPLINK_FREQ_HZ
+        loss = min(0.35, self.loss_floor + max(0.0, (25.0 - elev) / 25.0) * self.loss_slope)
+        visible = elev >= self.min_elev
+
+        if self.mode == "sgp4":
+            source = "CelesTrak TLE" if self.tle_fetched else "本地缓存 TLE"
+        else:
+            source = "解析轨道模型"
+
+        spec = self.spec or {}
+        return LinkMetrics(
+            ts=when.isoformat(),
+            orbit=self.key,
+            orbit_label=config.ORBIT_DEFS[self.key]["label"],
+            satellite=self.satellite_name,
+            elevation_deg=round(elev, 3),
+            azimuth_deg=round(az, 3),
+            range_km=round(rng, 3),
+            range_rate_km_s=round(range_rate, 6),
+            delay_one_way_ms=round(delay_ms, 3),
+            doppler_hz=round(doppler, 1),
+            loss_probability=round(loss, 4),
+            visible=visible,
+            sat_ecef_unit=tuple(round(c, 6) for c in self._unit((sx, sy, sz))),  # type: ignore[arg-type]
+            sat_ecef_km=tuple(round(c, 3) for c in (sx, sy, sz)),  # type: ignore[arg-type]
+            tle_fetched=self.tle_fetched,
+            data_source=source,
+            satellite_id=self.sat_id,
+        )
+
+    def next_events(self, when: datetime | None = None, horizon_hours: int = 6) -> dict:
+        start = when or self.sim_now()
+        step_seconds = 30 if self.key == "leo" else 120
+        step = timedelta(seconds=step_seconds)
+        prev = self.metrics(start).visible
+        aos = los = None
+        t = start + step
+        end = start + timedelta(hours=horizon_hours)
+        while t < end:
+            cur = self.metrics(t).visible
+            if cur and not prev and aos is None:
+                aos = t.isoformat()
+            if prev and not cur and los is None:
+                los = t.isoformat()
+            if aos and los:
+                break
+            prev = cur
+            t += step
+        return {"next_aos": aos, "next_los": los}
+
+    def track(self, when: datetime | None = None, minutes: int | None = None, samples: int = 60) -> list[list[float]]:
+        start = when or self.sim_now()
+        if minutes is None:
+            minutes = 95 if self.key == "leo" else (720 if self.key == "meo" else 1440)
+        step = timedelta(seconds=minutes * 60 / max(samples - 1, 1))
+        out: list[list[float]] = []
+        for i in range(samples):
+            m = self.metrics(start + step * i)
+            out.append(list(m.sat_ecef_km))
+        return out
+
+
+def _member_definition(key: str, spec: dict) -> dict:
+    d = dict(config.ORBIT_DEFS[key])
+    d["label"] = spec["label"]
+    if key == "meo":
+        d["raan_deg"] = float(d["raan_deg"]) + spec["raan_offset_deg"]
+        d["phase_deg"] = float(d["phase_deg"]) + spec["ma_offset_deg"]
+    elif key == "geo":
+        d["lon_deg"] = spec["lon_deg"]
+    return d
+
+
+def build_members(key: str) -> list[OrbitEngine]:
+    """构建指定轨道的全部卫星传播器。"""
+    base = config.ORBIT_DEFS[key]
+    specs = config.CONSTELLATIONS[key]
+    members: list[OrbitEngine] = []
+    tle_pair = None
+    fetched = False
+    if base["mode"] == "sgp4":
+        line1, line2, fetched = load_tle()
+        base_num = int(line1[2:7]) if line1[2:7].isdigit() else 25544
+
+    for i, spec in enumerate(specs, start=1):
+        kwargs = dict(definition=_member_definition(key, spec), name=spec["label"])
+        if base["mode"] == "sgp4":
+            satnum = base_num + i
+            d1 = _derive_tle(line1, satnum)
+            d2 = _derive_tle(line2, satnum, spec["raan_offset_deg"], spec["ma_offset_deg"])
+            kwargs["tle"] = (d1, d2)
+            kwargs["tle_fetched"] = fetched
+        engine = OrbitEngine(key, **kwargs)
+        engine.sat_id = spec["id"]
+        engine.spec = spec
+        members.append(engine)
+    return members
+
+
+class ConstellationEngine:
+    """通用星座引擎：LEO/MEO/GEO 共用可见性选择、ISL 路由与星-题映射。"""
+
+    def __init__(self, key: str = "leo") -> None:
+        if key not in config.ORBIT_DEFS:
+            raise KeyError(f"unknown orbit: {key}")
+        self.key = key
+        self.definition = config.ORBIT_DEFS[key]
+        self.members = build_members(key)
+        self.specs = config.CONSTELLATIONS[key]
+        self.spec_by_id = {s["id"]: s for s in self.specs}
+        self.index_by_id = {s["id"]: i for i, s in enumerate(self.specs)}
+        self.tle_fetched = self.members[0].tle_fetched
+        self.gs = self.members[0].gs
+        self.current_id: str | None = None
+        self._selected_since: datetime | None = None
+        self.handover_seq = 0
+        self.last_handover: dict = {}
+        first_family = self.specs[0]["family"]
+        self.active_challenge = config.DEFAULT_CHALLENGE_BY_FAMILY.get(first_family, self.specs[0]["id"])
+        self.isl_edges = config.ISL_EDGES[key]
+        self.c = self.definition["constellation"]
+        self.isl_max_range = float(self.c["isl_max_range_km"])
+        self.isl_processing_ms = float(self.c["isl_processing_ms"])
+        self.isl_loss_per_hop = float(self.c["isl_loss_per_hop"])
+
+    def sim_now(self) -> datetime:
+        return self.members[0].sim_now()
+
+    def set_target(self, slug: str) -> None:
+        if slug in self.spec_by_id:
+            self.active_challenge = slug
+
+    def set_challenge(self, slug: str) -> None:
+        self.set_target(slug)
+
+    def set_payload(self, family: str) -> None:
+        """兼容旧版 family 选择：切到本轨道内该载荷的第一颗星。"""
+        if family not in config.TARGET_PORTS:
+            return
+        for spec in self.specs:
+            if spec["family"] == family:
+                self.set_target(spec["id"])
+                return
+
+    @staticmethod
+    def _distance(a, b) -> float:
+        return math.sqrt(sum((x - y) ** 2 for x, y in zip(a, b)))
+
+    def topology(self, when: datetime | None = None) -> dict:
+        when = when or self.sim_now()
+        pos = self._positions(when)
+        edges = []
+        for e in self.isl_edges:
+            a, b = e["a"], e["b"]
+            km = self._distance(pos[a], pos[b])
+            edges.append({**e, "distance_km": round(km, 1),
+                          "available": km <= self.isl_max_range})
+        return {
+            "orbit": self.key,
+            "nodes": [{
+                "id": s["id"], "label": s["label"], "plane": s["plane"], "slot": s["slot"],
+                "family": s["family"], "payload": s["family"],
+                "payload_label": s["payload_label"], "challenge": s["id"],
+                "color": s["color"], "ecef_km": [round(c, 3) for c in pos[s["id"]]],
+            } for s in self.specs],
+            "edges": edges,
+            "max_range_km": self.isl_max_range,
+        }
+
+    def _positions(self, when: datetime) -> dict[str, tuple[float, float, float]]:
+        out = {}
+        for spec, engine in zip(self.specs, self.members):
+            r, _, _ = engine._state(when)
+            out[spec["id"]] = tuple(r)
+        return out
+
+    def _graph(self, pos: dict) -> dict:
+        g: dict[str, list[tuple[str, float, str, float]]] = {k: [] for k in pos}
+        for e in self.isl_edges:
+            km = self._distance(pos[e["a"]], pos[e["b"]])
+            if km > self.isl_max_range:
+                continue
+            weight = km / config.SPEED_OF_LIGHT_KM_S * 1000.0 + self.isl_processing_ms
+            g[e["a"]].append((e["b"], weight, e["kind"], km))
+            g[e["b"]].append((e["a"], weight, e["kind"], km))
+        return g
+
+    @staticmethod
+    def _dijkstra(graph: dict, src: str) -> tuple[dict, dict]:
+        dist = {k: float("inf") for k in graph}
+        prev: dict[str, str] = {}
+        dist[src] = 0.0
+        heap = [(0.0, src)]
+        while heap:
+            d, u = heapq.heappop(heap)
+            if d > dist[u]:
+                continue
+            for v, w, _, _ in graph[u]:
+                nd = d + w
+                if nd < dist[v]:
+                    dist[v] = nd
+                    prev[v] = u
+                    heapq.heappush(heap, (nd, v))
+        return dist, prev
+
+    @staticmethod
+    def _path(prev: dict, src: str, dst: str) -> list[str]:
+        if src == dst:
+            return [src]
+        path = [dst]
+        seen = {dst}
+        while path[-1] != src:
+            nxt = prev.get(path[-1])
+            if nxt is None or nxt in seen:
+                return []
+            path.append(nxt)
+            seen.add(nxt)
+        return path[::-1]
+
+    def _route_info(self, target: str, pos: dict, dist: dict, prev: dict, src: str) -> dict:
+        if target not in dist or dist[target] == float("inf"):
+            return {"available": False, "target": target, "path": [], "hops": 0,
+                    "delay_ms": 0.0, "distance_km": 0.0}
+        path = self._path(prev, src, target)
+        km = sum(self._distance(pos[a], pos[b]) for a, b in zip(path, path[1:]))
+        spec = self.spec_by_id[target]
+        return {
+            "available": bool(path),
+            "target": target,
+            "target_label": spec["label"],
+            "family": spec["family"],
+            "path": path,
+            "hops": max(0, len(path) - 1),
+            "distance_km": round(km, 1),
+            "delay_ms": round(dist[target], 3),
+        }
+
+    def _snapshot(self, when: datetime) -> list[dict]:
+        records = []
+        for engine, spec in zip(self.members, self.specs):
+            m = engine.metrics(when)
+            d = m.as_dict()
+            d.update({
+                "satellite_id": spec["id"],
+                "label": spec["label"],
+                "color": spec["color"],
+                "plane": spec["plane"],
+                "slot": spec["slot"],
+                "challenge": spec["id"],
+                "family": spec["family"],
+                "payload": spec["family"],
+                "payload_label": spec["payload_label"],
+            })
+            records.append(d)
+        records.sort(key=lambda r: r["elevation_deg"], reverse=True)
+        return records
+
+    def _select(self, records: list[dict], current_id: str | None,
+                since: datetime | None, when: datetime) -> dict:
+        if not records:
+            raise RuntimeError("empty constellation")
+        visible = [r for r in records if r["visible"]]
+        current = next((r for r in records if r["satellite_id"] == current_id), None)
+        if current is not None and current["visible"]:
+            best = visible[0]
+            if best["satellite_id"] == current["satellite_id"]:
+                return current
+            if current["elevation_deg"] >= best["elevation_deg"] - config.HANDOVER_HYSTERESIS_DEG:
+                return current
+            if since is not None and (when - since).total_seconds() < config.HANDOVER_MIN_DWELL_SEC:
+                return current
+        return visible[0] if visible else records[0]
+
+    def metrics(self, when: datetime | None = None) -> LinkMetrics:
+        when = when or self.sim_now()
+        records = self._snapshot(when)
+        chosen = self._select(records, self.current_id, self._selected_since, when)
+        changed = chosen["satellite_id"] != self.current_id
+        if changed:
+            previous = self.current_id
+            self.handover_seq += 1
+            self.last_handover = {
+                "from": previous or "--",
+                "to": chosen["satellite_id"],
+                "to_label": chosen["label"],
+                "at": when.isoformat(),
+                "seq": self.handover_seq,
+                "reason": "AOS" if previous is None else "过境切换",
+            }
+            self.current_id = chosen["satellite_id"]
+            self._selected_since = when
+
+        others = [r for r in records if r["satellite_id"] != chosen["satellite_id"]]
+        summary = [{
+            "id": r["satellite_id"],
+            "label": r["label"],
+            "color": r["color"],
+            "plane": r["plane"],
+            "slot": r["slot"],
+            "challenge": r["challenge"],
+            "family": r["family"],
+            "payload": r["family"],
+            "payload_label": r["payload_label"],
+            "elevation_deg": r["elevation_deg"],
+            "visible": r["visible"],
+            "range_km": r["range_km"],
+            "delay_one_way_ms": r["delay_one_way_ms"],
+            "doppler_hz": r["doppler_hz"],
+            "sat_ecef_km": r["sat_ecef_km"],
+        } for r in records]
+
+        # 从同一批轨道传播结果构建 ISL 图，每题独立求一条最短路径。
+        pos = {r["satellite_id"]: tuple(r["sat_ecef_km"]) for r in records}
+        graph = self._graph(pos)
+        dist, prev = self._dijkstra(graph, chosen["satellite_id"])
+        challenge_routes: dict[str, dict] = {}
+        family_best: dict[str, dict] = {}
+        for spec in self.specs:
+            route = self._route_info(spec["id"], pos, dist, prev, chosen["satellite_id"])
+            route["target_label"] = spec["label"]
+            challenge_routes[spec["id"]] = route
+            family = spec["family"]
+            old = family_best.get(family)
+            if route["available"] and (old is None or route["delay_ms"] < old["delay_ms"]):
+                family_best[family] = route
+        for family in config.TARGET_PORTS:
+            if family not in family_best:
+                family_best[family] = {"available": False, "path": [], "hops": 0,
+                                       "delay_ms": 0.0, "distance_km": 0.0}
+
+        active_spec = self.spec_by_id.get(self.active_challenge, self.specs[0])
+        active_route = challenge_routes.get(active_spec["id"], {})
+        isl_ms = float(active_route.get("delay_ms", 0.0) or 0.0)
+        meta = challenge_info(active_spec["id"]) or {}
+        allowed = set(LinkMetrics.__dataclass_fields__)
+        payload = {k: v for k, v in chosen.items() if k in allowed}
+        payload.update({
+            "orbit": self.key,
+            "orbit_label": self.definition["label"],
+            "satellite": chosen["label"],
+            "satellite_id": chosen["satellite_id"],
+            "satellites": summary,
+            "handover_seq": self.handover_seq,
+            "handover": dict(self.last_handover),
+            "next_satellite": (
+                {"id": others[0]["satellite_id"], "label": others[0]["label"],
+                 "elevation_deg": others[0]["elevation_deg"], "visible": others[0]["visible"]}
+                if others else {}
+            ),
+            "challenge": active_spec["id"],
+            "challenge_title": meta.get("title", active_spec["id"]),
+            "target_family": active_spec["family"],
+            "target_satellite_id": active_spec["id"],
+            "target_satellite": active_spec["label"],
+            "payload": active_spec["family"],
+            "route": list(active_route.get("path", [])),
+            "route_hops": int(active_route.get("hops", 0) or 0),
+            "isl_distance_km": float(active_route.get("distance_km", 0.0) or 0.0),
+            "isl_delay_ms": round(isl_ms, 3),
+            "isl_loss_per_hop": self.isl_loss_per_hop,
+            "total_one_way_ms": round(chosen["delay_one_way_ms"] + isl_ms, 3),
+            "routes": family_best,
+            "challenge_routes": challenge_routes,
+        })
+        return LinkMetrics(**payload)
+
+    def next_events(self, when: datetime | None = None, horizon_hours: int = 6) -> dict:
+        start = when or self.sim_now()
+        per_sat = [m.next_events(start, horizon_hours) for m in self.members]
+        aos = min((e["next_aos"] for e in per_sat if e["next_aos"]), default=None)
+        los = min((e["next_los"] for e in per_sat if e["next_los"]), default=None)
+
+        step = timedelta(seconds=60)
+        t = start
+        cid = self.current_id
+        since = self._selected_since or start
+        end = start + timedelta(minutes=40)
+        next_ho = next_to = None
+        while t < end:
+            records = self._snapshot(t)
+            chosen = self._select(records, cid, since, t)
+            if chosen["satellite_id"] != cid:
+                next_ho = t.isoformat()
+                next_to = chosen["satellite_id"]
+                break
+            cid = chosen["satellite_id"]
+            t += step
+        return {
+            "next_aos": aos,
+            "next_los": los,
+            "next_handover": next_ho,
+            "next_handover_to": next_to,
+        }
+
+    def track(self, when: datetime | None = None, minutes: int = 95, samples: int = 60) -> list[list[float]]:
+        index = self.index_by_id.get(self.current_id or "", 0)
+        return self.members[index].track(when, minutes, samples)

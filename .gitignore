@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# 运行时状态：队伍数据、flag、成绩库（不可提交）
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/*.bak
+flags/
+logs/
+*.log
+
+# 本地临时文件
+.cache/
+tmp/
+node_modules/
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

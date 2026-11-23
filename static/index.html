@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ORBITAL BREACH // 空天地一体化卫星网络安全靶场</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body data-view="welcome">
+<div class="fx-grid" aria-hidden="true"></div>
+<div class="fx-scan" aria-hidden="true"></div>
+
+<nav class="topbar">
+  <div class="brand">
+    <span class="brand-mark">◈</span>
+    <div class="brand-text">
+      <b>ORBITAL<span>BREACH</span></b>
+      <small>SPACE CYBER RANGE // M3 · ONE SAT ONE CHALLENGE</small>
+    </div>
+  </div>
+  <div class="nav-tabs">
+    <button class="nav-tab active" data-view="welcome">01 / 态势总览</button>
+    <button class="nav-tab" data-view="attack">02 / 攻击终端</button>
+  </div>
+  <div class="topbar-right">
+    <select id="orbit-select" class="compact" aria-label="当前轨道">
+      <option value="leo">LEO · 32 星星座</option>
+      <option value="meo">MEO · 8 星导航星座</option>
+      <option value="geo">GEO · 4 星中继星座</option>
+    </select>
+    <span id="link-badge" class="badge">正在连接…</span>
+  </div>
+</nav>
+
+<!-- ==================== 欢迎页：卫星态势与参数 ==================== -->
+<div class="view view-welcome" id="view-welcome">
+  <header class="hero">
+    <div class="hero-copy">
+      <div class="eyebrow">// GROUND SEGMENT ONLINE · XI'AN 34.34N / 108.94E</div>
+      <h1 class="glitch" data-text="HACK THE ORBIT">HACK THE ORBIT</h1>
+      <p class="hero-sub">链路在环的卫星网络攻防靶场。轨道解算、过境窗口、多普勒与星间路由真实驱动每一次数据收发——你连接的不是网页，是一颗正在头顶飞过的卫星。</p>
+      <div class="hero-stats">
+        <div class="hero-stat"><b id="hero-sat-count">44</b><span>在轨卫星</span></div>
+        <div class="hero-stat"><b id="hero-challenge-count">44</b><span>独立靶题</span></div>
+        <div class="hero-stat"><b>05</b><span>载荷家族</span></div>
+        <div class="hero-stat"><b>03</b><span>轨道类型</span></div>
+      </div>
+    </div>
+    <button id="btn-enter-attack" class="cta-button">
+      <span class="cta-label">进入攻击终端</span>
+      <span class="cta-sub">INITIATE BREACH &nbsp;→</span>
+    </button>
+  </header>
+
+  <div class="welcome-grid">
+    <section class="panel globe-panel">
+      <div class="panel-head">
+        <h2>◉ 实时星地态势 <small>LIVE ORBITAL SITUATION</small></h2>
+        <button id="btn-reset-view" class="secondary compact">重置视角</button>
+      </div>
+      <div class="globe-wrap">
+        <canvas id="globe" width="680" height="560"></canvas>
+        <div class="globe-corner tl">LAT 34.3416 / LON 108.9398</div>
+        <div class="globe-corner br">SGP4 · ECEF · REALTIME</div>
+      </div>
+      <div class="legend">
+        <span><i class="dot c-gs"></i>地面站命令</span>
+        <span><i class="dot c-ccsds"></i>CCSDS 帧处理</span>
+        <span><i class="dot c-auth"></i>认证网关</span>
+        <span><i class="dot c-nav"></i>导航电文</span>
+        <span><i class="dot c-isl"></i>星间路由</span>
+        <span class="legend-tip">拖动旋转 · 滚轮缩放 · 亮线为当前题目路由</span>
+      </div>
+    </section>
+
+    <section class="panel telemetry-panel">
+      <div class="panel-head"><h2>◈ 链路遥测 <small>TELEMETRY STREAM</small></h2></div>
+      <div class="telemetry-hero">
+        <div class="telemetry-big">
+          <span class="k">当前仰角 / ELEVATION</span>
+          <b id="m-elev">--</b>
+        </div>
+        <div class="telemetry-big">
+          <span class="k">端到端单程时延 / OWLT</span>
+          <b id="m-total-delay">--</b>
+        </div>
+      </div>
+      <div class="grid2">
+        <div class="metric"><div class="k">轨道</div><div class="v" id="m-orbit">--</div></div>
+        <div class="metric"><div class="k">卫星</div><div class="v" id="m-sat">--</div></div>
+        <div class="metric"><div class="k">接入星 / 切换次数</div><div class="v"><span id="m-sat-id">--</span> · <span id="m-ho-seq">0</span></div></div>
+        <div class="metric"><div class="k">目标载荷星</div><div class="v" id="m-target-sat">--</div></div>
+        <div class="metric"><div class="k">ISL 跳数 / 星间距离</div><div class="v"><span id="m-hops">--</span> · <span id="m-isl-km">--</span></div></div>
+        <div class="metric"><div class="k">ISL 时延</div><div class="v" id="m-isl-delay">--</div></div>
+        <div class="metric"><div class="k">斜距</div><div class="v" id="m-range">--</div></div>
+        <div class="metric"><div class="k">单程传播时延</div><div class="v" id="m-delay">--</div></div>
+        <div class="metric"><div class="k">多普勒频移 (2.2GHz)</div><div class="v" id="m-doppler">--</div></div>
+        <div class="metric"><div class="k">当前丢包率</div><div class="v" id="m-loss">--</div></div>
+        <div class="metric"><div class="k">下次 AOS</div><div class="v" id="m-aos">--</div></div>
+        <div class="metric"><div class="k">下次 LOS</div><div class="v" id="m-los">--</div></div>
+        <div class="metric"><div class="k">下一颗候选星</div><div class="v" id="m-next-sat">--</div></div>
+        <div class="metric"><div class="k">下次星间切换</div><div class="v" id="m-next-ho">--</div></div>
+        <div class="metric metric-wide"><div class="k">当前路由</div><div class="v route" id="m-route">--</div></div>
+        <div class="metric metric-wide"><div class="k">当前靶题 / 目标星</div><div class="v" id="m-challenge">--</div></div>
+        <div class="metric metric-wide"><div class="k">数据来源</div><div class="v" id="tle-source">--</div></div>
+      </div>
+    </section>
+  </div>
+
+  <div class="welcome-grid welcome-grid-bottom">
+    <section class="panel">
+      <div class="panel-head"><h2>◎ 星座映射 <small>CONSTELLATION / PAYLOAD MAP</small></h2></div>
+      <div id="route-summary" class="note">正在读取星座拓扑…</div>
+      <div id="constellation-list" class="progress-list"></div>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>▤ 三轨道同屏对比 <small>MULTI-ORBIT COMPARE</small></h2></div>
+      <div id="orbit-compare" class="orbit-grid"></div>
+      <div class="teacher-box">
+        <div id="teacher-summary" class="note">--</div>
+        <a class="secondary compact btn-link" href="/api/teacher/export.csv" download>↓ 下载成绩 CSV</a>
+      </div>
+      <p class="note">切换轨道后，选手的 TCP 连接立即按新轨道的解算结果注入时延、丢包与断链。LEO 会真断链，GEO 近乎恒定在线。</p>
+    </section>
+  </div>
+</div>
+
+<!-- ==================== 攻击终端：做题与提交 ==================== -->
+<div class="view view-attack" id="view-attack">
+  <div class="attack-head">
+    <button id="btn-back" class="ghost-button">← 返回态势</button>
+    <div class="attack-heading">
+      <h2>ATTACK CONSOLE <span>// 卫星载荷攻防终端</span></h2>
+      <div class="attack-sub">AUTHORIZED TRAINING ENVIRONMENT · ALL SESSIONS ARE MONITORED</div>
+    </div>
+    <div class="attack-status"><span class="pulse-dot"></span> SYSTEM READY</div>
+  </div>
+
+  <div class="target-lock" id="target-lock">
+    <div class="lock-cell lock-primary">
+      <span class="lock-k">TARGET SATELLITE / 目标星</span>
+      <b id="h-target">--</b>
+      <small id="h-sat">--</small>
+    </div>
+    <div class="lock-cell">
+      <span class="lock-k">PAYLOAD / 载荷</span>
+      <b id="h-family">--</b>
+      <small id="h-orbit">--</small>
+    </div>
+    <div class="lock-cell">
+      <span class="lock-k">ROUTE / 路由跳数</span>
+      <b id="h-hop">--</b>
+      <small id="h-route">--</small>
+    </div>
+    <div class="lock-cell">
+      <span class="lock-k">OWLT / 单程时延</span>
+      <b id="h-delay">--</b>
+      <small>经 ISL 中继至目标星</small>
+    </div>
+    <div class="lock-cell lock-link">
+      <span class="lock-k">LINK / 星地链路</span>
+      <b id="h-link">--</b>
+      <small>过境窗口内可建立连接</small>
+    </div>
+  </div>
+
+  <div class="attack-grid">
+    <div class="attack-main">
+      <section class="panel step-panel">
+        <div class="step-no">01</div>
+        <div class="step-body">
+          <h3>建立身份 <small>IDENTIFY</small></h3>
+          <div class="row">
+            <input id="team-name" placeholder="输入队伍代号，例如：实验一组">
+            <button id="btn-create" class="btn-primary">创建队伍</button>
+          </div>
+          <div class="hint-line">当前队伍 <span id="m-team">--</span> · 得分 <span id="m-score">0</span> · 提示 <span id="m-hints">0</span></div>
+        </div>
+      </section>
+
+      <section class="panel step-panel">
+        <div class="step-no">02</div>
+        <div class="step-body">
+          <h3>锁定目标 <small>SELECT TARGET</small></h3>
+          <select id="challenge-select"></select>
+          <button id="btn-set-challenge" class="btn-outline" style="margin-top:10px">↻ 切换目标星 / 靶题</button>
+          <div id="challenge-desc" class="mission-desc">创建队伍后可选题。</div>
+          <div id="challenge-target" class="hint-line">目标星：--</div>
+        </div>
+      </section>
+
+      <section class="panel step-panel">
+        <div class="step-no">03</div>
+        <div class="step-body">
+          <h3>接入星座 <small>ESTABLISH UPLINK</small></h3>
+          <div class="code-block">
+            <div class="code-bar"><span>TERMINAL / UPLINK</span><button id="btn-copy-cmd" class="copy-btn">复制</button></div>
+            <code id="nc-command">先创建队伍以获取代理端口</code>
+          </div>
+          <div class="hint-line">接入可见星后，链路代理会按 ISL 路由自动中继到目标载荷星；切换或 LOS 时会话检查点迁移。</div>
+        </div>
+      </section>
+
+      <section class="panel step-panel submit-panel">
+        <div class="step-no">04</div>
+        <div class="step-body">
+          <h3>提交载荷 <small>SUBMIT PAYLOAD</small></h3>
+          <div class="submit-row">
+            <input id="flag-input" placeholder="SATCTF{...}" autocomplete="off">
+            <button id="btn-submit" class="btn-danger">提交 FLAG ▶</button>
+          </div>
+          <div class="row" style="margin-top:10px">
+            <button id="btn-hint" class="btn-outline">获取提示（扣分）</button>
+            <button id="btn-reset" class="btn-outline">重置本题</button>
+          </div>
+          <label class="token-label">队内 TOKEN（供 API 调用）</label>
+          <input id="team-token" class="token-input" readonly>
+        </div>
+      </section>
+    </div>
+
+    <div class="attack-side">
+      <section class="panel terminal-panel">
+        <div class="panel-head"><h2>▮ 终端日志 <small>CONSOLE OUTPUT</small></h2><span class="live-tag">● LIVE</span></div>
+        <div id="log"></div>
+        <div id="events" class="event-feed"></div>
+      </section>
+
+      <section class="panel progress-panel">
+        <div class="panel-head"><h2>▦ 靶题进度 <small>CHALLENGE PROGRESS</small></h2></div>
+        <div id="challenge-progress" class="progress-list"></div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "/static/vendor/three.module.js"
+  }
+}
+</script>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

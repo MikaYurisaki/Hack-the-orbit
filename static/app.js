@@ -1,0 +1,986 @@
+import * as THREE from 'three';
+import { OrbitControls } from '/static/vendor/OrbitControls.js';
+
+const EARTH_RADIUS_KM = 6378.137;
+const GS_LAT = 34.3416 * Math.PI / 180;
+const GS_LON = 108.9398 * Math.PI / 180;
+
+let team = null;
+let metrics = {};
+let allOrbits = {};
+let track = [];
+let topology = null;
+let challenges = [];
+let challengeBySlug = {};
+let solvedSlugs = new Set();
+let ws = null;
+let activeOrbit = "leo";
+let framed = false;
+let pendingFrame = null;
+let lastHandoverSeq = null;
+let lastRouteKey = null;
+let lastTopologyOrbit = null;
+let defaultChallengeSynced = false;
+
+const $ = (id) => document.getElementById(id);
+const canvas = $("globe");
+
+function log(msg) {
+  const box = $("log");
+  const line = document.createElement("div");
+  line.textContent = `[${new Date().toLocaleTimeString("zh-CN", { hour12: false })}] ${msg}`;
+  box.appendChild(line);
+  box.scrollTop = box.scrollHeight;
+}
+
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    ...options,
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+function fmtTime(iso) {
+  if (!iso) return "--";
+  const d = new Date(iso);
+  return d.toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function fmtDelta(iso, baseIso) {
+  if (!iso) return "--";
+  const base = baseIso ? new Date(baseIso).getTime() : Date.now();
+  const s = Math.max(0, Math.round((new Date(iso).getTime() - base) / 1000));
+  if (s < 60) return `${s}s`;
+  return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`;
+}
+
+function setMetric(id, value) {
+  const el = $(id);
+  if (el) el.textContent = value;
+}
+
+/* 欢迎页 / 攻击终端 双视图切换 */
+function setView(name) {
+  document.body.dataset.view = name;
+  document.querySelectorAll(".nav-tab").forEach((b) => {
+    b.classList.toggle("active", b.dataset.view === name);
+  });
+  if (name === "welcome" && renderer) {
+    renderer.setSize(canvas.width, canvas.height, false);
+    controls.update();
+  }
+  window.scrollTo({ top: 0, behavior: "auto" });
+  if (location.hash !== `#${name}`) history.replaceState(null, "", `#${name}`);
+}
+
+function orbitColor(key) {
+  return (allOrbits[key] && allOrbits[key].color) || "#2f8f6b";
+}
+
+/* 把全局轨道快照投影成"本队选中题目"的视图 */
+function effectiveMetrics() {
+  const slug = (team && team.active_challenge) || metrics.challenge || "L01-01";
+  const item = challengeBySlug[slug];
+  const baseOrbit = item ? item.orbit : activeOrbit;
+  const base = (allOrbits[baseOrbit] && Object.keys(allOrbits[baseOrbit]).length)
+    ? allOrbits[baseOrbit]
+    : metrics;
+  if (!base || !base.challenge_routes) return { ...metrics, challenge: slug };
+  const route = base.challenge_routes[slug] || {};
+  const delay = Number(base.delay_one_way_ms || 0);
+  const isl = Number(route.delay_ms || 0);
+  return {
+    ...base,
+    challenge: slug,
+    challenge_title: item ? item.title : slug,
+    target_family: item ? item.family : "",
+    payload: item ? item.family : (route.family || ""),
+    payload_label: item ? item.family_label : "",
+    target_satellite_id: slug,
+    target_satellite: route.target_label || (item ? item.satellite_label : slug),
+    route: route.path || [],
+    route_hops: route.hops || 0,
+    isl_distance_km: route.distance_km || 0,
+    isl_delay_ms: isl,
+    total_one_way_ms: Number((delay + isl).toFixed(3)),
+  };
+}
+
+/* ---------------- 3D 场景 ---------------- */
+
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(canvas.width, canvas.height, false);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x050912);
+
+const camera = new THREE.PerspectiveCamera(42, canvas.width / canvas.height, 0.01, 200);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.enablePan = false;
+controls.minDistance = 1.4;
+controls.maxDistance = 30;
+controls.rotateSpeed = 0.7;
+controls.zoomSpeed = 0.9;
+
+scene.add(new THREE.AmbientLight(0x4d6a8a, 0.45));
+const sunDirection = new THREE.Vector3(-0.6, 0.35, 0.7).normalize();
+const sunLight = new THREE.DirectionalLight(0xffffff, 2.2);
+sunLight.position.copy(sunDirection).multiplyScalar(10);
+scene.add(sunLight);
+
+{
+  const positions = [];
+  for (let i = 0; i < 1800; i++) {
+    const v = new THREE.Vector3().randomDirection().multiplyScalar(40 + Math.random() * 30);
+    positions.push(v.x, v.y, v.z);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  scene.add(new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xbfd4ee, size: 0.11, sizeAttenuation: true })));
+}
+
+const textureLoader = new THREE.TextureLoader();
+const dayTexture = textureLoader.load("/static/textures/earth-blue-marble.jpg");
+const nightTexture = textureLoader.load("/static/textures/earth-night.jpg");
+for (const tex of [dayTexture, nightTexture]) {
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+}
+
+const earthMaterial = new THREE.ShaderMaterial({
+  uniforms: {
+    dayTexture: { value: dayTexture },
+    nightTexture: { value: nightTexture },
+    sunDirection: { value: sunDirection },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    varying vec3 vWorldNormal;
+    void main() {
+      vUv = uv;
+      vWorldNormal = normalize(mat3(modelMatrix) * normal);
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D dayTexture;
+    uniform sampler2D nightTexture;
+    uniform vec3 sunDirection;
+    varying vec2 vUv;
+    varying vec3 vWorldNormal;
+    void main() {
+      float d = dot(normalize(vWorldNormal), normalize(sunDirection));
+      float day = smoothstep(-0.12, 0.28, d);
+      vec3 dayCol = texture2D(dayTexture, vUv).rgb;
+      vec3 nightCol = texture2D(nightTexture, vUv).rgb;
+      vec3 col = mix(nightCol * 0.65, dayCol * (0.55 + 0.45 * max(d, 0.0)), day);
+      gl_FragColor = vec4(col, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }
+  `,
+});
+const earth = new THREE.Mesh(new THREE.SphereGeometry(1, 96, 64), earthMaterial);
+scene.add(earth);
+
+const cloudTexture = textureLoader.load("/static/textures/earth-clouds.png");
+cloudTexture.colorSpace = THREE.SRGBColorSpace;
+const clouds = new THREE.Mesh(
+  new THREE.SphereGeometry(1.012, 72, 48),
+  new THREE.MeshPhongMaterial({
+    map: cloudTexture,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+  })
+);
+scene.add(clouds);
+
+const atmosphere = new THREE.Mesh(
+  new THREE.SphereGeometry(1.055, 64, 40),
+  new THREE.MeshBasicMaterial({
+    color: 0x5aa9ff,
+    transparent: true,
+    opacity: 0.14,
+    side: THREE.BackSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  })
+);
+scene.add(atmosphere);
+
+// ECEF -> Three.js：ECEF Z 作为地球上方向，ECEF 0° 经度对准纹理中心(+X)
+function toScene(ecefKm, scale = 1 / EARTH_RADIUS_KM) {
+  return new THREE.Vector3(ecefKm[0] * scale, ecefKm[2] * scale, -ecefKm[1] * scale);
+}
+
+const gsEcef = [Math.cos(GS_LAT) * Math.cos(GS_LON), Math.cos(GS_LAT) * Math.sin(GS_LON), Math.sin(GS_LAT)];
+const gsNormal = toScene(gsEcef, 1).normalize();
+const gsPosition = gsNormal.clone().multiplyScalar(1.015);
+
+const gsMarker = new THREE.Mesh(
+  new THREE.ConeGeometry(0.022, 0.07, 14),
+  new THREE.MeshStandardMaterial({ color: 0xffd166, emissive: 0x6b4b00, roughness: 0.4 })
+);
+gsMarker.position.copy(gsNormal.clone().multiplyScalar(1.045));
+gsMarker.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), gsNormal);
+scene.add(gsMarker);
+
+function makeLabel(text, color = "#e8eef8") {
+  const c = document.createElement("canvas");
+  c.width = 320; c.height = 72;
+  const g = c.getContext("2d");
+  g.fillStyle = "rgba(8,16,28,0.72)";
+  if (g.roundRect) { g.beginPath(); g.roundRect(4, 8, 312, 52, 12); g.fill(); }
+  else { g.fillRect(4, 8, 312, 52); }
+  g.font = "600 26px sans-serif";
+  g.fillStyle = color;
+  g.textAlign = "center";
+  g.fillText(text, 160, 43);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+  sprite.scale.set(0.30, 0.068, 1);
+  return sprite;
+}
+
+const gsLabel = makeLabel("西安地面站", "#ffd166");
+gsLabel.position.copy(gsNormal.clone().multiplyScalar(1.18));
+scene.add(gsLabel);
+
+function buildSatellite() {
+  const group = new THREE.Group();
+  const gold = new THREE.MeshStandardMaterial({ color: 0xd9a441, metalness: 0.75, roughness: 0.35 });
+  const panelMat = new THREE.MeshStandardMaterial({ color: 0x183f7a, metalness: 0.45, roughness: 0.35, emissive: 0x071a3a });
+
+  const bus = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.34, 0.34), gold);
+  group.add(bus);
+
+  for (const side of [-1, 1]) {
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.018, 0.3), panelMat);
+    wing.position.x = side * 0.63;
+    group.add(wing);
+    for (let i = -2; i <= 2; i++) {
+      const line = new THREE.Mesh(
+        new THREE.BoxGeometry(0.012, 0.021, 0.3),
+        new THREE.MeshBasicMaterial({ color: 0x4d7fc4 })
+      );
+      line.position.set(side * 0.63 + i * 0.14, 0, 0);
+      group.add(line);
+    }
+    const boom = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.25, 8), gold);
+    boom.rotation.z = Math.PI / 2;
+    boom.position.x = side * 0.28;
+    group.add(boom);
+  }
+
+  const dish = new THREE.Mesh(
+    new THREE.SphereGeometry(0.18, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2.4),
+    new THREE.MeshStandardMaterial({ color: 0xe8eef6, metalness: 0.4, roughness: 0.5, side: THREE.DoubleSide })
+  );
+  dish.position.set(0, 0.25, 0);
+  dish.rotation.x = Math.PI;
+  group.add(dish);
+
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.16, 8), gold);
+  mast.position.y = 0.2;
+  group.add(mast);
+
+  const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.3, 6), gold);
+  antenna.position.y = -0.28;
+  group.add(antenna);
+
+  group.scale.setScalar(0.13);
+  return group;
+}
+
+function buildSatelliteLite() {
+  const group = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(0.3, 0.22, 0.22),
+    new THREE.MeshBasicMaterial({ color: 0xffffff })
+  );
+  group.add(body);
+  for (const side of [-1, 1]) {
+    const wing = new THREE.Mesh(
+      new THREE.BoxGeometry(0.34, 0.012, 0.16),
+      new THREE.MeshBasicMaterial({ color: 0x2a5fa8 })
+    );
+    wing.position.x = side * 0.32;
+    group.add(wing);
+  }
+  return group;
+}
+
+function makeHalo() {
+  const c = document.createElement("canvas");
+  c.width = 128; c.height = 128;
+  const g = c.getContext("2d");
+  const grad = g.createRadialGradient(64, 64, 4, 64, 64, 62);
+  grad.addColorStop(0, "rgba(180,230,255,0.55)");
+  grad.addColorStop(0.35, "rgba(120,190,255,0.20)");
+  grad.addColorStop(1, "rgba(80,150,255,0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(c);
+  return new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+}
+
+const satNodes = new Map();
+function getSatNode(id, label, color, detail = false) {
+  let node = satNodes.get(id);
+  if (node && node.detail !== detail) {
+    scene.remove(node.group);
+    node.group.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) o.material.dispose();
+    });
+    satNodes.delete(id);
+    node = null;
+  }
+  if (!node) {
+    const group = detail ? buildSatellite() : buildSatelliteLite();
+    const halo = detail ? makeHalo() : null;
+    if (halo) {
+      halo.scale.set(1.1, 1.1, 1);
+      group.add(halo);
+    }
+    const labelSprite = makeLabel(label, color || "#9fe1cb");
+    labelSprite.position.set(0, 0.22, 0);
+    labelSprite.userData.text = label;
+    labelSprite.visible = detail;
+    group.add(labelSprite);
+    scene.add(group);
+    node = {
+      group, halo, labelSprite, detail,
+      bodyMaterial: detail ? null : group.children[0].material,
+    };
+    satNodes.set(id, node);
+  }
+  if (node.labelSprite.userData.text !== label) {
+    const fresh = makeLabel(label, color || "#9fe1cb");
+    node.labelSprite.material.map.dispose();
+    node.labelSprite.material.map = fresh.material.map;
+    node.labelSprite.material.needsUpdate = true;
+    fresh.material.dispose();
+    node.labelSprite.userData.text = label;
+  }
+  node.labelSprite.visible = detail;
+  return node;
+}
+
+const linkGeometry = new THREE.BufferGeometry();
+linkGeometry.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(6), 3));
+const linkMaterial = new THREE.LineBasicMaterial({ color: 0x5dcaa5, transparent: true, opacity: 0.95 });
+const linkLine = new THREE.Line(linkGeometry, linkMaterial);
+scene.add(linkLine);
+
+let islLines = null;
+let topologyNodeById = {};
+
+function updateISLLines() {
+  if (islLines) {
+    scene.remove(islLines);
+    islLines.geometry.dispose();
+    islLines = null;
+  }
+  topologyNodeById = {};
+  if (!topology || !Array.isArray(topology.nodes)) return;
+  for (const n of topology.nodes) topologyNodeById[n.id] = n;
+  const pts = [];
+  for (const e of topology.edges || []) {
+    if (!e.available) continue;
+    const a = topologyNodeById[e.a];
+    const b = topologyNodeById[e.b];
+    if (!a || !b || !a.ecef_km || !b.ecef_km) continue;
+    pts.push(toScene(a.ecef_km), toScene(b.ecef_km));
+  }
+  if (!pts.length) return;
+  islLines = new THREE.LineSegments(
+    new THREE.BufferGeometry().setFromPoints(pts),
+    new THREE.LineBasicMaterial({ color: 0x6f93ad, transparent: true, opacity: 0.45 })
+  );
+  scene.add(islLines);
+}
+
+const routeGeometry = new THREE.BufferGeometry();
+routeGeometry.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(3 * 24), 3));
+routeGeometry.setDrawRange(0, 0);
+const routeMaterial = new THREE.LineBasicMaterial({ color: 0x9fe8ff, transparent: true, opacity: 0.95 });
+const routeLine = new THREE.Line(routeGeometry, routeMaterial);
+scene.add(routeLine);
+
+const flowDot = new THREE.Mesh(
+  new THREE.SphereGeometry(0.018, 12, 8),
+  new THREE.MeshBasicMaterial({ color: 0xffffff })
+);
+flowDot.visible = false;
+scene.add(flowDot);
+
+let trackLine = null;
+
+function updateTrackLine() {
+  if (trackLine) {
+    scene.remove(trackLine);
+    trackLine.geometry.dispose();
+    trackLine.material.dispose();
+  }
+  if (!track.length) return;
+  const pts = track.map((p) => toScene(p)).filter((p) => Number.isFinite(p.x));
+  const hex = orbitColor(activeOrbit).replace("#", "0x");
+  trackLine = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(pts),
+    new THREE.LineDashedMaterial({ color: Number(hex), dashSize: 0.09, gapSize: 0.06, transparent: true, opacity: 0.8 })
+  );
+  trackLine.computeLineDistances();
+  scene.add(trackLine);
+}
+
+function frameOrbit() {
+  const view = effectiveMetrics();
+  const satPos = view.sat_ecef_km ? toScene(view.sat_ecef_km) : null;
+  const radius = satPos && satPos.length() > 1 ? satPos.length() : 1.1;
+  const midpoint = satPos ? satPos.clone().multiplyScalar(0.5) : new THREE.Vector3();
+  const side = new THREE.Vector3(0, 1, 0).cross(gsNormal);
+  if (side.lengthSq() < 1e-6) side.set(1, 0, 0);
+  side.normalize();
+  const distance = Math.max(3.2, radius * 1.45);
+  camera.position.copy(midpoint)
+    .addScaledVector(side, distance)
+    .addScaledVector(gsNormal, 0.35);
+  controls.target.copy(midpoint);
+  controls.maxDistance = Math.max(24, radius * 5);
+  controls.update();
+}
+
+function update3D() {
+  const view = effectiveMetrics();
+  for (const node of satNodes.values()) node.group.visible = false;
+  const accessId = view.satellite_id || view.orbit || "SAT";
+  const targetId = view.target_satellite_id || accessId;
+  const route = Array.isArray(view.route) ? view.route : [];
+  const list = Array.isArray(view.satellites) && view.satellites.length
+    ? view.satellites
+    : [{
+        id: accessId,
+        label: view.satellite || accessId,
+        color: orbitColor(activeOrbit),
+        payload_label: view.payload_label || view.payload || "",
+        sat_ecef_km: view.sat_ecef_km,
+      }];
+  const positions = {};
+  for (const sat of list) {
+    if (!sat.sat_ecef_km) continue;
+    const id = sat.id || accessId;
+    const isAccess = id === accessId;
+    const isTarget = id === targetId;
+    const detail = isAccess || isTarget;
+    const text = detail
+      ? `${sat.label || id} · ${sat.payload_label || sat.payload || ""}`
+      : (sat.label || id);
+    const node = getSatNode(id, text, sat.color, detail);
+    const pos = toScene(sat.sat_ecef_km);
+    positions[id] = pos;
+    node.group.visible = true;
+    node.group.position.copy(pos);
+    node.group.scale.setScalar(
+      detail ? Math.max(0.15, pos.length() * 0.13) : Math.max(0.07, pos.length() * 0.038)
+    );
+    node.group.lookAt(0, 0, 0);
+    node.group.rotateY(Math.PI / 2);
+    if (node.halo) {
+      node.halo.visible = true;
+      node.halo.scale.setScalar(isTarget ? 1.3 : 0.8);
+    }
+    if (node.bodyMaterial && sat.color) node.bodyMaterial.color.set(sat.color);
+  }
+
+  if (view.sat_ecef_km) {
+    const satPos = toScene(view.sat_ecef_km);
+    const arr = linkGeometry.attributes.position.array;
+    arr[0] = gsPosition.x; arr[1] = gsPosition.y; arr[2] = gsPosition.z;
+    arr[3] = satPos.x; arr[4] = satPos.y; arr[5] = satPos.z;
+    linkGeometry.attributes.position.needsUpdate = true;
+    linkMaterial.color.set(view.visible ? orbitColor(activeOrbit) : 0xe24b4a);
+  }
+
+  const path = [gsPosition];
+  for (const id of route) if (positions[id]) path.push(positions[id]);
+  const count = Math.min(path.length, 24);
+  const arr = routeGeometry.attributes.position.array;
+  for (let i = 0; i < count; i++) {
+    arr[i * 3] = path[i].x; arr[i * 3 + 1] = path[i].y; arr[i * 3 + 2] = path[i].z;
+  }
+  routeGeometry.attributes.position.needsUpdate = true;
+  routeGeometry.setDrawRange(0, count);
+  routeMaterial.color.set(view.visible ? 0x9fe8ff : 0xe24b4a);
+  flowDot.visible = count > 1 && view.visible;
+  if (flowDot.visible) {
+    const segs = count - 1;
+    const t = (performance.now() / 1700) % 1 * segs;
+    const idx = Math.min(segs - 1, Math.floor(t));
+    flowDot.position.copy(path[idx]).lerp(path[idx + 1], t - idx);
+  }
+
+  clouds.rotation.y += 0.00012;
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+function animate() {
+  update3D();
+  requestAnimationFrame(animate);
+}
+
+/* ---------------- 态势 UI ---------------- */
+
+function updateLinkUI() {
+  const view = effectiveMetrics();
+  const visible = !!view.visible;
+  const badge = $("link-badge");
+  badge.textContent = visible ? "LINK UP · 星地链路可用" : "LINK DOWN · 卫星不可见";
+  badge.className = "badge " + (visible ? "up" : "down");
+  setMetric("m-orbit", view.orbit_label || view.orbit || "--");
+  setMetric("m-sat", view.satellite || "--");
+  setMetric("m-sat-id", view.satellite_id || view.orbit || "--");
+  setMetric("m-ho-seq", String(view.handover_seq || 0));
+  setMetric("m-target-sat", view.target_satellite
+    ? `${view.target_satellite} (${view.target_satellite_id})` : "--");
+  setMetric("m-hops", String(view.route_hops ?? 0));
+  setMetric("m-isl-km", `${Math.round(view.isl_distance_km || 0)} km`);
+  setMetric("m-isl-delay", `${Number(view.isl_delay_ms || 0).toFixed(2)} ms`);
+  setMetric("m-total-delay", `${Number(view.total_one_way_ms || view.delay_one_way_ms || 0).toFixed(2)} ms`);
+  setMetric("m-route", (view.route || []).length ? view.route.join(" → ") : "--");
+  setMetric("m-challenge", view.challenge
+    ? `${view.challenge} · ${view.payload_label || view.target_family || ""}` : "--");
+  setMetric("m-next-sat", view.next_satellite
+    ? `${view.next_satellite.label || view.next_satellite.id} ${Number(view.next_satellite.elevation_deg || 0).toFixed(1)}°`
+    : "--");
+  setMetric("m-next-ho", view.next_handover
+    ? `${fmtTime(view.next_handover)} (${fmtDelta(view.next_handover, view.ts)})`
+    : "--");
+  setMetric("m-elev", `${Number(view.elevation_deg || 0).toFixed(1)}°`);
+  setMetric("m-range", `${Math.round(view.range_km || 0)} km`);
+  setMetric("m-delay", `${Number(view.delay_one_way_ms || 0).toFixed(2)} ms`);
+  setMetric("m-doppler", `${Math.round(view.doppler_hz || 0)} Hz`);
+  setMetric("m-loss", `${((view.loss_probability || 0) * 100).toFixed(1)}%`);
+  setMetric("m-aos", `${fmtTime(view.next_aos)} (${fmtDelta(view.next_aos, view.ts)})`);
+  setMetric("m-los", `${fmtTime(view.next_los)} (${fmtDelta(view.next_los, view.ts)})`);
+  setMetric("tle-source", view.data_source || (view.tle_fetched ? "CelesTrak TLE" : "本地缓存 TLE"));
+
+  // 攻击终端的目标锁定 HUD
+  setMetric("h-target", view.target_satellite_id || "--");
+  setMetric("h-sat", view.target_satellite
+    ? `${view.target_satellite} · ${orbitTitle(view.orbit)}` : "--");
+  setMetric("h-family", view.payload_label || FAMILY_NAMES[view.target_family] || view.target_family || "--");
+  setMetric("h-orbit", orbitTitle(view.orbit));
+  setMetric("h-hop", `${view.route_hops || 0} hops`);
+  setMetric("h-route", (view.route || []).length ? view.route.join(" → ") : "--");
+  setMetric("h-delay", `${Number(view.total_one_way_ms || view.delay_one_way_ms || 0).toFixed(2)} ms`);
+  const lock = $("h-link");
+  if (lock) {
+    lock.textContent = visible ? "LINK UP / 在线" : "LINK DOWN / 中断";
+    lock.className = visible ? "" : "down";
+  }
+  const sel = $("challenge-select");
+  if (!team && !defaultChallengeSynced && view.challenge && sel && sel.options.length) {
+    defaultChallengeSynced = true;
+    sel.value = view.challenge;
+    updateChallengeDesc(view.challenge);
+  }
+
+  renderConstellation(view);
+  drawOrbitCompare();
+}
+
+const FAMILY_NAMES = {
+  "ground-station": "地面站命令载荷",
+  "ccsds-overflow": "CCSDS 帧处理载荷",
+  "weak-prng": "认证网关载荷",
+  "nav-spoof": "导航电文载荷",
+  "isl-route": "星间路由载荷",
+};
+
+function orbitTitle(key) {
+  const all = allOrbits[key] || {};
+  return (all.label || ({ leo: "LEO 32 星星座", meo: "MEO 8 星星座", geo: "GEO 4 星星座" })[key] || key);
+}
+
+function renderConstellation(view) {
+  const box = $("constellation-list");
+  if (!box) return;
+  box.innerHTML = "";
+  const title = $("constellation-title");
+  if (title) title.textContent = `${orbitTitle(view.orbit)} · 一星一题映射`;
+  const sats = Array.isArray(view.satellites) ? view.satellites : [];
+  if (!sats.length) {
+    const row = document.createElement("div");
+    row.className = "progress-row sat-row serving";
+    row.textContent = `${view.satellite || "卫星"} · 单星模式 · 仰角 ${Number(view.elevation_deg || 0).toFixed(1)}°`;
+    box.appendChild(row);
+    return;
+  }
+  const route = Array.isArray(view.route) ? view.route : [];
+  const groups = {};
+  for (const s of sats) {
+    const p = Number(s.plane || 0);
+    (groups[p] = groups[p] || []).push(s);
+  }
+  for (const p of Object.keys(groups).sort((a, b) => a - b)) {
+    const arr = groups[p].slice().sort((a, b) => (b.elevation_deg || -90) - (a.elevation_deg || -90));
+    const head = document.createElement("div");
+    head.className = "plane-head";
+    head.innerHTML = `<span class="payload-dot" style="background:${arr[0].color || "#999"}"></span>`
+      + `轨道面 P${Number(p) + 1} · ${FAMILY_NAMES[arr[0].family || arr[0].payload] || arr[0].payload || "载荷"}`
+      + ` <small>${arr.filter((s) => s.visible).length}/${arr.length} 可见</small>`;
+    box.appendChild(head);
+    for (const s of arr) {
+      const access = s.id === view.satellite_id;
+      const target = s.id === view.target_satellite_id;
+      const inRoute = route.includes(s.id);
+      const solved = solvedSlugs.has(s.id || s.challenge);
+      const row = document.createElement("div");
+      row.className = "progress-row sat-row"
+        + (access ? " serving" : "") + (target ? " target" : "")
+        + (inRoute ? " route-node" : "") + (solved ? " solved" : "");
+      const tag = target ? "◎ 目标题" : access ? "★ 接入星" : inRoute ? "↔ ISL 中继" : solved ? "✓" : "○";
+      const family = FAMILY_NAMES[s.family || s.payload] || s.payload || "";
+      row.textContent = `${tag} ${s.id} · ${family} · 仰角 ${Number(s.elevation_deg || 0).toFixed(1)}° · `
+        + `${s.visible ? "可见" : "不可见"} · ${Number(s.delay_one_way_ms || 0).toFixed(1)} ms`;
+      box.appendChild(row);
+    }
+  }
+  const summary = $("route-summary");
+  if (summary) {
+    const routeKey = view.challenge;
+    const r = (view.challenge_routes && view.challenge_routes[routeKey]) || {};
+    summary.textContent = r.available
+      ? `当前题目 ${routeKey}（${FAMILY_NAMES[view.target_family] || view.target_family || "载荷"}）：接入 ${view.satellite_id} `
+        + `→ ${view.route_hops} 跳 ISL（${Math.round(view.isl_distance_km || 0)} km / `
+        + `${Number(view.isl_delay_ms || 0).toFixed(1)} ms）→ 目标 ${view.target_satellite_id}。`
+        + ` 端到端单程 ${Number(view.total_one_way_ms || 0).toFixed(1)} ms。`
+      : "卫星不可见或路由不可用，链路中断，等待下次 AOS 或切换目标星。";
+  }
+}
+
+function drawOrbitCompare() {
+  const box = $("orbit-compare");
+  box.innerHTML = "";
+  for (const [key, m] of Object.entries(allOrbits)) {
+    const card = document.createElement("div");
+    card.className = "orbit-card" + (key === activeOrbit ? " active" : "");
+    card.style.borderLeftColor = orbitColor(key);
+    const short = (m.label || key).split(" · ")[0];
+    const visibleCount = (m.satellites || []).filter((s) => s.visible).length;
+    const satCount = m.satellite_count || (m.satellites || []).length || 1;
+    card.innerHTML = `
+      <div class="orbit-title"><span>${short} · ${satCount} 星</span><span class="dot ${m.visible ? "up" : "down"}"></span></div>
+      <div class="orbit-line">可见星 <b>${visibleCount}/${satCount}</b></div>
+      <div class="orbit-line">接入仰角 <b>${Number(m.elevation_deg || 0).toFixed(1)}°</b></div>
+      <div class="orbit-line">单程时延 <b>${Number(m.delay_one_way_ms || 0).toFixed(1)} ms</b></div>
+      <div class="orbit-line">多普勒 <b>${Math.round(m.doppler_hz || 0)} Hz</b></div>
+      <div class="orbit-line">链路 <b>${m.visible ? "可用" : "中断"}</b></div>
+      <div class="orbit-note">${m.note || ""}</div>`;
+    box.appendChild(card);
+  }
+}
+
+function connectWS() {
+  const proto = location.protocol === "https:" ? "wss://" : "ws://";
+  ws = new WebSocket(proto + location.host + "/ws");
+  ws.onmessage = (ev) => {
+    const data = JSON.parse(ev.data);
+    if (data.type === "link") {
+      const incomingOrbit = data.active_orbit || activeOrbit;
+      if (incomingOrbit !== activeOrbit) {
+        activeOrbit = incomingOrbit;
+        loadOrbitData().catch(() => {});
+      }
+      const seq = Number(data.handover_seq || 0);
+      if (lastHandoverSeq !== null && seq !== lastHandoverSeq && activeOrbit === incomingOrbit) {
+        const h = data.handover || {};
+        log(`[切换] ${h.from || "?"} → ${h.to || "?"}（第 ${seq} 次）；重连链路可恢复会话检查点`);
+      }
+      allOrbits = data.orbits || allOrbits;
+      delete data.type; delete data.orbits; delete data.active_orbit;
+      metrics = data;
+      const view = effectiveMetrics();
+      const routeKey = (view.route || []).join(">") + "|" + (view.target_satellite_id || "");
+      if (lastRouteKey !== null && routeKey !== lastRouteKey) {
+        log(`[路由] 接入 ${view.satellite_id} → ${view.route_hops || 0} 跳 ISL → 目标 `
+          + `${view.target_satellite_id || "--"}（${Number(view.isl_delay_ms || 0).toFixed(1)} ms）`);
+      }
+      lastRouteKey = routeKey;
+      lastHandoverSeq = seq;
+      $("orbit-select").value = activeOrbit;
+      updateLinkUI();
+      if (view.sat_ecef_km && (!framed || (pendingFrame && view.orbit === pendingFrame))) {
+        frameOrbit();
+        framed = true;
+        pendingFrame = null;
+      }
+    }
+  };
+  ws.onclose = () => {
+    log("WebSocket 断开，3 秒后重连");
+    setTimeout(connectWS, 3000);
+  };
+}
+
+async function loadTopology(orbit = activeOrbit) {
+  const t = await api(`/api/topology?orbit=${orbit}`);
+  topology = t;
+  lastTopologyOrbit = orbit;
+  updateISLLines();
+  const links = (t.edges || []).filter((e) => e.available).length;
+  log(`拓扑 ${orbit}：${t.nodes.length} 颗星 / ${(t.edges || []).length} 条 ISL（${links} 条可用）`);
+}
+
+async function loadOrbitData(initial = false) {
+  const data = await api("/api/orbits");
+  allOrbits = data.orbits;
+  activeOrbit = data.active;
+  $("orbit-select").value = activeOrbit;
+  if (lastTopologyOrbit !== activeOrbit) await loadTopology(activeOrbit);
+  const t = await api(`/api/track?orbit=${activeOrbit}`);
+  track = t.track || [];
+  updateTrackLine();
+  const link = await api(`/api/link${team ? `?token=${encodeURIComponent(team.token)}` : ""}`);
+  delete link.type;
+  metrics = link;
+  updateLinkUI();
+  pendingFrame = activeOrbit;
+  const view = effectiveMetrics();
+  if (view.sat_ecef_km) {
+    frameOrbit();
+    framed = true;
+    pendingFrame = null;
+  }
+}
+
+async function switchOrbit(orbit) {
+  try {
+    const data = await api("/api/orbit", { method: "POST", body: JSON.stringify({ orbit }) });
+    activeOrbit = data.active;
+    await loadOrbitData();
+    log(`链路已切换到 ${activeOrbit}；后续连接按新星座几何注入时延/丢包/断链`);
+  } catch (e) { log(`切换轨道失败：${e.message}`); }
+}
+
+/* ---------------- 队伍与题目 ---------------- */
+
+function renderChallengeOptions() {
+  const sel = $("challenge-select");
+  sel.innerHTML = "";
+  for (const orbit of ["leo", "meo", "geo"]) {
+    const group = document.createElement("optgroup");
+    group.label = orbitTitle(orbit);
+    for (const c of challenges.filter((x) => x.orbit === orbit)) {
+      const opt = document.createElement("option");
+      opt.value = c.slug;
+      opt.textContent = `${c.slug} · ${c.family_label} · ${c.satellite_label}`;
+      group.appendChild(opt);
+    }
+    sel.appendChild(group);
+  }
+  if (team && team.active_challenge) sel.value = team.active_challenge;
+}
+
+function updateChallengeDesc(slug) {
+  const c = challengeBySlug[slug];
+  const desc = $("challenge-desc");
+  const target = $("challenge-target");
+  if (!c) {
+    desc.textContent = "题库加载前无法选择靶题。";
+    target.textContent = "目标星：--";
+    return;
+  }
+  desc.textContent = `${c.title}｜${c.summary}（端口 ${c.port}）`;
+  target.textContent = `目标星：${c.satellite_id}（${c.satellite_label}） · 轨道：${orbitTitle(c.orbit)} · 载荷：${FAMILY_NAMES[c.family] || c.family_label}`;
+  if ($("challenge-select").value !== slug) $("challenge-select").value = slug;
+}
+
+async function createTeam() {
+  try {
+    const name = $("team-name").value.trim() || "student";
+    const data = await api("/api/team", { method: "POST", body: JSON.stringify({ name }) });
+    team = data;
+    $("team-token").value = data.token;
+    $("nc-command").textContent = data.nc_command;
+    updateChallengeDesc(data.active_challenge);
+    log(`队伍创建成功：${data.name}#${data.id}，代理端口 ${data.proxy_port}`);
+    await loadOrbitData();
+    await refreshState();
+  } catch (e) { log(`创建失败：${e.message}`); }
+}
+
+async function setChallenge() {
+  if (!team) return log("请先创建队伍");
+  try {
+    const slug = $("challenge-select").value;
+    const data = await api("/api/challenge", {
+      method: "POST", body: JSON.stringify({ token: team.token, slug }),
+    });
+    team.active_challenge = data.active_challenge;
+    activeOrbit = data.orbit;
+    $("nc-command").textContent = data.nc_command;
+    updateChallengeDesc(data.active_challenge);
+    log(`目标星已切换为 ${data.target_satellite_id}（${data.family}）：链路将改走对应 ISL 路径`);
+    await loadOrbitData();
+    await refreshState();
+  } catch (e) { log(`切换靶题失败：${e.message}`); }
+}
+
+async function submitFlag() {
+  if (!team) return log("请先创建队伍");
+  try {
+    const data = await api("/api/submit", {
+      method: "POST",
+      body: JSON.stringify({ token: team.token, flag: $("flag-input").value.trim(), challenge: $("challenge-select").value }),
+    });
+    log(`提交结果：${data.message}`);
+    await refreshState();
+  } catch (e) { log(`提交失败：${e.message}`); }
+}
+
+async function getHint() {
+  if (!team) return log("请先创建队伍");
+  try {
+    const data = await api("/api/hint", {
+      method: "POST", body: JSON.stringify({ token: team.token, challenge: $("challenge-select").value }),
+    });
+    log(`提示：${data.hint}（累计扣分 ${data.penalty}）`);
+    await refreshState();
+  } catch (e) { log(`提示失败：${e.message}`); }
+}
+
+async function resetChallenge() {
+  if (!team) return log("请先创建队伍");
+  try {
+    const data = await api("/api/reset", {
+      method: "POST", body: JSON.stringify({ token: team.token, challenge: $("challenge-select").value }),
+    });
+    log(data.message);
+    await refreshState();
+  } catch (e) { log(`重置失败：${e.message}`); }
+}
+
+async function refreshState() {
+  if (!team) {
+    const box = $("challenge-progress");
+    if (box && !box.children.length) {
+      const row = document.createElement("div");
+      row.className = "progress-row";
+      row.textContent = "// 创建队伍后显示 44 道靶题的解答进度";
+      box.appendChild(row);
+    }
+    return;
+  }
+  try {
+    const data = await api(`/api/state?token=${encodeURIComponent(team.token)}`);
+    const t = data.team;
+    team.active_challenge = t.active_challenge;
+    setMetric("m-team", t.name);
+    setMetric("m-score", String(t.score));
+    setMetric("m-hints", String(t.hint_used));
+    updateChallengeDesc(t.active_challenge);
+    solvedSlugs = new Set((data.challenges || []).filter((c) => c.solved).map((c) => c.slug));
+
+    const box = $("challenge-progress");
+    box.innerHTML = "";
+    for (const orbit of ["leo", "meo", "geo"]) {
+      const rows = (data.challenges || []).filter((c) => c.orbit === orbit);
+      if (!rows.length) continue;
+      const head = document.createElement("div");
+      head.className = "plane-head";
+      head.textContent = `${orbitTitle(orbit)} · ${rows.filter((c) => c.solved).length}/${rows.length} 已解出`;
+      box.appendChild(head);
+      for (const c of rows) {
+        const row = document.createElement("div");
+        row.className = "progress-row" + (c.solved ? " solved" : "");
+        row.textContent = `${c.slug} · ${FAMILY_NAMES[c.family] || c.family_label} · `
+          + `${c.solved ? "已解出" : "未解出"} · ${c.score} 分 · 提示 ${c.hint_used}`;
+        box.appendChild(row);
+      }
+    }
+
+    const events = $("events");
+    events.innerHTML = "";
+    (data.events || []).slice(0, 8).forEach((e) => {
+      const div = document.createElement("div");
+      div.textContent = `${fmtTime(e.ts)} ${e.type}: ${e.payload}`;
+      events.appendChild(div);
+    });
+    updateLinkUI();
+  } catch (e) { /* ignore transient */ }
+}
+
+async function loadTeacherSummary() {
+  try {
+    const d = await api("/api/teacher/summary");
+    const solved = Object.values(d.orbits || {}).reduce((a, o) => a + (o.solved || 0), 0);
+    $("teacher-summary").textContent = `队伍 ${d.teams} · 题库 ${d.challenges} 题 · 解出 ${solved} 人次 · 过境切换 ${d.handovers} 次`;
+  } catch (e) { /* ignore */ }
+}
+
+$("btn-create").addEventListener("click", createTeam);
+$("btn-set-challenge").addEventListener("click", setChallenge);
+$("btn-submit").addEventListener("click", submitFlag);
+$("btn-hint").addEventListener("click", getHint);
+$("btn-reset").addEventListener("click", resetChallenge);
+$("btn-reset-view").addEventListener("click", frameOrbit);
+$("orbit-select").addEventListener("change", (e) => switchOrbit(e.target.value));
+$("challenge-select").addEventListener("change", (e) => updateChallengeDesc(e.target.value));
+
+$("btn-enter-attack").addEventListener("click", () => setView("attack"));
+$("btn-back").addEventListener("click", () => setView("welcome"));
+document.querySelectorAll(".nav-tab").forEach((b) => {
+  b.addEventListener("click", () => setView(b.dataset.view));
+});
+$("btn-copy-cmd").addEventListener("click", async () => {
+  const text = $("nc-command").textContent.trim();
+  if (!text || text.startsWith("先创建")) return log("请先创建队伍以获取连接命令");
+  try {
+    await navigator.clipboard.writeText(text);
+    log("连接命令已复制到剪贴板");
+  } catch (e) {
+    log(`复制失败，请手动选择命令：${text}`);
+  }
+});
+$("flag-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") submitFlag();
+});
+
+api("/api/challenges").then((list) => {
+  challenges = list;
+  challengeBySlug = Object.fromEntries(list.map((c) => [c.slug, c]));
+  renderChallengeOptions();
+  const defaultSlug = (team && team.active_challenge) || metrics.challenge || "L01-01";
+  $("challenge-select").value = defaultSlug;
+  updateChallengeDesc(defaultSlug);
+  setMetric("hero-sat-count", String(list.length));
+  setMetric("hero-challenge-count", String(list.length));
+}).catch(() => {});
+loadOrbitData(true).catch(() => {});
+connectWS();
+loadTeacherSummary();
+setInterval(refreshState, 8000);
+setInterval(loadTeacherSummary, 15000);
+setInterval(() => api(`/api/track?orbit=${activeOrbit}`).then((d) => {
+  track = d.track || [];
+  updateTrackLine();
+}).catch(() => {}), 60000);
+animate();
+setView(location.hash === "#attack" ? "attack" : "welcome");
+log("ORBITAL BREACH 已就绪 · 三轨道 44 星 / 44 题");
+log("提示：欢迎页查看卫星参数，点击【进入攻击终端】开始解题");
