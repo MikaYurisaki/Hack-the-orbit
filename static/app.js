@@ -183,9 +183,10 @@ const spriteRingTexture = (() => {
 
 const bridgeRing = new THREE.Sprite(new THREE.SpriteMaterial({
   map: spriteRingTexture, color: 0xffb454, transparent: true,
-  depthWrite: false, blending: THREE.AdditiveBlending,
+  depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending,
 }));
 bridgeRing.visible = false;
+bridgeRing.renderOrder = 12;
 bridgeGroup.add(bridgeRing);
 
 let bridgeLabel = null;
