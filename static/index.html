@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>HACK THE ORBIT // 卫星网络安全靶场</title>
+<link rel="preload" href="/static/fonts/Rajdhani-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/ChakraPetch-500.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body data-view="welcome">
@@ -16,9 +18,9 @@
     <b>HACK <span>THE</span> ORBIT</b>
   </div>
   <div class="nav-tabs">
-    <button class="nav-tab active" data-view="welcome">01 概览</button>
-    <button class="nav-tab" data-view="bridge">02 指挥中心</button>
-    <button class="nav-tab" data-view="attack">03 攻击终端</button>
+    <button class="nav-tab active" data-view="welcome">概览</button>
+    <button class="nav-tab" data-view="bridge">指挥中心</button>
+    <button class="nav-tab" data-view="attack">攻击终端</button>
   </div>
   <div class="topbar-right">
     <select id="orbit-select" class="compact" aria-label="当前轨道">
@@ -35,17 +37,38 @@
   <div class="landing">
     <div class="landing-copy">
       <div class="eyebrow">GROUND SEGMENT · XI'AN</div>
-      <h1 class="glitch" data-text="HACK THE ORBIT">HACK THE ORBIT</h1>
+      <h1 class="glitch" data-text="HACK THE ORBIT">HACK THE<em>ORBIT</em></h1>
       <p class="landing-tag">44 颗星。44 个入口。链路是真的。</p>
       <button id="btn-enter-bridge" class="cta-button">
         <span class="cta-label">进入指挥中心</span>
-        <span class="cta-sub">ORBITAL COMMAND →</span>
+        <span class="cta-sub">ORBITAL COMMAND</span>
       </button>
+      <div class="landing-hint">◎ 直接点击球体上的卫星，锁定目标</div>
     </div>
     <div class="landing-globe">
-      <canvas id="globe" width="680" height="560"></canvas>
+      <canvas id="globe" width="780" height="500"></canvas>
       <div class="globe-corner tl">34.3416N / 108.9398E</div>
       <div class="globe-corner br">SGP4 · <span id="tle-source">--</span></div>
+
+      <div class="sat-card" id="sat-card" hidden>
+        <button class="sat-card-close" id="sc-close" aria-label="关闭">✕</button>
+        <div class="sat-card-top">
+          <span class="sat-id" id="sc-id">--</span>
+          <span class="sat-badge" id="sc-state">未夺取</span>
+        </div>
+        <div class="sat-name" id="sc-name">--</div>
+        <div class="sat-tags">
+          <span id="sc-orbit">LEO</span>
+          <span id="sc-family">--</span>
+        </div>
+        <div class="sat-brief" id="sc-brief">--</div>
+        <div class="sat-kv">
+          <div><span>分值</span><b id="sc-score">100</b></div>
+          <div><span>仰角</span><b id="sc-elev">--</b></div>
+          <div><span>单程时延</span><b id="sc-delay">--</b></div>
+        </div>
+        <button class="btn-capture" id="sc-capture">前往夺取 →</button>
+      </div>
     </div>
   </div>
 
@@ -75,44 +98,88 @@
 <div class="view view-bridge" id="view-bridge">
   <div class="bridge">
     <div class="bridge-top">
-      <span class="bridge-tag">ORBITAL COMMAND</span>
-      <span class="bridge-tag dim">SECTOR <b id="bridge-orbit">LEO</b></span>
-      <span class="bridge-clock" id="bridge-clock">--:--:--</span>
-      <span class="bridge-tag dim">LINK <b id="bridge-link">--</b></span>
-    </div>
-
-    <div class="nixie-row">
-      <div class="nixie-cell">
-        <span class="nixie-k">SATELLITES</span>
-        <div class="nixie" id="nixie-total">44</div>
-        <span class="nixie-sub">在轨卫星</span>
+      <span class="status-chip" id="bridge-status">状态 · 未开始</span>
+      <div class="bridge-top-mid">
+        <span class="bridge-tag">ORBITAL COMMAND</span>
+        <span class="bridge-sep">/</span>
+        <span class="bridge-tag dim">SECTOR <b id="bridge-orbit">LEO</b></span>
       </div>
-      <div class="nixie-cell">
-        <span class="nixie-k">CAPTURED</span>
-        <div class="nixie amber" id="nixie-captured">00</div>
-        <span class="nixie-sub">已占领</span>
-      </div>
-      <div class="nixie-cell">
-        <span class="nixie-k">SCORE</span>
-        <div class="nixie green" id="nixie-score">0000</div>
-        <span class="nixie-sub">总得分</span>
+      <div class="bridge-top-right">
+        <span class="bridge-clock" id="bridge-clock">--:--:--</span>
+        <span class="bridge-tag dim">LINK <b id="bridge-link">--</b></span>
       </div>
     </div>
 
-    <div class="main-screen" id="main-screen" role="button" tabindex="0" aria-label="进入攻击终端">
-      <canvas id="screen"></canvas>
-      <div class="screen-corner tl"></div>
-      <div class="screen-corner tr"></div>
-      <div class="screen-corner bl"></div>
-      <div class="screen-corner br"></div>
-      <div class="screen-hud top">
-        <span>TACTICAL MAP // 星地拓扑</span>
-        <span id="screen-count">-- NODES</span>
+    <div class="bridge-main">
+      <div class="main-screen" id="main-screen" role="button" tabindex="0" aria-label="星图：点击卫星锁定目标">
+        <canvas id="screen"></canvas>
+        <div class="screen-corner tl"></div>
+        <div class="screen-corner tr"></div>
+        <div class="screen-corner bl"></div>
+        <div class="screen-corner br"></div>
+        <div class="screen-hud top">
+          <span>TACTICAL MAP // 星地拓扑</span>
+          <span id="screen-count">-- NODES</span>
+        </div>
+        <div class="screen-hud bottom">
+          <span id="screen-target">TARGET --</span>
+          <span class="engage" id="screen-engage">点击卫星锁定目标</span>
+          <span id="screen-route">--</span>
+        </div>
       </div>
-      <div class="screen-hud bottom">
-        <span id="screen-target">TARGET --</span>
-        <span class="engage">CLICK TO ENGAGE</span>
-        <span id="screen-route">--</span>
+
+      <aside class="intel" id="bridge-intel">
+        <div class="intel-head">
+          <span>目标信息</span>
+          <b id="bi-state">未锁定</b>
+        </div>
+        <div class="intel-id" id="bi-sat">--</div>
+        <div class="intel-sub" id="bi-sub">点击星图上的卫星</div>
+        <div class="intel-block">
+          <span class="intel-k">题目</span>
+          <p id="bi-title">--</p>
+        </div>
+        <div class="intel-block">
+          <span class="intel-k">要求</span>
+          <p id="bi-brief">--</p>
+        </div>
+        <div class="intel-grid">
+          <div><span>分值</span><b id="bi-score">--</b></div>
+          <div><span>载荷</span><b id="bi-family">--</b></div>
+          <div><span>仰角</span><b id="bi-elev">--</b></div>
+          <div><span>时延</span><b id="bi-delay">--</b></div>
+        </div>
+        <div class="intel-route">
+          <span class="intel-k">当前链路</span>
+          <b id="bi-route">--</b>
+        </div>
+        <button class="btn-capture" id="btn-engage" disabled>前往夺取 →</button>
+      </aside>
+    </div>
+
+    <div class="bridge-deck">
+      <div class="nixie-row">
+        <div class="nixie-cell">
+          <div class="nixie" id="nixie-total">44</div>
+          <span class="nixie-sub">在轨卫星</span>
+        </div>
+        <div class="nixie-cell">
+          <div class="nixie amber" id="nixie-captured">00</div>
+          <span class="nixie-sub">已占领</span>
+        </div>
+        <div class="nixie-cell">
+          <div class="nixie green" id="nixie-score">0000</div>
+          <span class="nixie-sub">总得分</span>
+        </div>
+      </div>
+
+      <div class="sat-readout">
+        <div class="sr-main">
+          <span class="sr-k">选中卫星</span>
+          <b id="bridge-selected">未选中</b>
+        </div>
+        <div class="sr-kv"><span>载荷</span><b id="bridge-payload">--</b></div>
+        <div class="sr-kv"><span>轨迹</span><b id="bridge-orbit-track">--</b></div>
       </div>
     </div>
 
@@ -122,7 +189,7 @@
         <span class="console-k">ISL 跳数</span><b id="bridge-hop">--</b>
       </div>
       <div class="console center">
-        <span class="console-k">当前载荷</span><b id="bridge-payload">--</b>
+        <span class="console-k">占领进度</span>
         <div class="console-slots" id="bridge-slots"></div>
       </div>
       <div class="console right">
@@ -227,13 +294,13 @@
 
     <div class="attack-side">
       <section class="panel terminal-panel">
-        <div class="panel-head"><h2>▮ CONSOLE</h2><span class="live-tag">● LIVE</span></div>
+        <div class="panel-head"><h2>CONSOLE</h2><span class="live-tag">LIVE</span></div>
         <div id="log"></div>
         <div id="events" class="event-feed"></div>
       </section>
 
       <section class="panel progress-panel">
-        <div class="panel-head"><h2>▦ PROGRESS</h2><b class="progress-count" id="progress-count">0/44</b></div>
+        <div class="panel-head"><h2>PROGRESS</h2><b class="progress-count" id="progress-count">0/44</b></div>
         <div id="challenge-progress" class="progress-list"></div>
       </section>
     </div>

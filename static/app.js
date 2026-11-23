@@ -21,6 +21,12 @@ let lastHandoverSeq = null;
 let lastRouteKey = null;
 let lastTopologyOrbit = null;
 let defaultChallengeSynced = false;
+let selectedSlug = null;
+let pendingSlug = null;
+let satScreen = [];
+let bridgeHits = [];
+let flight = null;
+let pointerDown = null;
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("globe");
@@ -71,11 +77,13 @@ function setView(name) {
   if (name === "welcome" && renderer) {
     renderer.setSize(canvas.width, canvas.height, false);
     controls.update();
+    renderSelectedCard();
   }
   if (name === "bridge") {
     requestAnimationFrame(() => {
       sizeScreen();
       updateBridgeStats();
+      updateIntel();
       drawBridge();
     });
   }
@@ -126,6 +134,21 @@ function projectUnit(u, rot, R, cx, cy) {
   return { x: cx + x * R, y: cy - y * R, d: z };
 }
 
+function greatCircleArc(a, b, steps = 16) {
+  const dot = Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]));
+  const theta = Math.acos(dot);
+  if (theta < 1e-4) return [a, b];
+  const st = Math.sin(theta);
+  const out = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const s1 = Math.sin((1 - t) * theta) / st;
+    const s2 = Math.sin(t * theta) / st;
+    out.push([a[0] * s1 + b[0] * s2, a[1] * s1 + b[1] * s2, a[2] * s1 + b[2] * s2]);
+  }
+  return out;
+}
+
 function strokeSphereLine(ctx, points, rot, R, cx, cy, style, width) {
   ctx.beginPath();
   let on = false;
@@ -162,20 +185,39 @@ function drawBridge() {
   }
 
   // 地球
-  const disc = ctx.createRadialGradient(cx - R * 0.35, cy - R * 0.38, R * 0.1, cx, cy, R);
-  disc.addColorStop(0, "rgba(0,130,180,0.78)");
-  disc.addColorStop(0.55, "rgba(2,52,80,0.92)");
-  disc.addColorStop(1, "rgba(0,12,22,0.98)");
+  const disc = ctx.createRadialGradient(cx - R * 0.42, cy - R * 0.46, R * 0.04, cx, cy, R);
+  disc.addColorStop(0, "rgba(9,66,94,0.88)");
+  disc.addColorStop(0.4, "rgba(3,40,60,0.95)");
+  disc.addColorStop(0.8, "rgba(1,18,30,0.98)");
+  disc.addColorStop(1, "rgba(0,7,13,1)");
   ctx.beginPath();
   ctx.arc(cx, cy, R, 0, Math.PI * 2);
   ctx.fillStyle = disc;
   ctx.fill();
-  ctx.strokeStyle = "rgba(0,229,255,0.5)";
-  ctx.lineWidth = 1;
-  ctx.shadowColor = "rgba(0,229,255,0.5)";
-  ctx.shadowBlur = 14;
+  ctx.strokeStyle = "rgba(87,226,255,0.62)";
+  ctx.lineWidth = 1.2;
+  ctx.shadowColor = "rgba(87,226,255,0.75)";
+  ctx.shadowBlur = 22;
   ctx.stroke();
   ctx.shadowBlur = 0;
+
+  const sheen = ctx.createRadialGradient(cx - R * 0.44, cy - R * 0.5, R * 0.02, cx - R * 0.3, cy - R * 0.34, R * 0.82);
+  sheen.addColorStop(0, "rgba(180,240,255,0.1)");
+  sheen.addColorStop(0.55, "rgba(90,190,230,0.04)");
+  sheen.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.beginPath();
+  ctx.arc(cx, cy, R * 0.985, 0, Math.PI * 2);
+  ctx.fillStyle = sheen;
+  ctx.fill();
+
+  const shade = ctx.createLinearGradient(cx - R, cy - R, cx + R, cy + R);
+  shade.addColorStop(0, "rgba(0,0,0,0)");
+  shade.addColorStop(0.55, "rgba(0,0,0,0.16)");
+  shade.addColorStop(1, "rgba(0,0,0,0.62)");
+  ctx.beginPath();
+  ctx.arc(cx, cy, R * 0.985, 0, Math.PI * 2);
+  ctx.fillStyle = shade;
+  ctx.fill();
 
   // 外环刻度
   ctx.beginPath();
@@ -193,18 +235,23 @@ function drawBridge() {
   for (let lat = -60; lat <= 60; lat += 30) {
     const pts = [];
     for (let lon = 0; lon <= 360; lon += 4) pts.push([lat, lon]);
-    strokeSphereLine(ctx, pts, rot, R, cx, cy, "rgba(0,229,255,0.13)", 1);
+    strokeSphereLine(ctx, pts, rot, R, cx, cy, "rgba(87,226,255,0.2)", 1);
   }
   for (let lon = 0; lon < 360; lon += 30) {
     const pts = [];
     for (let lat = -90; lat <= 90; lat += 4) pts.push([lat, lon]);
-    strokeSphereLine(ctx, pts, rot, R, cx, cy, "rgba(0,229,255,0.1)", 1);
+    strokeSphereLine(ctx, pts, rot, R, cx, cy, "rgba(87,226,255,0.15)", 1);
   }
 
   const nodes = (topology && topology.nodes) || [];
   const posById = {};
+  const unitById = {};
   for (const n of nodes) {
-    if (n.ecef_km) posById[n.id] = projectUnit(unitFromEcef(n.ecef_km), rot, R, cx, cy);
+    if (n.ecef_km) {
+      const u = unitFromEcef(n.ecef_km);
+      unitById[n.id] = u;
+      posById[n.id] = projectUnit(u, rot, R, cx, cy);
+    }
   }
 
   // ISL
@@ -227,37 +274,46 @@ function drawBridge() {
   const route = Array.isArray(view.route) ? view.route : [];
   if (route.length > 1) {
     ctx.beginPath();
-    let started = false;
-    for (const id of route) {
-      const p = posById[id];
-      if (!p) continue;
-      if (started) ctx.lineTo(p.x, p.y);
-      else { ctx.moveTo(p.x, p.y); started = true; }
+    let pen = false;
+    for (let i = 0; i < route.length - 1; i++) {
+      const a = unitById[route[i]];
+      const b = unitById[route[i + 1]];
+      if (!a || !b) continue;
+      for (const u of greatCircleArc(a, b, 16)) {
+        const p = projectUnit(u, rot, R, cx, cy);
+        if (p.d > -0.02) {
+          if (pen) ctx.lineTo(p.x, p.y);
+          else { ctx.moveTo(p.x, p.y); pen = true; }
+        } else pen = false;
+      }
     }
-    ctx.strokeStyle = "rgba(130,240,255,0.9)";
+    ctx.strokeStyle = "rgba(140,244,255,0.92)";
     ctx.lineWidth = 1.8;
-    ctx.shadowColor = "rgba(0,229,255,0.85)";
-    ctx.shadowBlur = 10;
+    ctx.shadowColor = "rgba(87,226,255,0.9)";
+    ctx.shadowBlur = 12;
     ctx.stroke();
     ctx.shadowBlur = 0;
   }
 
   // 卫星
+  bridgeHits = [];
   for (const n of nodes) {
     const p = posById[n.id];
     if (!p) continue;
     const front = p.d > 0;
     const isTarget = n.id === view.target_satellite_id;
+    const isSelected = n.id === selectedSlug;
     if (front) {
+      bridgeHits.push({ id: n.id, x: p.x, y: p.y });
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(0,229,255,0.14)";
+      ctx.arc(p.x, p.y, isSelected ? 12 : 7, 0, Math.PI * 2);
+      ctx.fillStyle = isSelected ? "rgba(255,180,84,0.16)" : "rgba(87,226,255,0.13)";
       ctx.fill();
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
-      ctx.fillStyle = n.color || "#5cff9d";
-      ctx.shadowColor = n.color || "#5cff9d";
-      ctx.shadowBlur = 8;
+      ctx.arc(p.x, p.y, isSelected ? 4.4 : 3, 0, Math.PI * 2);
+      ctx.fillStyle = isSelected ? "#ffb454" : (n.color || "#63f0a8");
+      ctx.shadowColor = isSelected ? "rgba(255,180,84,0.95)" : (n.color || "#63f0a8");
+      ctx.shadowBlur = isSelected ? 16 : 8;
       ctx.fill();
       ctx.shadowBlur = 0;
     } else {
@@ -266,16 +322,25 @@ function drawBridge() {
       ctx.fillStyle = "rgba(120,160,180,0.22)";
       ctx.fill();
     }
-    if (isTarget && front) {
-      const pulse = 7 + Math.sin(now / 250) * 3.5;
+    if ((isSelected || isTarget) && front) {
+      const pulse = (isSelected ? 11 : 8) + Math.sin(now / 250) * 3.5;
       ctx.beginPath();
       ctx.arc(p.x, p.y, pulse, 0, Math.PI * 2);
-      ctx.strokeStyle = "rgba(255,180,84,0.9)";
-      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = isSelected ? "rgba(255,180,84,0.95)" : "rgba(255,180,84,0.55)";
+      ctx.lineWidth = isSelected ? 1.8 : 1.2;
       ctx.stroke();
-      ctx.font = "10px Consolas, monospace";
-      ctx.fillStyle = "rgba(255,180,84,0.95)";
-      ctx.fillText(n.id, p.x + 10, p.y - 8);
+      if (isSelected) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, pulse + 7, 0, Math.PI * 2);
+        ctx.setLineDash([4, 7]);
+        ctx.strokeStyle = "rgba(255,180,84,0.45)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.font = "600 13px Rajdhani, sans-serif";
+      ctx.fillStyle = "rgba(255,196,120,0.98)";
+      ctx.fillText(n.id, p.x + 14, p.y - 10);
     }
   }
 
@@ -337,6 +402,11 @@ function updateBridgeStats() {
   setNixie("nixie-score", score, 4);
   setMetric("progress-count", `${captured}/${total}`);
   setMetric("bridge-score", String(score));
+  const chip = $("bridge-status");
+  if (chip) {
+    chip.textContent = !team ? "状态 · 未开始" : captured >= total ? "状态 · 全部夺取" : "状态 · 作战中";
+    chip.className = "status-chip" + (team ? " on" : "");
+  }
   renderBridgeSlots();
 }
 
@@ -371,6 +441,163 @@ function effectiveMetrics() {
     isl_delay_ms: isl,
     total_one_way_ms: Number((delay + isl).toFixed(3)),
   };
+}
+
+/* ---------------- 卫星选中 / 目标锁定 ---------------- */
+
+function satelliteNode(slug) {
+  const nodes = (topology && topology.nodes) || [];
+  return nodes.find((n) => n.id === slug) || null;
+}
+
+function satTelemetry(slug) {
+  const view = effectiveMetrics();
+  const list = Array.isArray(view.satellites) ? view.satellites : [];
+  return list.find((s) => s.id === slug) || null;
+}
+
+function satScenePosition(slug) {
+  const node = satelliteNode(slug);
+  if (node && node.ecef_km) return toScene(node.ecef_km);
+  const t = satTelemetry(slug);
+  if (t && t.sat_ecef_km) return toScene(t.sat_ecef_km);
+  return null;
+}
+
+function startFlight(targetPos, dist = 1.95) {
+  if (!targetPos) return;
+  const dir = camera.position.clone().sub(controls.target);
+  if (dir.lengthSq() < 1e-6) dir.set(0.8, 0.4, 2.2);
+  dir.normalize();
+  flight = {
+    fp: camera.position.clone(),
+    tp: targetPos.clone().addScaledVector(dir, dist),
+    ft: controls.target.clone(),
+    tt: targetPos.clone(),
+    t0: performance.now(),
+    dur: 950,
+  };
+}
+
+function pickSatellite(slug, options = {}) {
+  if (!slug) return;
+  selectedSlug = slug;
+  renderSelectedCard();
+  updateIntel();
+  if (options.fly) startFlight(satScenePosition(slug));
+}
+
+function clearSelection() {
+  selectedSlug = null;
+  renderSelectedCard();
+  updateIntel();
+}
+
+function renderSelectedCard() {
+  const card = $("sat-card");
+  if (!card) return;
+  const c = selectedSlug ? challengeBySlug[selectedSlug] : null;
+  if (!selectedSlug) {
+    card.hidden = true;
+    return;
+  }
+  const t = satTelemetry(selectedSlug);
+  const solved = solvedSlugs.has(selectedSlug);
+  card.hidden = false;
+  setMetric("sc-id", selectedSlug);
+  setMetric("sc-name", c ? c.title.replace(`${selectedSlug} · `, "") : "未知载荷");
+  setMetric("sc-orbit", c ? String(c.orbit).toUpperCase() : "--");
+  setMetric("sc-family", c ? c.family_label : "--");
+  setMetric("sc-brief", c ? c.summary : "该卫星没有挂载靶场载荷。");
+  setMetric("sc-score", "100");
+  setMetric("sc-elev", t ? `${Number(t.elevation_deg || 0).toFixed(1)}°` : "--");
+  setMetric("sc-delay", t ? `${Number(t.delay_one_way_ms || 0).toFixed(1)} ms` : "--");
+  const badge = $("sc-state");
+  if (badge) {
+    badge.textContent = solved ? "已夺取" : "未夺取";
+    badge.className = "sat-badge" + (solved ? " solved" : "");
+  }
+}
+
+function updateIntel() {
+  const c = selectedSlug ? challengeBySlug[selectedSlug] : null;
+  const solved = selectedSlug ? solvedSlugs.has(selectedSlug) : false;
+  const idEl = $("bi-sat");
+  if (idEl) {
+    idEl.textContent = selectedSlug || "--";
+    idEl.className = "intel-id" + (selectedSlug ? "" : " dim");
+  }
+  setMetric("bi-sub", selectedSlug
+    ? `${String(c ? c.orbit : "").toUpperCase()} 星座 · ${c ? c.satellite_label : "卫星"}`
+    : "点击星图上的卫星");
+  setMetric("bi-title", c ? c.title.replace(`${selectedSlug} · `, "") : "--");
+  setMetric("bi-brief", c ? c.summary : "--");
+  setMetric("bi-score", c ? (solved ? "已夺取" : "100") : "--");
+  setMetric("bi-family", c ? c.family_label : "--");
+  const state = $("bi-state");
+  if (state) {
+    state.textContent = !selectedSlug ? "未锁定" : solved ? "已夺取" : "已锁定";
+    state.className = selectedSlug ? "on" : "";
+  }
+  const btn = $("btn-engage");
+  if (btn) {
+    btn.disabled = !selectedSlug;
+    btn.classList.toggle("is-off", !selectedSlug);
+    btn.textContent = selectedSlug ? `前往夺取 ${selectedSlug} →` : "前往夺取 →";
+  }
+  const engageHint = $("screen-engage");
+  if (engageHint) {
+    engageHint.textContent = selectedSlug ? "再点一颗可改选" : "点击卫星锁定目标";
+  }
+  const view = effectiveMetrics();
+  setMetric("screen-target", `TARGET ${view.target_satellite_id || "--"}`);
+
+  const tel = selectedSlug ? satTelemetry(selectedSlug) : null;
+  setMetric("bi-elev", tel ? `${Number(tel.elevation_deg || 0).toFixed(1)}°` : "--");
+  setMetric("bi-delay", tel ? `${Number(tel.delay_one_way_ms || 0).toFixed(1)} ms` : "--");
+  const routeTxt = (view.route || []).join(" › ");
+  setMetric("bi-route", routeTxt ? `${routeTxt} · ${view.route_hops || 0} 跳 / ${Number(view.isl_delay_ms || 0).toFixed(1)} ms` : "--");
+  setMetric("bridge-selected", selectedSlug || "未选中");
+  setMetric("bridge-orbit-track", c
+    ? `${String(c.orbit).toUpperCase()} · ${c.satellite_label}` : "--");
+  if (c) setMetric("bridge-payload", c.family_label || FAMILY_NAMES[c.family] || "--");
+  else setMetric("bridge-payload", "--");
+}
+
+async function setChallengeTo(slug) {
+  if (!team || !slug) return;
+  if (team.active_challenge === slug) return;
+  const data = await api("/api/challenge", {
+    method: "POST", body: JSON.stringify({ token: team.token, slug }),
+  });
+  team.active_challenge = data.active_challenge;
+  activeOrbit = data.orbit;
+  $("nc-command").textContent = data.nc_command;
+  updateChallengeDesc(data.active_challenge);
+  await loadOrbitData();
+  await refreshState();
+  pickSatellite(data.target_satellite_id || slug);
+}
+
+async function engageSelected() {
+  const slug = selectedSlug || (team && team.active_challenge) || "L01-01";
+  const sel = $("challenge-select");
+  if (sel) sel.value = slug;
+  updateChallengeDesc(slug);
+  if (!team) {
+    pendingSlug = slug;
+    setView("attack");
+    log(`已选择 ${slug}，先建立身份再自动锁定`);
+    $("team-name").focus();
+    return;
+  }
+  setView("attack");
+  try {
+    await setChallengeTo(slug);
+    log(`锁定 ${slug} 完毕，目标星已切换`);
+  } catch (e) {
+    log(`切换靶题失败：${e.message}`);
+  }
 }
 
 /* ---------------- 3D 场景 ---------------- */
@@ -748,7 +975,8 @@ function update3D() {
     const id = sat.id || accessId;
     const isAccess = id === accessId;
     const isTarget = id === targetId;
-    const detail = isAccess || isTarget;
+    const isSelected = id === selectedSlug;
+    const detail = isAccess || isTarget || isSelected;
     const text = detail
       ? `${sat.label || id} · ${sat.payload_label || sat.payload || ""}`
       : (sat.label || id);
@@ -764,7 +992,7 @@ function update3D() {
     node.group.rotateY(Math.PI / 2);
     if (node.halo) {
       node.halo.visible = true;
-      node.halo.scale.setScalar(isTarget ? 1.3 : 0.8);
+      node.halo.scale.setScalar(isSelected ? 1.7 : isTarget ? 1.25 : 0.8);
     }
     if (node.bodyMaterial && sat.color) node.bodyMaterial.color.set(sat.color);
   }
@@ -797,8 +1025,32 @@ function update3D() {
   }
 
   clouds.rotation.y += 0.00012;
+  if (flight) {
+    const k = Math.min(1, (performance.now() - flight.t0) / flight.dur);
+    const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+    camera.position.lerpVectors(flight.fp, flight.tp, e);
+    controls.target.lerpVectors(flight.ft, flight.tt, e);
+    if (k >= 1) flight = null;
+  }
   controls.update();
+  camera.updateMatrixWorld();
+  captureSatScreen();
   renderer.render(scene, camera);
+}
+
+/* 把 3D 卫星投影到画布坐标，用于鼠标点选 */
+function captureSatScreen() {
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width) { satScreen = []; return; }
+  const out = [];
+  const v = new THREE.Vector3();
+  for (const [id, node] of satNodes) {
+    if (!node.group.visible) continue;
+    v.copy(node.group.position).project(camera);
+    if (v.z > 1) continue;
+    out.push({ id, x: (v.x * 0.5 + 0.5) * rect.width, y: (-v.y * 0.5 + 0.5) * rect.height });
+  }
+  satScreen = out;
 }
 
 function animate() {
@@ -868,13 +1120,11 @@ function updateLinkUI() {
   // 指挥中心仪表
   setMetric("bridge-sat", view.satellite_id || "--");
   setMetric("bridge-hop", String(view.route_hops || 0));
-  setMetric("bridge-payload", view.payload_label || FAMILY_NAMES[view.target_family] || "--");
   setMetric("bridge-owlt", `${Number(view.total_one_way_ms || view.delay_one_way_ms || 0).toFixed(1)} ms`);
   setMetric("bridge-link", visible ? "UP" : "DOWN");
   setMetric("bridge-orbit", String(view.orbit || activeOrbit).toUpperCase());
   setMetric("a-target-sub", view.target_satellite_id || "--");
   setMetric("screen-count", `${((topology && topology.nodes) || []).length || "--"} NODES`);
-  setMetric("screen-target", `TARGET ${view.target_satellite_id || "--"}`);
   setMetric("screen-route", (view.route || []).join(" › ") || "--");
 
   renderConstellation(view);
@@ -1002,6 +1252,8 @@ function connectWS() {
       lastHandoverSeq = seq;
       $("orbit-select").value = activeOrbit;
       updateLinkUI();
+      renderSelectedCard();
+      updateIntel();
       if (view.sat_ecef_km && (!framed || (pendingFrame && view.orbit === pendingFrame))) {
         frameOrbit();
         framed = true;
@@ -1100,6 +1352,13 @@ async function createTeam() {
     log(`TEAM ${data.name}#${data.id} · PORT ${data.proxy_port}`);
     await loadOrbitData();
     await refreshState();
+    const wanted = pendingSlug || selectedSlug;
+    pendingSlug = null;
+    if (wanted && wanted !== data.active_challenge) {
+      try { await setChallengeTo(wanted); } catch (e) { log(`锁定失败：${e.message}`); }
+    } else {
+      pickSatellite(data.active_challenge);
+    }
   } catch (e) { log(`创建失败：${e.message}`); }
 }
 
@@ -1117,6 +1376,7 @@ async function setChallenge() {
     log(`TARGET ${data.target_satellite_id} · ${String(data.family || "").toUpperCase()}`);
     await loadOrbitData();
     await refreshState();
+    pickSatellite(data.target_satellite_id || slug);
   } catch (e) { log(`切换靶题失败：${e.message}`); }
 }
 
@@ -1202,6 +1462,8 @@ async function refreshState() {
       events.appendChild(div);
     });
     updateLinkUI();
+    renderSelectedCard();
+    updateIntel();
     updateBridgeStats();
   } catch (e) { /* ignore transient */ }
 }
@@ -1224,11 +1486,54 @@ $("challenge-select").addEventListener("change", (e) => updateChallengeDesc(e.ta
 
 $("btn-enter-bridge").addEventListener("click", () => setView("bridge"));
 $("btn-back-bridge").addEventListener("click", () => setView("bridge"));
-$("main-screen").addEventListener("click", () => setView("attack"));
+$("btn-engage").addEventListener("click", engageSelected);
+$("sc-capture").addEventListener("click", () => {
+  if (!selectedSlug) return;
+  setView("bridge");
+  updateIntel();
+});
+$("sc-close").addEventListener("click", () => clearSelection());
+
+function hitSatellite(screenX, screenY) {
+  let best = null;
+  let bestDist = 24;
+  for (const p of satScreen) {
+    const d = Math.hypot(p.x - screenX, p.y - screenY);
+    if (d < bestDist) { bestDist = d; best = p.id; }
+  }
+  return best;
+}
+
+canvas.addEventListener("pointerdown", (e) => {
+  pointerDown = { x: e.clientX, y: e.clientY, t: performance.now() };
+});
+canvas.addEventListener("pointerup", (e) => {
+  if (!pointerDown) return;
+  const moved = Math.hypot(e.clientX - pointerDown.x, e.clientY - pointerDown.y);
+  pointerDown = null;
+  if (moved > 7) return;
+  const rect = canvas.getBoundingClientRect();
+  const hit = hitSatellite(e.clientX - rect.left, e.clientY - rect.top);
+  if (hit) pickSatellite(hit, { fly: true });
+});
+
+$("main-screen").addEventListener("click", (e) => {
+  if (!screenCanvas) return;
+  const rect = screenCanvas.getBoundingClientRect();
+  const px = e.clientX - rect.left;
+  const py = e.clientY - rect.top;
+  let best = null;
+  let bestDist = 22;
+  for (const h of bridgeHits) {
+    const d = Math.hypot(h.x - px, h.y - py);
+    if (d < bestDist) { bestDist = d; best = h.id; }
+  }
+  if (best) pickSatellite(best);
+});
 $("main-screen").addEventListener("keydown", (e) => {
   if (e.key === "Enter" || e.key === " ") {
     e.preventDefault();
-    setView("attack");
+    engageSelected();
   }
 });
 document.querySelectorAll(".nav-tab").forEach((b) => {
@@ -1258,6 +1563,8 @@ api("/api/challenges").then((list) => {
   const defaultSlug = (team && team.active_challenge) || metrics.challenge || "L01-01";
   $("challenge-select").value = defaultSlug;
   updateChallengeDesc(defaultSlug);
+  const deepLink = new URLSearchParams(location.search).get("sat");
+  if (deepLink && challengeBySlug[deepLink]) pickSatellite(deepLink);
   updateBridgeStats();
 }).catch(() => {});
 loadOrbitData(true).catch(() => {});
