@@ -62,7 +62,7 @@ function setMetric(id, value) {
   if (el) el.textContent = value;
 }
 
-/* 欢迎页 / 攻击终端 双视图切换 */
+/* 概览 / 指挥中心 / 攻击终端 三视图切换 */
 function setView(name) {
   document.body.dataset.view = name;
   document.querySelectorAll(".nav-tab").forEach((b) => {
@@ -72,8 +72,272 @@ function setView(name) {
     renderer.setSize(canvas.width, canvas.height, false);
     controls.update();
   }
+  if (name === "bridge") {
+    requestAnimationFrame(() => {
+      sizeScreen();
+      updateBridgeStats();
+      drawBridge();
+    });
+  }
   window.scrollTo({ top: 0, behavior: "auto" });
   if (location.hash !== `#${name}`) history.replaceState(null, "", `#${name}`);
+}
+
+/* ---------------- 指挥中心主屏 ---------------- */
+
+const screenCanvas = $("screen");
+const sctx = screenCanvas ? screenCanvas.getContext("2d") : null;
+let sW = 0;
+let sH = 0;
+
+function sizeScreen() {
+  if (!screenCanvas || !sctx) return;
+  const host = screenCanvas.parentElement;
+  const rect = host.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  sW = rect.width;
+  sH = rect.height;
+  screenCanvas.width = Math.round(sW * dpr);
+  screenCanvas.height = Math.round(sH * dpr);
+  sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function unitFromEcef(p) {
+  const r = Math.hypot(p[0], p[1], p[2]) || 1;
+  return [p[0] / r, p[1] / r, p[2] / r];
+}
+
+function unitFromLatLon(latDeg, lonDeg) {
+  const la = (latDeg * Math.PI) / 180;
+  const lo = (lonDeg * Math.PI) / 180;
+  return [Math.cos(la) * Math.cos(lo), Math.cos(la) * Math.sin(lo), Math.sin(la)];
+}
+
+function projectUnit(u, rot, R, cx, cy) {
+  const cs = Math.cos(rot);
+  const sn = Math.sin(rot);
+  const x = u[0] * cs - u[1] * sn;
+  const y0 = u[0] * sn + u[1] * cs;
+  const z0 = u[2];
+  const tilt = 0.4;
+  const y = y0 * Math.cos(tilt) - z0 * Math.sin(tilt);
+  const z = y0 * Math.sin(tilt) + z0 * Math.cos(tilt);
+  return { x: cx + x * R, y: cy - y * R, d: z };
+}
+
+function strokeSphereLine(ctx, points, rot, R, cx, cy, style, width) {
+  ctx.beginPath();
+  let on = false;
+  for (const [lat, lon] of points) {
+    const p = projectUnit(unitFromLatLon(lat, lon), rot, R, cx, cy);
+    if (p.d > -0.04) {
+      if (on) ctx.lineTo(p.x, p.y);
+      else { ctx.moveTo(p.x, p.y); on = true; }
+    } else on = false;
+  }
+  ctx.strokeStyle = style;
+  ctx.lineWidth = width;
+  ctx.stroke();
+}
+
+function drawBridge() {
+  if (!sctx) return;
+  if (!sW || !sH) sizeScreen();
+  if (!sW || !sH) return;
+
+  const ctx = sctx;
+  const now = performance.now();
+  const cx = sW / 2;
+  const cy = sH / 2;
+  const R = Math.min(sW * 0.34, sH * 0.42);
+  const rot = now * 0.000042;
+  const view = effectiveMetrics();
+  ctx.clearRect(0, 0, sW, sH);
+
+  // 点阵背景
+  ctx.fillStyle = "rgba(0,229,255,0.09)";
+  for (let gx = 14; gx < sW; gx += 28) {
+    for (let gy = 14; gy < sH; gy += 28) ctx.fillRect(gx, gy, 1, 1);
+  }
+
+  // 地球
+  const disc = ctx.createRadialGradient(cx - R * 0.35, cy - R * 0.38, R * 0.1, cx, cy, R);
+  disc.addColorStop(0, "rgba(0,130,180,0.78)");
+  disc.addColorStop(0.55, "rgba(2,52,80,0.92)");
+  disc.addColorStop(1, "rgba(0,12,22,0.98)");
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.fillStyle = disc;
+  ctx.fill();
+  ctx.strokeStyle = "rgba(0,229,255,0.5)";
+  ctx.lineWidth = 1;
+  ctx.shadowColor = "rgba(0,229,255,0.5)";
+  ctx.shadowBlur = 14;
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  // 外环刻度
+  ctx.beginPath();
+  ctx.arc(cx, cy, R * 1.07, 0, Math.PI * 2);
+  ctx.strokeStyle = "rgba(0,229,255,0.1)";
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.setLineDash([3, 10]);
+  ctx.arc(cx, cy, R * 1.18, 0, Math.PI * 2);
+  ctx.strokeStyle = "rgba(0,229,255,0.16)";
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // 经纬网
+  for (let lat = -60; lat <= 60; lat += 30) {
+    const pts = [];
+    for (let lon = 0; lon <= 360; lon += 4) pts.push([lat, lon]);
+    strokeSphereLine(ctx, pts, rot, R, cx, cy, "rgba(0,229,255,0.13)", 1);
+  }
+  for (let lon = 0; lon < 360; lon += 30) {
+    const pts = [];
+    for (let lat = -90; lat <= 90; lat += 4) pts.push([lat, lon]);
+    strokeSphereLine(ctx, pts, rot, R, cx, cy, "rgba(0,229,255,0.1)", 1);
+  }
+
+  const nodes = (topology && topology.nodes) || [];
+  const posById = {};
+  for (const n of nodes) {
+    if (n.ecef_km) posById[n.id] = projectUnit(unitFromEcef(n.ecef_km), rot, R, cx, cy);
+  }
+
+  // ISL
+  if (topology) {
+    ctx.lineWidth = 1;
+    for (const e of topology.edges || []) {
+      if (!e.available) continue;
+      const a = posById[e.a];
+      const b = posById[e.b];
+      if (!a || !b || a.d < 0.02 || b.d < 0.02) continue;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.strokeStyle = "rgba(64,150,180,0.22)";
+      ctx.stroke();
+    }
+  }
+
+  // 当前路由
+  const route = Array.isArray(view.route) ? view.route : [];
+  if (route.length > 1) {
+    ctx.beginPath();
+    let started = false;
+    for (const id of route) {
+      const p = posById[id];
+      if (!p) continue;
+      if (started) ctx.lineTo(p.x, p.y);
+      else { ctx.moveTo(p.x, p.y); started = true; }
+    }
+    ctx.strokeStyle = "rgba(130,240,255,0.9)";
+    ctx.lineWidth = 1.8;
+    ctx.shadowColor = "rgba(0,229,255,0.85)";
+    ctx.shadowBlur = 10;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+
+  // 卫星
+  for (const n of nodes) {
+    const p = posById[n.id];
+    if (!p) continue;
+    const front = p.d > 0;
+    const isTarget = n.id === view.target_satellite_id;
+    if (front) {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(0,229,255,0.14)";
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+      ctx.fillStyle = n.color || "#5cff9d";
+      ctx.shadowColor = n.color || "#5cff9d";
+      ctx.shadowBlur = 8;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    } else {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 1.6, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(120,160,180,0.22)";
+      ctx.fill();
+    }
+    if (isTarget && front) {
+      const pulse = 7 + Math.sin(now / 250) * 3.5;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, pulse, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(255,180,84,0.9)";
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.font = "10px Consolas, monospace";
+      ctx.fillStyle = "rgba(255,180,84,0.95)";
+      ctx.fillText(n.id, p.x + 10, p.y - 8);
+    }
+  }
+
+  // 扫描带
+  const scanY = ((now * 0.07) % (sH + 90)) - 45;
+  const sg = ctx.createLinearGradient(0, scanY - 34, 0, scanY + 2);
+  sg.addColorStop(0, "rgba(0,229,255,0)");
+  sg.addColorStop(1, "rgba(0,229,255,0.14)");
+  ctx.fillStyle = sg;
+  ctx.fillRect(0, scanY - 34, sW, 36);
+  ctx.fillStyle = "rgba(0,229,255,0.3)";
+  ctx.fillRect(0, scanY, sW, 1);
+
+  // 准星刻度
+  ctx.strokeStyle = "rgba(0,229,255,0.25)";
+  ctx.lineWidth = 1;
+  for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+    ctx.beginPath();
+    ctx.moveTo(cx + dx * R * 1.22, cy + dy * R * 1.22);
+    ctx.lineTo(cx + dx * R * 1.3, cy + dy * R * 1.3);
+    ctx.stroke();
+  }
+}
+
+function setNixie(id, value, digits) {
+  const el = $(id);
+  if (!el) return;
+  const text = String(Math.max(0, Math.round(value))).padStart(digits, "0");
+  if (el.textContent === text) return;
+  el.textContent = text;
+  el.classList.remove("bump");
+  void el.offsetWidth;
+  el.classList.add("bump");
+}
+
+function renderBridgeSlots() {
+  const box = $("bridge-slots");
+  if (!box) return;
+  const nodes = (topology && topology.nodes) || [];
+  const view = effectiveMetrics();
+  const key = nodes.map((n) => n.id).join(",") + "|" + [...solvedSlugs].join(",") + "|" + (view.target_satellite_id || "");
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.innerHTML = "";
+  for (const n of nodes) {
+    const d = document.createElement("span");
+    d.className = "slot" + (solvedSlugs.has(n.id) ? " on" : "") + (n.id === view.target_satellite_id ? " target" : "");
+    d.title = n.id;
+    box.appendChild(d);
+  }
+}
+
+function updateBridgeStats() {
+  const total = challenges.length || 44;
+  const captured = solvedSlugs.size;
+  const score = team ? Number(team.score || 0) : 0;
+  setNixie("nixie-total", total, 2);
+  setNixie("nixie-captured", captured, 2);
+  setNixie("nixie-score", score, 4);
+  setMetric("progress-count", `${captured}/${total}`);
+  setMetric("bridge-score", String(score));
+  renderBridgeSlots();
 }
 
 function orbitColor(key) {
@@ -538,7 +802,9 @@ function update3D() {
 }
 
 function animate() {
-  update3D();
+  const view = document.body.dataset.view;
+  if (view === "welcome") update3D();
+  else if (view === "bridge") drawBridge();
   requestAnimationFrame(animate);
 }
 
@@ -548,7 +814,7 @@ function updateLinkUI() {
   const view = effectiveMetrics();
   const visible = !!view.visible;
   const badge = $("link-badge");
-  badge.textContent = visible ? "LINK UP · 星地链路可用" : "LINK DOWN · 卫星不可见";
+  badge.textContent = visible ? "LINK UP" : "LINK DOWN";
   badge.className = "badge " + (visible ? "up" : "down");
   setMetric("m-orbit", view.orbit_label || view.orbit || "--");
   setMetric("m-sat", view.satellite || "--");
@@ -589,7 +855,7 @@ function updateLinkUI() {
   setMetric("h-delay", `${Number(view.total_one_way_ms || view.delay_one_way_ms || 0).toFixed(2)} ms`);
   const lock = $("h-link");
   if (lock) {
-    lock.textContent = visible ? "LINK UP / 在线" : "LINK DOWN / 中断";
+    lock.textContent = visible ? "LINK UP" : "LINK DOWN";
     lock.className = visible ? "" : "down";
   }
   const sel = $("challenge-select");
@@ -598,6 +864,18 @@ function updateLinkUI() {
     sel.value = view.challenge;
     updateChallengeDesc(view.challenge);
   }
+
+  // 指挥中心仪表
+  setMetric("bridge-sat", view.satellite_id || "--");
+  setMetric("bridge-hop", String(view.route_hops || 0));
+  setMetric("bridge-payload", view.payload_label || FAMILY_NAMES[view.target_family] || "--");
+  setMetric("bridge-owlt", `${Number(view.total_one_way_ms || view.delay_one_way_ms || 0).toFixed(1)} ms`);
+  setMetric("bridge-link", visible ? "UP" : "DOWN");
+  setMetric("bridge-orbit", String(view.orbit || activeOrbit).toUpperCase());
+  setMetric("a-target-sub", view.target_satellite_id || "--");
+  setMetric("screen-count", `${((topology && topology.nodes) || []).length || "--"} NODES`);
+  setMetric("screen-target", `TARGET ${view.target_satellite_id || "--"}`);
+  setMetric("screen-route", (view.route || []).join(" › ") || "--");
 
   renderConstellation(view);
   drawOrbitCompare();
@@ -742,6 +1020,7 @@ async function loadTopology(orbit = activeOrbit) {
   topology = t;
   lastTopologyOrbit = orbit;
   updateISLLines();
+  updateBridgeStats();
   const links = (t.edges || []).filter((e) => e.available).length;
   log(`拓扑 ${orbit}：${t.nodes.length} 颗星 / ${(t.edges || []).length} 条 ISL（${links} 条可用）`);
 }
@@ -773,7 +1052,7 @@ async function switchOrbit(orbit) {
     const data = await api("/api/orbit", { method: "POST", body: JSON.stringify({ orbit }) });
     activeOrbit = data.active;
     await loadOrbitData();
-    log(`链路已切换到 ${activeOrbit}；后续连接按新星座几何注入时延/丢包/断链`);
+    log(`链路切换到 ${String(activeOrbit).toUpperCase()}`);
   } catch (e) { log(`切换轨道失败：${e.message}`); }
 }
 
@@ -805,8 +1084,8 @@ function updateChallengeDesc(slug) {
     target.textContent = "目标星：--";
     return;
   }
-  desc.textContent = `${c.title}｜${c.summary}（端口 ${c.port}）`;
-  target.textContent = `目标星：${c.satellite_id}（${c.satellite_label}） · 轨道：${orbitTitle(c.orbit)} · 载荷：${FAMILY_NAMES[c.family] || c.family_label}`;
+  desc.textContent = `${c.title}｜${c.summary}`;
+  target.textContent = `${c.satellite_id} · ${FAMILY_NAMES[c.family] || c.family_label} · ${String(c.orbit).toUpperCase()}`;
   if ($("challenge-select").value !== slug) $("challenge-select").value = slug;
 }
 
@@ -818,7 +1097,7 @@ async function createTeam() {
     $("team-token").value = data.token;
     $("nc-command").textContent = data.nc_command;
     updateChallengeDesc(data.active_challenge);
-    log(`队伍创建成功：${data.name}#${data.id}，代理端口 ${data.proxy_port}`);
+    log(`TEAM ${data.name}#${data.id} · PORT ${data.proxy_port}`);
     await loadOrbitData();
     await refreshState();
   } catch (e) { log(`创建失败：${e.message}`); }
@@ -835,7 +1114,7 @@ async function setChallenge() {
     activeOrbit = data.orbit;
     $("nc-command").textContent = data.nc_command;
     updateChallengeDesc(data.active_challenge);
-    log(`目标星已切换为 ${data.target_satellite_id}（${data.family}）：链路将改走对应 ISL 路径`);
+    log(`TARGET ${data.target_satellite_id} · ${String(data.family || "").toUpperCase()}`);
     await loadOrbitData();
     await refreshState();
   } catch (e) { log(`切换靶题失败：${e.message}`); }
@@ -890,6 +1169,7 @@ async function refreshState() {
     const data = await api(`/api/state?token=${encodeURIComponent(team.token)}`);
     const t = data.team;
     team.active_challenge = t.active_challenge;
+    team.score = t.score;
     setMetric("m-team", t.name);
     setMetric("m-score", String(t.score));
     setMetric("m-hints", String(t.hint_used));
@@ -922,6 +1202,7 @@ async function refreshState() {
       events.appendChild(div);
     });
     updateLinkUI();
+    updateBridgeStats();
   } catch (e) { /* ignore transient */ }
 }
 
@@ -938,14 +1219,23 @@ $("btn-set-challenge").addEventListener("click", setChallenge);
 $("btn-submit").addEventListener("click", submitFlag);
 $("btn-hint").addEventListener("click", getHint);
 $("btn-reset").addEventListener("click", resetChallenge);
-$("btn-reset-view").addEventListener("click", frameOrbit);
 $("orbit-select").addEventListener("change", (e) => switchOrbit(e.target.value));
 $("challenge-select").addEventListener("change", (e) => updateChallengeDesc(e.target.value));
 
-$("btn-enter-attack").addEventListener("click", () => setView("attack"));
-$("btn-back").addEventListener("click", () => setView("welcome"));
+$("btn-enter-bridge").addEventListener("click", () => setView("bridge"));
+$("btn-back-bridge").addEventListener("click", () => setView("bridge"));
+$("main-screen").addEventListener("click", () => setView("attack"));
+$("main-screen").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    setView("attack");
+  }
+});
 document.querySelectorAll(".nav-tab").forEach((b) => {
   b.addEventListener("click", () => setView(b.dataset.view));
+});
+window.addEventListener("resize", () => {
+  if (document.body.dataset.view === "bridge") sizeScreen();
 });
 $("btn-copy-cmd").addEventListener("click", async () => {
   const text = $("nc-command").textContent.trim();
@@ -968,8 +1258,7 @@ api("/api/challenges").then((list) => {
   const defaultSlug = (team && team.active_challenge) || metrics.challenge || "L01-01";
   $("challenge-select").value = defaultSlug;
   updateChallengeDesc(defaultSlug);
-  setMetric("hero-sat-count", String(list.length));
-  setMetric("hero-challenge-count", String(list.length));
+  updateBridgeStats();
 }).catch(() => {});
 loadOrbitData(true).catch(() => {});
 connectWS();
@@ -981,6 +1270,11 @@ setInterval(() => api(`/api/track?orbit=${activeOrbit}`).then((d) => {
   updateTrackLine();
 }).catch(() => {}), 60000);
 animate();
-setView(location.hash === "#attack" ? "attack" : "welcome");
-log("ORBITAL BREACH 已就绪 · 三轨道 44 星 / 44 题");
-log("提示：欢迎页查看卫星参数，点击【进入攻击终端】开始解题");
+const initialView = ["bridge", "attack"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "welcome";
+setView(initialView);
+updateBridgeStats();
+setInterval(() => {
+  const el = $("bridge-clock");
+  if (el) el.textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+}, 1000);
+log("HACK THE ORBIT · 44 SATS / 44 CHALLENGES");
