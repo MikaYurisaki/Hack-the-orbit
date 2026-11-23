@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import io
 import secrets
+import shutil
 import sqlite3
 import time
 from contextlib import asynccontextmanager
@@ -31,6 +32,8 @@ from .target import TargetService, flag_path
 DB: sqlite3.Connection | None = None
 ORBITS: dict[str, ConstellationEngine] = {}
 ACTIVE_ORBIT = config.DEFAULT_ORBIT
+EVENT_KEEP = 1500
+_event_writes = 0
 PROXY: LinkProxy | None = None
 TARGETS: TargetService | None = None
 STATE: dict = {
@@ -182,12 +185,32 @@ def init_db() -> sqlite3.Connection:
 
 
 def add_event(event_type: str, payload: str) -> None:
-    assert DB is not None
-    DB.execute(
-        "INSERT INTO events(ts,type,payload) VALUES(?,?,?)",
-        (now_iso(), event_type, payload),
-    )
-    DB.commit()
+    """审计事件写入。
+
+    审计不是业务关键路径：磁盘写满或表损坏时只丢弃这条事件，
+    不能让它把建队/提交请求一起打成 500。事件表保留最近 EVENT_KEEP 条。
+    """
+    global _event_writes
+    if DB is None:
+        return
+    try:
+        DB.execute(
+            "INSERT INTO events(ts,type,payload) VALUES(?,?,?)",
+            (now_iso(), event_type, payload),
+        )
+        _event_writes += 1
+        if _event_writes % 200 == 0:
+            DB.execute(
+                "DELETE FROM events WHERE id NOT IN"
+                " (SELECT id FROM events ORDER BY id DESC LIMIT ?)",
+                (EVENT_KEEP,),
+            )
+        DB.commit()
+    except sqlite3.Error:
+        try:
+            DB.rollback()
+        except sqlite3.Error:
+            pass
 
 
 def new_flag(team_id: int | str, slug: str) -> str:
@@ -311,6 +334,19 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Space Cyber Range M3 · Per-Satellite Challenges", lifespan=lifespan)
 
 
+@app.exception_handler(sqlite3.Error)
+async def _storage_error(request, exc: sqlite3.Error):
+    """存储不可写时给出可读的 503，而不是一句 HTTP 500。"""
+    full = "full" in str(exc).lower()
+    return JSONResponse(
+        status_code=503,
+        content={
+            "error": "storage_full" if full else "storage_error",
+            "detail": "服务端磁盘已满，无法写入队伍与判分数据" if full else f"数据库异常：{exc}",
+        },
+    )
+
+
 class TeamIn(BaseModel):
     name: str
 
@@ -372,6 +408,9 @@ def nc_command(port: int) -> str:
 
 @app.get("/api/health")
 async def health():
+    # 磁盘写满会让 SQLite 直接拒绝写入并连带建队/判分失败，这里提前暴露
+    usage = shutil.disk_usage(config.DATA_DIR)
+    free_mb = usage.free // (1024 * 1024)
     return {
         "ok": True,
         "active_orbit": ACTIVE_ORBIT,
@@ -380,6 +419,8 @@ async def health():
         "challenges": len(ORDERED),
         "tle_fetched": STATE["current"].get("tle_fetched", False),
         "satellite": STATE["current"].get("satellite"),
+        "disk_free_mb": free_mb,
+        "storage_ok": free_mb > 200,
     }
 
 

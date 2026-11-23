@@ -22,6 +22,7 @@ let lastRouteKey = null;
 let lastTopologyOrbit = null;
 let defaultChallengeSynced = false;
 let selectedSlug = null;
+let pendingFlySlug = null;
 let pendingSlug = null;
 let satScreen = [];
 let bridgeHits = [];
@@ -464,18 +465,41 @@ function satScenePosition(slug) {
   return null;
 }
 
-function startFlight(targetPos, dist = 1.95) {
-  if (!targetPos) return;
-  const dir = camera.position.clone().sub(controls.target);
-  if (dir.lengthSq() < 1e-6) dir.set(0.8, 0.4, 2.2);
-  dir.normalize();
+/* 卫星节点的实际放大倍数（与 update3D 保持一致），决定特写机位远近 */
+function satDetailScale(pos) {
+  return Math.max(0.15, pos.length() * 0.13);
+}
+
+/* 特写机位：贴在卫星外侧，地球留在背景里 */
+function flightGoal(satPos) {
+  const radial = satPos.clone().normalize();
+  const side = camera.position.clone().sub(controls.target);
+  side.addScaledVector(radial, -side.dot(radial));
+  if (side.lengthSq() < 1e-6) side.crossVectors(new THREE.Vector3(0, 1, 0), radial);
+  if (side.lengthSq() < 1e-6) side.set(1, 0, 0);
+  side.normalize();
+  const dist = Math.max(0.15, satDetailScale(satPos) * 1.8);
+  const dir = radial.clone().multiplyScalar(0.58).addScaledVector(side, 0.84).normalize();
+  return { pos: satPos.clone().addScaledVector(dir, dist), side, dist };
+}
+
+function startFlight(slug) {
+  const satPos = satScenePosition(slug);
+  if (!satPos) return;
+  const goal = flightGoal(satPos);
+  // OrbitControls 的 minDistance 会强行把相机推离目标，特写时必须放开
+  controls.minDistance = 0.02;
+  controls.maxDistance = Math.max(24, satPos.length() * 3.4);
   flight = {
+    slug,
     fp: camera.position.clone(),
-    tp: targetPos.clone().addScaledVector(dir, dist),
+    tp: goal.pos.clone(),
     ft: controls.target.clone(),
-    tt: targetPos.clone(),
+    tt: satPos.clone(),
+    side: goal.side,
+    dist: goal.dist,
     t0: performance.now(),
-    dur: 950,
+    dur: 1050,
   };
 }
 
@@ -484,13 +508,15 @@ function pickSatellite(slug, options = {}) {
   selectedSlug = slug;
   renderSelectedCard();
   updateIntel();
-  if (options.fly) startFlight(satScenePosition(slug));
+  if (options.fly) startFlight(slug);
 }
 
 function clearSelection() {
   selectedSlug = null;
   renderSelectedCard();
   updateIntel();
+  // 特写状态下关闭卡片 = 退回全景
+  if (camera.position.distanceTo(controls.target) < 0.9) frameOrbit();
 }
 
 function renderSelectedCard() {
@@ -847,7 +873,7 @@ function getSatNode(id, label, color, detail = false) {
       group.add(halo);
     }
     const labelSprite = makeLabel(label, color || "#9fe1cb");
-    labelSprite.position.set(0, 0.22, 0);
+    labelSprite.position.set(0, 0.52, 0);
     labelSprite.userData.text = label;
     labelSprite.visible = detail;
     group.add(labelSprite);
@@ -950,8 +976,15 @@ function frameOrbit() {
     .addScaledVector(side, distance)
     .addScaledVector(gsNormal, 0.35);
   controls.target.copy(midpoint);
+  controls.minDistance = 1.4;
   controls.maxDistance = Math.max(24, radius * 5);
+  flight = null;
   controls.update();
+  if (pendingFlySlug) {
+    const slug = pendingFlySlug;
+    pendingFlySlug = null;
+    setTimeout(() => pickSatellite(slug, { fly: true }), 60);
+  }
 }
 
 function update3D() {
@@ -1028,7 +1061,32 @@ function update3D() {
   if (flight) {
     const k = Math.min(1, (performance.now() - flight.t0) / flight.dur);
     const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
-    camera.position.lerpVectors(flight.fp, flight.tp, e);
+    // 卫星一直在动，镜头目标每帧跟着刷新
+    const live = flight.slug ? satScenePosition(flight.slug) : null;
+    if (live) {
+      const radial = live.clone().normalize();
+      const dir = radial.multiplyScalar(0.58)
+        .addScaledVector(flight.side, 0.84)
+        .normalize();
+      flight.tt.copy(live);
+      flight.tp.copy(live).addScaledVector(dir, flight.dist);
+    }
+    // 沿球面绕过去，避免直线穿过地球
+    const a = flight.fp;
+    const b = flight.tp;
+    const ra = a.length();
+    const rb = b.length();
+    const ua = a.clone().normalize();
+    const ub = b.clone().normalize();
+    const ang = Math.acos(Math.max(-1, Math.min(1, ua.dot(ub))));
+    if (ang < 1e-4) {
+      camera.position.copy(ua.multiplyScalar(ra + (rb - ra) * e));
+    } else {
+      const axis = new THREE.Vector3().crossVectors(ua, ub);
+      if (axis.lengthSq() < 1e-8) axis.crossVectors(new THREE.Vector3(0, 1, 0), ua);
+      axis.normalize();
+      camera.position.copy(ua.applyAxisAngle(axis, ang * e).multiplyScalar(ra + (rb - ra) * e));
+    }
     controls.target.lerpVectors(flight.ft, flight.tt, e);
     if (k >= 1) flight = null;
   }
@@ -1564,7 +1622,10 @@ api("/api/challenges").then((list) => {
   $("challenge-select").value = defaultSlug;
   updateChallengeDesc(defaultSlug);
   const deepLink = new URLSearchParams(location.search).get("sat");
-  if (deepLink && challengeBySlug[deepLink]) pickSatellite(deepLink);
+  if (deepLink && challengeBySlug[deepLink]) {
+    pickSatellite(deepLink);
+    if (document.body.dataset.view === "welcome") flyToSlug(deepLink);
+  }
   updateBridgeStats();
 }).catch(() => {});
 loadOrbitData(true).catch(() => {});
@@ -1576,6 +1637,22 @@ setInterval(() => api(`/api/track?orbit=${activeOrbit}`).then((d) => {
   track = d.track || [];
   updateTrackLine();
 }).catch(() => {}), 60000);
+/* 深链：等首帧取景完成后再推镜头，避免被 frameOrbit 覆盖 */
+function flyToSlug(slug) {
+  if (!slug) return;
+  if (framed && satScenePosition(slug)) {
+    pickSatellite(slug, { fly: true });
+    return;
+  }
+  pendingFlySlug = slug;
+  setTimeout(() => {
+    if (pendingFlySlug === slug && framed && satScenePosition(slug)) {
+      pendingFlySlug = null;
+      pickSatellite(slug, { fly: true });
+    }
+  }, 3200);
+}
+
 animate();
 const initialView = ["bridge", "attack"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "welcome";
 setView(initialView);
