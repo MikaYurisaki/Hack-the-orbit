@@ -44,6 +44,19 @@
         <span class="cta-sub">ORBITAL COMMAND</span>
       </button>
       <div class="landing-hint">◎ 直接点击球体上的卫星，锁定目标</div>
+      <div class="landing-legend">
+        <span><i class="lg on"></i>可见 / 接入</span>
+        <span><i class="lg ho"></i>选中目标</span>
+        <span><i class="lg off"></i>被地球遮挡</span>
+      </div>
+    </div>
+    <div class="landing-globe">
+      <div class="landing-globe-host" id="globe-host">
+        <canvas id="globe" width="1170" height="545"></canvas>
+        <div class="globe-scanline" aria-hidden="true"></div>
+        <div class="globe-corner tl">34.3416N / 108.9398E</div>
+        <div class="globe-corner br">SGP4 · <span id="tle-source">--</span></div>
+      </div>
 
       <div class="sat-card" id="sat-card" hidden>
         <button class="sat-card-close" id="sc-close" aria-label="关闭">✕</button>
@@ -64,11 +77,6 @@
         </div>
         <button class="btn-capture" id="sc-capture">前往夺取 →</button>
       </div>
-    </div>
-    <div class="landing-globe">
-      <canvas id="globe" width="780" height="500"></canvas>
-      <div class="globe-corner tl">34.3416N / 108.9398E</div>
-      <div class="globe-corner br">SGP4 · <span id="tle-source">--</span></div>
     </div>
   </div>
 
@@ -112,7 +120,9 @@
 
     <div class="bridge-main">
       <div class="main-screen" id="main-screen" role="button" tabindex="0" aria-label="星图：点击卫星锁定目标">
-        <canvas id="screen"></canvas>
+        <div class="screen-host" id="bridge-screen-host"></div>
+        <div class="screen-scan" aria-hidden="true"></div>
+        <div class="screen-vignette" aria-hidden="true"></div>
         <div class="screen-corner tl"></div>
         <div class="screen-corner tr"></div>
         <div class="screen-corner bl"></div>

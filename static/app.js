@@ -71,299 +71,450 @@ function setMetric(id, value) {
 
 /* 概览 / 指挥中心 / 攻击终端 三视图切换 */
 function setView(name) {
+  const prev = document.body.dataset.view;
+  if (prev === "welcome" && name !== "welcome") saveWelcomeCam();
   document.body.dataset.view = name;
   document.querySelectorAll(".nav-tab").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === name);
   });
-  if (name === "welcome" && renderer) {
-    renderer.setSize(canvas.width, canvas.height, false);
-    controls.update();
-    renderSelectedCard();
-  }
-  if (name === "bridge") {
+  if (name === "welcome" || name === "bridge") {
+    mountGlobe(name);
     requestAnimationFrame(() => {
-      sizeScreen();
-      updateBridgeStats();
-      updateIntel();
-      drawBridge();
+      resizeGlobe();
+      if (name === "bridge") {
+        setSceneMode("bridge");
+        frameBridge();
+        updateBridgeStats();
+        updateIntel();
+      } else {
+        setSceneMode("welcome");
+        restoreWelcomeCam();
+        renderSelectedCard();
+      }
     });
   }
   window.scrollTo({ top: 0, behavior: "auto" });
   if (location.hash !== `#${name}`) history.replaceState(null, "", `#${name}`);
 }
 
-/* ---------------- 指挥中心主屏 ---------------- */
+/* ---------------- 画布挂载：概览与指挥中心共用同一台渲染器 ---------------- */
 
-const screenCanvas = $("screen");
-const sctx = screenCanvas ? screenCanvas.getContext("2d") : null;
-let sW = 0;
-let sH = 0;
+const globeHost = $("globe-host");
+const bridgeHost = $("bridge-screen-host");
 
-function sizeScreen() {
-  if (!screenCanvas || !sctx) return;
-  const host = screenCanvas.parentElement;
+function mountGlobe(viewName) {
+  const host = viewName === "bridge" ? bridgeHost : globeHost;
+  if (!host) return;
+  if (canvas.parentElement !== host) host.insertBefore(canvas, host.firstChild);
+  resizeGlobe();
+}
+
+function resizeGlobe() {
+  const host = canvas.parentElement;
+  if (!host) return;
   const rect = host.getBoundingClientRect();
   if (!rect.width || !rect.height) return;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  sW = rect.width;
-  sH = rect.height;
-  screenCanvas.width = Math.round(sW * dpr);
-  screenCanvas.height = Math.round(sH * dpr);
-  sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(rect.width, rect.height, false);
+  camera.aspect = rect.width / rect.height;
+  camera.updateProjectionMatrix();
 }
 
-function unitFromEcef(p) {
-  const r = Math.hypot(p[0], p[1], p[2]) || 1;
-  return [p[0] / r, p[1] / r, p[2] / r];
+/* 场景模式：概览看单星航线，指挥中心看整个星座 */
+function setSceneMode(mode) {
+  const bridge = mode === "bridge";
+  bridgeGroup.visible = bridge;
+  linkLine.visible = !bridge;
+  routeLine.visible = !bridge;
+  flowDot.visible = false;
+  if (trackLine) trackLine.visible = !bridge;
+  if (islLines) islLines.visible = !bridge;
+  for (const n of satNodes.values()) n.group.visible = !bridge;
 }
 
-function unitFromLatLon(latDeg, lonDeg) {
-  const la = (latDeg * Math.PI) / 180;
-  const lo = (lonDeg * Math.PI) / 180;
-  return [Math.cos(la) * Math.cos(lo), Math.cos(la) * Math.sin(lo), Math.sin(la)];
-}
+/* ---------------- 指挥中心星图：真实地球 + 星座 + 高亮星链通路 ---------------- */
 
-function projectUnit(u, rot, R, cx, cy) {
-  const cs = Math.cos(rot);
-  const sn = Math.sin(rot);
-  const x = u[0] * cs - u[1] * sn;
-  const y0 = u[0] * sn + u[1] * cs;
-  const z0 = u[2];
-  const tilt = 0.4;
-  const y = y0 * Math.cos(tilt) - z0 * Math.sin(tilt);
-  const z = y0 * Math.sin(tilt) + z0 * Math.cos(tilt);
-  return { x: cx + x * R, y: cy - y * R, d: z };
-}
+const bridgeGroup = new THREE.Group();
+bridgeGroup.visible = false;
 
-function greatCircleArc(a, b, steps = 16) {
-  const dot = Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]));
-  const theta = Math.acos(dot);
-  if (theta < 1e-4) return [a, b];
-  const st = Math.sin(theta);
-  const out = [];
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const s1 = Math.sin((1 - t) * theta) / st;
-    const s2 = Math.sin(t * theta) / st;
-    out.push([a[0] * s1 + b[0] * s2, a[1] * s1 + b[1] * s2, a[2] * s1 + b[2] * s2]);
+const bridgePositions = new Map();
+const bridgeSatSprites = new Map();
+let bridgeIsl = null;
+let bridgeIslEdges = [];
+let bridgeIslKey = null;
+let bridgeDim = 1;
+let bridgeRouteCache = { key: "", path: [], at: 0 };
+let welcomeCam = null;
+
+const spriteDotTexture = (() => {
+  const c = document.createElement("canvas");
+  c.width = c.height = 64;
+  const g = c.getContext("2d");
+  const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, "rgba(255,255,255,1)");
+  grad.addColorStop(0.32, "rgba(255,255,255,0.98)");
+  grad.addColorStop(0.5, "rgba(255,255,255,0.4)");
+  grad.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 64, 64);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+})();
+
+const spriteRingTexture = (() => {
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const g = c.getContext("2d");
+  g.strokeStyle = "rgba(255,255,255,0.95)";
+  g.lineWidth = 4;
+  g.beginPath();
+  g.arc(64, 64, 50, 0, Math.PI * 2);
+  g.stroke();
+  g.globalAlpha = 0.45;
+  g.lineWidth = 1.5;
+  g.beginPath();
+  g.arc(64, 64, 58, 0, Math.PI * 2);
+  g.stroke();
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+})();
+
+const bridgeRing = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: spriteRingTexture, color: 0xffb454, transparent: true,
+  depthWrite: false, blending: THREE.AdditiveBlending,
+}));
+bridgeRing.visible = false;
+bridgeGroup.add(bridgeRing);
+
+let bridgeLabel = null;
+let bridgeLabelText = "";
+
+function updateBridgeLabel(text, camDist) {
+  if (!text) {
+    if (bridgeLabel) bridgeLabel.visible = false;
+    return;
   }
-  return out;
+  if (!bridgeLabel) {
+    bridgeLabel = makeLabel(text, "#ffc46b");
+    bridgeGroup.add(bridgeLabel);
+    bridgeLabelText = text;
+  } else if (bridgeLabelText !== text) {
+    const fresh = makeLabel(text, "#ffc46b");
+    bridgeLabel.material.map.dispose();
+    bridgeLabel.material.map = fresh.material.map;
+    bridgeLabel.material.needsUpdate = true;
+    fresh.material.dispose();
+    bridgeLabelText = text;
+  }
+  const pos = bridgePositions.get(selectedSlug);
+  if (!pos) { bridgeLabel.visible = false; return; }
+  bridgeLabel.visible = true;
+  bridgeLabel.position.copy(pos).addScaledVector(pos.clone().normalize(), Math.max(0.03, camDist * 0.018));
+  bridgeLabel.scale.set(camDist * 0.15, camDist * 0.034, 1);
 }
 
-function strokeSphereLine(ctx, points, rot, R, cx, cy, style, width) {
-  ctx.beginPath();
-  let on = false;
-  for (const [lat, lon] of points) {
-    const p = projectUnit(unitFromLatLon(lat, lon), rot, R, cx, cy);
-    if (p.d > -0.04) {
-      if (on) ctx.lineTo(p.x, p.y);
-      else { ctx.moveTo(p.x, p.y); on = true; }
-    } else on = false;
-  }
-  ctx.strokeStyle = style;
-  ctx.lineWidth = width;
-  ctx.stroke();
-}
+const bridgePathGeo = new THREE.BufferGeometry();
+bridgePathGeo.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(48 * 3), 3));
+bridgePathGeo.setDrawRange(0, 0);
+const bridgePathLine = new THREE.Line(bridgePathGeo, new THREE.LineBasicMaterial({
+  color: 0xffd18f, transparent: true, opacity: 1, blending: THREE.AdditiveBlending,
+}));
+bridgePathLine.visible = false;
+bridgePathLine.frustumCulled = false;
+bridgeGroup.add(bridgePathLine);
 
-function drawBridge() {
-  if (!sctx) return;
-  if (!sW || !sH) sizeScreen();
-  if (!sW || !sH) return;
+const bridgeFlow = new THREE.Mesh(
+  new THREE.SphereGeometry(0.02, 10, 8),
+  new THREE.MeshBasicMaterial({ color: 0xffe0ab, transparent: true, opacity: 0.95 })
+);
+bridgeFlow.visible = false;
+bridgeGroup.add(bridgeFlow);
 
-  const ctx = sctx;
-  const now = performance.now();
-  const cx = sW / 2;
-  const cy = sH / 2;
-  const R = Math.min(sW * 0.34, sH * 0.42);
-  const rot = now * 0.000042;
-  const view = effectiveMetrics();
-  ctx.clearRect(0, 0, sW, sH);
-
-  // 点阵背景
-  ctx.fillStyle = "rgba(0,229,255,0.09)";
-  for (let gx = 14; gx < sW; gx += 28) {
-    for (let gy = 14; gy < sH; gy += 28) ctx.fillRect(gx, gy, 1, 1);
-  }
-
-  // 地球
-  const disc = ctx.createRadialGradient(cx - R * 0.42, cy - R * 0.46, R * 0.04, cx, cy, R);
-  disc.addColorStop(0, "rgba(9,66,94,0.88)");
-  disc.addColorStop(0.4, "rgba(3,40,60,0.95)");
-  disc.addColorStop(0.8, "rgba(1,18,30,0.98)");
-  disc.addColorStop(1, "rgba(0,7,13,1)");
-  ctx.beginPath();
-  ctx.arc(cx, cy, R, 0, Math.PI * 2);
-  ctx.fillStyle = disc;
-  ctx.fill();
-  ctx.strokeStyle = "rgba(87,226,255,0.62)";
-  ctx.lineWidth = 1.2;
-  ctx.shadowColor = "rgba(87,226,255,0.75)";
-  ctx.shadowBlur = 22;
-  ctx.stroke();
-  ctx.shadowBlur = 0;
-
-  const sheen = ctx.createRadialGradient(cx - R * 0.44, cy - R * 0.5, R * 0.02, cx - R * 0.3, cy - R * 0.34, R * 0.82);
-  sheen.addColorStop(0, "rgba(180,240,255,0.1)");
-  sheen.addColorStop(0.55, "rgba(90,190,230,0.04)");
-  sheen.addColorStop(1, "rgba(0,0,0,0)");
-  ctx.beginPath();
-  ctx.arc(cx, cy, R * 0.985, 0, Math.PI * 2);
-  ctx.fillStyle = sheen;
-  ctx.fill();
-
-  const shade = ctx.createLinearGradient(cx - R, cy - R, cx + R, cy + R);
-  shade.addColorStop(0, "rgba(0,0,0,0)");
-  shade.addColorStop(0.55, "rgba(0,0,0,0.16)");
-  shade.addColorStop(1, "rgba(0,0,0,0.62)");
-  ctx.beginPath();
-  ctx.arc(cx, cy, R * 0.985, 0, Math.PI * 2);
-  ctx.fillStyle = shade;
-  ctx.fill();
-
-  // 外环刻度
-  ctx.beginPath();
-  ctx.arc(cx, cy, R * 1.07, 0, Math.PI * 2);
-  ctx.strokeStyle = "rgba(0,229,255,0.1)";
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.setLineDash([3, 10]);
-  ctx.arc(cx, cy, R * 1.18, 0, Math.PI * 2);
-  ctx.strokeStyle = "rgba(0,229,255,0.16)";
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  // 经纬网
-  for (let lat = -60; lat <= 60; lat += 30) {
-    const pts = [];
-    for (let lon = 0; lon <= 360; lon += 4) pts.push([lat, lon]);
-    strokeSphereLine(ctx, pts, rot, R, cx, cy, "rgba(87,226,255,0.2)", 1);
-  }
-  for (let lon = 0; lon < 360; lon += 30) {
-    const pts = [];
-    for (let lat = -90; lat <= 90; lat += 4) pts.push([lat, lon]);
-    strokeSphereLine(ctx, pts, rot, R, cx, cy, "rgba(87,226,255,0.15)", 1);
-  }
-
+function bridgeSatList(view) {
+  if (Array.isArray(view.satellites) && view.satellites.length) return view.satellites;
   const nodes = (topology && topology.nodes) || [];
-  const posById = {};
-  const unitById = {};
-  for (const n of nodes) {
-    if (n.ecef_km) {
-      const u = unitFromEcef(n.ecef_km);
-      unitById[n.id] = u;
-      posById[n.id] = projectUnit(u, rot, R, cx, cy);
+  return nodes.map((n) => ({
+    id: n.id, label: n.label, color: n.color,
+    payload_label: n.payload_label, family: n.family, sat_ecef_km: n.ecef_km,
+  }));
+}
+
+function getBridgeSprite(id, color) {
+  let sp = bridgeSatSprites.get(id);
+  if (!sp) {
+    sp = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: spriteDotTexture, color: new THREE.Color(color || "#63f0a8"),
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    }));
+    bridgeGroup.add(sp);
+    bridgeSatSprites.set(id, sp);
+  }
+  return sp;
+}
+
+function rebuildBridgeISLEdges() {
+  const key = topology ? `${topology.orbit}:${(topology.edges || []).length}` : "none";
+  if (key === bridgeIslKey) return;
+  bridgeIslKey = key;
+  if (bridgeIsl) {
+    bridgeGroup.remove(bridgeIsl);
+    bridgeIsl.geometry.dispose();
+    bridgeIsl.material.dispose();
+    bridgeIsl = null;
+  }
+  bridgeIslEdges = [];
+  if (!topology || !topology.edges || !topology.edges.length) return;
+  bridgeIslEdges = topology.edges.map((e) => [e.a, e.b]);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(bridgeIslEdges.length * 6), 3));
+  bridgeIsl = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({
+    color: 0x63b6dd, transparent: true, opacity: 0.34,
+  }));
+  bridgeIsl.frustumCulled = false;
+  bridgeGroup.add(bridgeIsl);
+}
+
+/* 从接入星到选中星求一条最小时延的星间通路 */
+function bridgeRoute(view) {
+  const src = view.satellite_id;
+  const dst = selectedSlug;
+  if (!src || !dst || !bridgePositions.has(src) || !bridgePositions.has(dst)) return [];
+  if (src === dst) return [src];
+  const maxKm = (topology && topology.max_range_km) || 6800;
+  const adj = new Map();
+  for (const id of bridgePositions.keys()) adj.set(id, []);
+  for (const [a, b] of bridgeIslEdges) {
+    const pa = bridgePositions.get(a);
+    const pb = bridgePositions.get(b);
+    if (!pa || !pb) continue;
+    const km = pa.distanceTo(pb) * EARTH_RADIUS_KM;
+    if (km > maxKm) continue;
+    adj.get(a).push([b, km]);
+    adj.get(b).push([a, km]);
+  }
+  const dist = new Map();
+  const prev = new Map();
+  const done = new Set();
+  for (const id of adj.keys()) dist.set(id, Infinity);
+  dist.set(src, 0);
+  while (done.size < adj.size) {
+    let u = null;
+    let best = Infinity;
+    for (const [id, d] of dist) {
+      if (!done.has(id) && d < best) { best = d; u = id; }
+    }
+    if (u === null || u === dst) break;
+    done.add(u);
+    for (const [v, w] of adj.get(u) || []) {
+      if (done.has(v)) continue;
+      const nd = best + w;
+      if (nd < dist.get(v)) { dist.set(v, nd); prev.set(v, u); }
     }
   }
+  if (!Number.isFinite(dist.get(dst))) return [];
+  const path = [dst];
+  let cur = dst;
+  let guard = 0;
+  while (cur !== src && prev.has(cur) && guard++ < 64) {
+    cur = prev.get(cur);
+    path.unshift(cur);
+  }
+  return path[0] === src ? path : [];
+}
 
-  // ISL
-  if (topology) {
-    ctx.lineWidth = 1;
-    for (const e of topology.edges || []) {
-      if (!e.available) continue;
-      const a = posById[e.a];
-      const b = posById[e.b];
-      if (!a || !b || a.d < 0.02 || b.d < 0.02) continue;
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      ctx.strokeStyle = "rgba(64,150,180,0.22)";
-      ctx.stroke();
-    }
+function bridgeRouteCached(view) {
+  const key = `${view.satellite_id}|${selectedSlug}|${(topology && topology.orbit) || ""}`;
+  const now = performance.now();
+  if (bridgeRouteCache.key === key && now - bridgeRouteCache.at < 400) return bridgeRouteCache.path;
+  bridgeRouteCache = { key, path: bridgeRoute(view), at: now };
+  return bridgeRouteCache.path;
+}
+
+/* 让 HUD 显示"被点中那颗星"的通路，而不是题目默认通路 */
+function syncBridgeRouteUI(path) {
+  const view = effectiveMetrics();
+  const fallback = (view.route || []).join(" › ");
+  const text = path.length ? `${path.join(" › ")} · ${path.length - 1} 跳` : (fallback || "--");
+  const routeEl = $("bi-route");
+  if (routeEl && routeEl.textContent !== text) routeEl.textContent = text;
+  const screenEl = $("screen-route");
+  if (screenEl && screenEl.textContent !== text) screenEl.textContent = text;
+}
+
+function renderBridgeScene(view) {
+  rebuildBridgeISLEdges();
+  const sats = bridgeSatList(view);
+  const sel = selectedSlug;
+  const camDist = Math.max(1, camera.position.distanceTo(controls.target));
+  const dotSize = Math.min(0.8, camDist * 0.026);
+
+  // 先刷新位置，再基于最新位置求通路
+  bridgePositions.clear();
+  const alive = new Set();
+  for (const s of sats) {
+    if (!s.sat_ecef_km) continue;
+    bridgePositions.set(s.id, toScene(s.sat_ecef_km));
+    alive.add(s.id);
+  }
+  for (const [id, sp] of bridgeSatSprites) {
+    if (alive.has(id)) continue;
+    bridgeGroup.remove(sp);
+    sp.material.dispose();
+    bridgeSatSprites.delete(id);
   }
 
-  // 当前路由
-  const route = Array.isArray(view.route) ? view.route : [];
-  if (route.length > 1) {
-    ctx.beginPath();
-    let pen = false;
-    for (let i = 0; i < route.length - 1; i++) {
-      const a = unitById[route[i]];
-      const b = unitById[route[i + 1]];
-      if (!a || !b) continue;
-      for (const u of greatCircleArc(a, b, 16)) {
-        const p = projectUnit(u, rot, R, cx, cy);
-        if (p.d > -0.02) {
-          if (pen) ctx.lineTo(p.x, p.y);
-          else { ctx.moveTo(p.x, p.y); pen = true; }
-        } else pen = false;
-      }
-    }
-    ctx.strokeStyle = "rgba(140,244,255,0.92)";
-    ctx.lineWidth = 1.8;
-    ctx.shadowColor = "rgba(87,226,255,0.9)";
-    ctx.shadowBlur = 12;
-    ctx.stroke();
-    ctx.shadowBlur = 0;
-  }
-
-  // 卫星
+  const path = sel ? bridgeRouteCached(view) : [];
+  const pathSet = new Set(path);
   bridgeHits = [];
-  for (const n of nodes) {
-    const p = posById[n.id];
-    if (!p) continue;
-    const front = p.d > 0;
-    const isTarget = n.id === view.target_satellite_id;
-    const isSelected = n.id === selectedSlug;
-    if (front) {
-      bridgeHits.push({ id: n.id, x: p.x, y: p.y });
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, isSelected ? 12 : 7, 0, Math.PI * 2);
-      ctx.fillStyle = isSelected ? "rgba(255,180,84,0.16)" : "rgba(87,226,255,0.13)";
-      ctx.fill();
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, isSelected ? 4.4 : 3, 0, Math.PI * 2);
-      ctx.fillStyle = isSelected ? "#ffb454" : (n.color || "#63f0a8");
-      ctx.shadowColor = isSelected ? "rgba(255,180,84,0.95)" : (n.color || "#63f0a8");
-      ctx.shadowBlur = isSelected ? 16 : 8;
-      ctx.fill();
-      ctx.shadowBlur = 0;
-    } else {
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, 1.6, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(120,160,180,0.22)";
-      ctx.fill();
-    }
-    if ((isSelected || isTarget) && front) {
-      const pulse = (isSelected ? 11 : 8) + Math.sin(now / 250) * 3.5;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, pulse, 0, Math.PI * 2);
-      ctx.strokeStyle = isSelected ? "rgba(255,180,84,0.95)" : "rgba(255,180,84,0.55)";
-      ctx.lineWidth = isSelected ? 1.8 : 1.2;
-      ctx.stroke();
-      if (isSelected) {
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, pulse + 7, 0, Math.PI * 2);
-        ctx.setLineDash([4, 7]);
-        ctx.strokeStyle = "rgba(255,180,84,0.45)";
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        ctx.setLineDash([]);
+
+  for (const s of sats) {
+    if (!s.sat_ecef_km) continue;
+    const id = s.id;
+    const pos = bridgePositions.get(id);
+    const sp = getBridgeSprite(id, s.color);
+    sp.position.copy(pos);
+    const isSel = id === sel;
+    const isAccess = id === view.satellite_id;
+    const onPath = pathSet.has(id);
+    const dimmed = !!sel && !onPath && !isSel;
+    const col = new THREE.Color(s.color || "#63f0a8");
+    if (isSel) col.setHex(0xffb454);
+    else if (onPath) col.lerp(new THREE.Color(0xffc46b), 0.62);
+    else if (isAccess && !sel) col.lerp(new THREE.Color(0xa9ffd6), 0.5);
+    if (dimmed) col.multiplyScalar(0.34);
+    sp.material.color.copy(col);
+    sp.material.opacity = dimmed ? 0.55 : 1;
+    const bump = isSel ? 2.1 : onPath ? 1.5 : isAccess ? 1.25 : dimmed ? 0.66 : 1;
+    sp.scale.setScalar(dotSize * bump);
+    bridgeHits.push({ id, x: 0, y: 0, pos });
+  }
+
+  if (bridgeIsl) {
+    const arr = bridgeIsl.geometry.attributes.position.array;
+    let k = 0;
+    for (const [ia, ib] of bridgeIslEdges) {
+      const pa = bridgePositions.get(ia);
+      const pb = bridgePositions.get(ib);
+      if (!pa || !pb) {
+        const q = pa || pb || new THREE.Vector3();
+        for (let i = 0; i < 2; i++) { arr[k++] = q.x; arr[k++] = q.y; arr[k++] = q.z; }
+        continue;
       }
-      ctx.font = "600 13px Rajdhani, sans-serif";
-      ctx.fillStyle = "rgba(255,196,120,0.98)";
-      ctx.fillText(n.id, p.x + 14, p.y - 10);
+      arr[k++] = pa.x; arr[k++] = pa.y; arr[k++] = pa.z;
+      arr[k++] = pb.x; arr[k++] = pb.y; arr[k++] = pb.z;
+    }
+    bridgeIsl.geometry.attributes.position.needsUpdate = true;
+    bridgeIsl.material.opacity = sel ? 0.07 : 0.34;
+  }
+
+  if (sel && bridgePositions.has(sel)) {
+    bridgeRing.visible = true;
+    bridgeRing.position.copy(bridgePositions.get(sel));
+    const pulse = 1 + Math.sin(performance.now() / 330) * 0.13;
+    bridgeRing.scale.setScalar(dotSize * 5.2 * pulse);
+  } else {
+    bridgeRing.visible = false;
+  }
+  updateBridgeLabel(sel || "", camDist);
+
+  const pts = [];
+  if (path.length) {
+    pts.push(gsPosition.clone());
+    for (const id of path) {
+      const p = bridgePositions.get(id);
+      if (p) pts.push(p.clone());
     }
   }
-
-  // 扫描带
-  const scanY = ((now * 0.07) % (sH + 90)) - 45;
-  const sg = ctx.createLinearGradient(0, scanY - 34, 0, scanY + 2);
-  sg.addColorStop(0, "rgba(0,229,255,0)");
-  sg.addColorStop(1, "rgba(0,229,255,0.14)");
-  ctx.fillStyle = sg;
-  ctx.fillRect(0, scanY - 34, sW, 36);
-  ctx.fillStyle = "rgba(0,229,255,0.3)";
-  ctx.fillRect(0, scanY, sW, 1);
-
-  // 准星刻度
-  ctx.strokeStyle = "rgba(0,229,255,0.25)";
-  ctx.lineWidth = 1;
-  for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
-    ctx.beginPath();
-    ctx.moveTo(cx + dx * R * 1.22, cy + dy * R * 1.22);
-    ctx.lineTo(cx + dx * R * 1.3, cy + dy * R * 1.3);
-    ctx.stroke();
+  const arr2 = bridgePathGeo.attributes.position.array;
+  const n = Math.min(pts.length, 48);
+  for (let i = 0; i < n; i++) {
+    arr2[i * 3] = pts[i].x;
+    arr2[i * 3 + 1] = pts[i].y;
+    arr2[i * 3 + 2] = pts[i].z;
   }
+  bridgePathGeo.attributes.position.needsUpdate = true;
+  bridgePathGeo.setDrawRange(0, n);
+  bridgePathLine.visible = n > 1;
+  bridgeFlow.visible = n > 1;
+  syncBridgeRouteUI(path);
+  if (n > 1) {
+    const t = ((performance.now() / 2600) % 1) * (n - 1);
+    const i = Math.min(n - 2, Math.floor(t));
+    bridgeFlow.position.copy(pts[i]).lerp(pts[i + 1], t - i);
+    bridgeFlow.scale.setScalar(Math.max(1, camDist * 0.012));
+  }
+
+  // 投影到画布坐标，供鼠标点选
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width) return;
+  camera.updateMatrixWorld();
+  const v = new THREE.Vector3();
+  for (const h of bridgeHits) {
+    v.copy(h.pos).project(camera);
+    h.x = (v.x * 0.5 + 0.5) * rect.width;
+    h.y = (-v.y * 0.5 + 0.5) * rect.height;
+    h.behind = v.z > 1;
+  }
+  bridgeHits = bridgeHits.filter((h) => !h.behind);
+}
+
+/* 地球/星空整体调暗，让高亮通路跳出来 */
+let lastDimAt = 0;
+function updateDim() {
+  const target = document.body.dataset.view === "bridge" && selectedSlug ? 0.28 : 1;
+  const now = performance.now();
+  const dt = lastDimAt ? Math.min(0.12, Math.max(0.001, (now - lastDimAt) / 1000)) : 0.05;
+  lastDimAt = now;
+  bridgeDim += (target - bridgeDim) * Math.min(1, dt * 5);
+  if (earthMaterial.uniforms && earthMaterial.uniforms.uDim) {
+    earthMaterial.uniforms.uDim.value = bridgeDim;
+  }
+  clouds.material.opacity = 0.42 * Math.max(0.16, bridgeDim);
+  atmosphere.material.opacity = 0.14 * Math.max(0.28, bridgeDim);
+  starMaterial.opacity = 0.9 * Math.max(0.3, bridgeDim);
+}
+
+/* 指挥中心机位：整星座入画 */
+function frameBridge() {
+  const view = effectiveMetrics();
+  const sats = bridgeSatList(view);
+  let radius = 1.25;
+  for (const s of sats) {
+    if (!s.sat_ecef_km) continue;
+    const r = toScene(s.sat_ecef_km).length();
+    if (r > radius) radius = r;
+  }
+  const dist = radius * 3.4;
+  const dir = gsNormal.clone().multiplyScalar(0.86)
+    .addScaledVector(new THREE.Vector3(0, 1, 0), 0.46)
+    .normalize();
+  camera.position.copy(dir.multiplyScalar(dist));
+  controls.target.set(0, 0, 0);
+  controls.minDistance = 1.3;
+  controls.maxDistance = Math.max(6, radius * 4.2);
+  flight = null;
+  controls.update();
+}
+
+function reframe() {
+  if (document.body.dataset.view === "bridge") frameBridge();
+  else frameOrbit();
+}
+
+function saveWelcomeCam() {
+  welcomeCam = { pos: camera.position.clone(), target: controls.target.clone() };
+}
+
+function restoreWelcomeCam() {
+  controls.minDistance = 1.4;
+  controls.maxDistance = 30;
+  flight = null;
+  if (!welcomeCam) { frameOrbit(); return; }
+  camera.position.copy(welcomeCam.pos);
+  controls.target.copy(welcomeCam.target);
+  controls.update();
 }
 
 function setNixie(id, value, digits) {
@@ -478,7 +629,7 @@ function flightGoal(satPos) {
   if (side.lengthSq() < 1e-6) side.crossVectors(new THREE.Vector3(0, 1, 0), radial);
   if (side.lengthSq() < 1e-6) side.set(1, 0, 0);
   side.normalize();
-  const dist = Math.max(0.15, satDetailScale(satPos) * 1.8);
+  const dist = Math.max(0.3, satDetailScale(satPos) * 3.2);
   const dir = radial.clone().multiplyScalar(0.58).addScaledVector(side, 0.84).normalize();
   return { pos: satPos.clone().addScaledVector(dir, dist), side, dist };
 }
@@ -576,7 +727,7 @@ function updateIntel() {
     engageHint.textContent = selectedSlug ? "再点一颗可改选" : "点击卫星锁定目标";
   }
   const view = effectiveMetrics();
-  setMetric("screen-target", `TARGET ${view.target_satellite_id || "--"}`);
+  setMetric("screen-target", `TARGET ${selectedSlug || view.target_satellite_id || "--"}`);
 
   const tel = selectedSlug ? satTelemetry(selectedSlug) : null;
   setMetric("bi-elev", tel ? `${Number(tel.elevation_deg || 0).toFixed(1)}°` : "--");
@@ -637,6 +788,7 @@ renderer.toneMappingExposure = 1.15;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x050912);
+scene.add(bridgeGroup);
 
 const camera = new THREE.PerspectiveCamera(42, canvas.width / canvas.height, 0.01, 200);
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -654,6 +806,9 @@ const sunLight = new THREE.DirectionalLight(0xffffff, 2.2);
 sunLight.position.copy(sunDirection).multiplyScalar(10);
 scene.add(sunLight);
 
+const starMaterial = new THREE.PointsMaterial({
+  color: 0xbfd4ee, size: 0.11, sizeAttenuation: true, transparent: true, opacity: 0.9,
+});
 {
   const positions = [];
   for (let i = 0; i < 1800; i++) {
@@ -662,7 +817,7 @@ scene.add(sunLight);
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  scene.add(new THREE.Points(geo, new THREE.PointsMaterial({ color: 0xbfd4ee, size: 0.11, sizeAttenuation: true })));
+  scene.add(new THREE.Points(geo, starMaterial));
 }
 
 const textureLoader = new THREE.TextureLoader();
@@ -678,6 +833,7 @@ const earthMaterial = new THREE.ShaderMaterial({
     dayTexture: { value: dayTexture },
     nightTexture: { value: nightTexture },
     sunDirection: { value: sunDirection },
+    uDim: { value: 1 },
   },
   vertexShader: `
     varying vec2 vUv;
@@ -692,6 +848,7 @@ const earthMaterial = new THREE.ShaderMaterial({
     uniform sampler2D dayTexture;
     uniform sampler2D nightTexture;
     uniform vec3 sunDirection;
+    uniform float uDim;
     varying vec2 vUv;
     varying vec3 vWorldNormal;
     void main() {
@@ -700,7 +857,7 @@ const earthMaterial = new THREE.ShaderMaterial({
       vec3 dayCol = texture2D(dayTexture, vUv).rgb;
       vec3 nightCol = texture2D(nightTexture, vUv).rgb;
       vec3 col = mix(nightCol * 0.65, dayCol * (0.55 + 0.45 * max(d, 0.0)), day);
-      gl_FragColor = vec4(col, 1.0);
+      gl_FragColor = vec4(col * uDim, 1.0);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
     }
@@ -967,15 +1124,15 @@ function frameOrbit() {
   const view = effectiveMetrics();
   const satPos = view.sat_ecef_km ? toScene(view.sat_ecef_km) : null;
   const radius = satPos && satPos.length() > 1 ? satPos.length() : 1.1;
-  const midpoint = satPos ? satPos.clone().multiplyScalar(0.5) : new THREE.Vector3();
-  const side = new THREE.Vector3(0, 1, 0).cross(gsNormal);
+  // 地球居中，卫星落在球缘一侧，宽画幅下构图更稳
+  const satDir = satPos ? satPos.clone().normalize() : gsNormal.clone();
+  const side = new THREE.Vector3(0, 1, 0).cross(satDir);
   if (side.lengthSq() < 1e-6) side.set(1, 0, 0);
   side.normalize();
-  const distance = Math.max(3.2, radius * 1.45);
-  camera.position.copy(midpoint)
-    .addScaledVector(side, distance)
-    .addScaledVector(gsNormal, 0.35);
-  controls.target.copy(midpoint);
+  const camDir = side.multiplyScalar(0.84).addScaledVector(gsNormal, 0.46).normalize();
+  const distance = Math.max(3.6, radius * 1.72);
+  camera.position.copy(camDir).multiplyScalar(distance);
+  controls.target.set(0, 0, 0);
   controls.minDistance = 1.4;
   controls.maxDistance = Math.max(24, radius * 5);
   flight = null;
@@ -987,8 +1144,8 @@ function frameOrbit() {
   }
 }
 
-function update3D() {
-  const view = effectiveMetrics();
+/* 概览：单星航线视图 */
+function renderWelcomeScene(view) {
   for (const node of satNodes.values()) node.group.visible = false;
   const accessId = view.satellite_id || view.orbit || "SAT";
   const targetId = view.target_satellite_id || accessId;
@@ -1056,9 +1213,18 @@ function update3D() {
     const idx = Math.min(segs - 1, Math.floor(t));
     flowDot.position.copy(path[idx]).lerp(path[idx + 1], t - idx);
   }
+}
 
+function update3D() {
+  const view = effectiveMetrics();
+  const isBridge = document.body.dataset.view === "bridge";
+  if (isBridge) renderBridgeScene(view);
+  else renderWelcomeScene(view);
+
+  updateDim();
   clouds.rotation.y += 0.00012;
-  if (flight) {
+
+  if (!isBridge && flight) {
     const k = Math.min(1, (performance.now() - flight.t0) / flight.dur);
     const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
     // 卫星一直在动，镜头目标每帧跟着刷新
@@ -1092,7 +1258,7 @@ function update3D() {
   }
   controls.update();
   camera.updateMatrixWorld();
-  captureSatScreen();
+  if (!isBridge) captureSatScreen();
   renderer.render(scene, camera);
 }
 
@@ -1113,8 +1279,7 @@ function captureSatScreen() {
 
 function animate() {
   const view = document.body.dataset.view;
-  if (view === "welcome") update3D();
-  else if (view === "bridge") drawBridge();
+  if (view === "welcome" || view === "bridge") update3D();
   requestAnimationFrame(animate);
 }
 
@@ -1313,7 +1478,7 @@ function connectWS() {
       renderSelectedCard();
       updateIntel();
       if (view.sat_ecef_km && (!framed || (pendingFrame && view.orbit === pendingFrame))) {
-        frameOrbit();
+        reframe();
         framed = true;
         pendingFrame = null;
       }
@@ -1351,7 +1516,7 @@ async function loadOrbitData(initial = false) {
   pendingFrame = activeOrbit;
   const view = effectiveMetrics();
   if (view.sat_ecef_km) {
-    frameOrbit();
+    reframe();
     framed = true;
     pendingFrame = null;
   }
@@ -1552,10 +1717,10 @@ $("sc-capture").addEventListener("click", () => {
 });
 $("sc-close").addEventListener("click", () => clearSelection());
 
-function hitSatellite(screenX, screenY) {
+function hitSatellite(screenX, screenY, list) {
   let best = null;
-  let bestDist = 24;
-  for (const p of satScreen) {
+  let bestDist = 22;
+  for (const p of list) {
     const d = Math.hypot(p.x - screenX, p.y - screenY);
     if (d < bestDist) { bestDist = d; best = p.id; }
   }
@@ -1570,24 +1735,16 @@ canvas.addEventListener("pointerup", (e) => {
   const moved = Math.hypot(e.clientX - pointerDown.x, e.clientY - pointerDown.y);
   pointerDown = null;
   if (moved > 7) return;
+  const inBridge = document.body.dataset.view === "bridge";
   const rect = canvas.getBoundingClientRect();
-  const hit = hitSatellite(e.clientX - rect.left, e.clientY - rect.top);
-  if (hit) pickSatellite(hit, { fly: true });
+  const hit = hitSatellite(e.clientX - rect.left, e.clientY - rect.top, inBridge ? bridgeHits : satScreen);
+  if (hit) {
+    pickSatellite(hit, { fly: !inBridge });
+  } else if (inBridge && selectedSlug) {
+    clearSelection();
+  }
 });
 
-$("main-screen").addEventListener("click", (e) => {
-  if (!screenCanvas) return;
-  const rect = screenCanvas.getBoundingClientRect();
-  const px = e.clientX - rect.left;
-  const py = e.clientY - rect.top;
-  let best = null;
-  let bestDist = 22;
-  for (const h of bridgeHits) {
-    const d = Math.hypot(h.x - px, h.y - py);
-    if (d < bestDist) { bestDist = d; best = h.id; }
-  }
-  if (best) pickSatellite(best);
-});
 $("main-screen").addEventListener("keydown", (e) => {
   if (e.key === "Enter" || e.key === " ") {
     e.preventDefault();
@@ -1598,7 +1755,7 @@ document.querySelectorAll(".nav-tab").forEach((b) => {
   b.addEventListener("click", () => setView(b.dataset.view));
 });
 window.addEventListener("resize", () => {
-  if (document.body.dataset.view === "bridge") sizeScreen();
+  resizeGlobe();
 });
 $("btn-copy-cmd").addEventListener("click", async () => {
   const text = $("nc-command").textContent.trim();
@@ -1623,12 +1780,23 @@ api("/api/challenges").then((list) => {
   updateChallengeDesc(defaultSlug);
   const deepLink = new URLSearchParams(location.search).get("sat");
   if (deepLink && challengeBySlug[deepLink]) {
-    pickSatellite(deepLink);
-    if (document.body.dataset.view === "welcome") flyToSlug(deepLink);
+    const target = challengeBySlug[deepLink];
+    const go = () => {
+      pickSatellite(deepLink);
+      if (document.body.dataset.view === "welcome") flyToSlug(deepLink);
+    };
+    // 深链指向别的轨道时，等首轮加载落定再把那条链路切过来，参数才不会全是 --
+    bootReady.then(() => {
+      if (target.orbit && target.orbit !== activeOrbit) {
+        switchOrbit(target.orbit).then(go).catch(go);
+      } else {
+        go();
+      }
+    });
   }
   updateBridgeStats();
 }).catch(() => {});
-loadOrbitData(true).catch(() => {});
+const bootReady = loadOrbitData(true).catch(() => {});
 connectWS();
 loadTeacherSummary();
 setInterval(refreshState, 8000);
