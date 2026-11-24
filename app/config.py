@@ -31,6 +31,9 @@ EARTH_ROTATION_RAD_S = 7.2921150e-5
 
 # 每队伍的链路代理起始端口
 PROXY_PORT_BASE = 19000
+# 可用端口数量。必须与云服务器防火墙实际放行的范围一致，
+# 否则建队成功但选手连不上（腾讯云轻量默认只开了 19000-19020）。
+PROXY_PORT_LIMIT = int(os.environ.get("RANGE_PROXY_PORT_LIMIT", "21"))
 
 # 演示页面展示的公网地址，部署时可覆盖
 SERVER_PUBLIC_HOST = os.environ.get("RANGE_PUBLIC_HOST", "127.0.0.1")

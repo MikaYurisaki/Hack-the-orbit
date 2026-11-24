@@ -18,7 +18,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -514,20 +514,40 @@ async def challenges_api(orbit: str | None = None):
     ]
 
 
+def alloc_proxy_port() -> int:
+    """分配一个代理端口。
+
+    不能直接用 PROXY_PORT_BASE + team_id：队伍 id 只增不减，一旦超出防火墙
+    放行的端口段（轻量服务器默认只开到 19020），就会出现"建队成功但连不上"。
+    改成复用当前最小的空闲端口，删掉的队伍可以立刻让出端口。
+    """
+    assert DB is not None
+    used = {row["port"] for row in DB.execute(
+        "SELECT port FROM teams WHERE port >= ?", (config.PROXY_PORT_BASE,)
+    ).fetchall()}
+    for offset in range(config.PROXY_PORT_LIMIT):
+        candidate = config.PROXY_PORT_BASE + offset
+        if candidate not in used:
+            return candidate
+    raise HTTPException(
+        status_code=503,
+        detail="代理端口池已满，请清理旧队伍或调大 RANGE_PROXY_PORT_LIMIT 并同步放行防火墙",
+    )
+
+
 @app.post("/api/team")
 async def create_team(body: TeamIn):
     assert DB is not None and PROXY is not None
     name = body.name.strip() or "anonymous"
     token = secrets.token_urlsafe(16)
+    port = alloc_proxy_port()
     cur = DB.execute(
         "INSERT INTO teams(name,token,port,created_at,flag_hash,active_challenge)"
         " VALUES(?,?,?,?,?,?)",
-        (name, token, 0, now_iso(), "", "L01-01"),
+        (name, token, port, now_iso(), "", "L01-01"),
     )
     DB.commit()
     team_id = cur.lastrowid
-    port = config.PROXY_PORT_BASE + team_id
-    DB.execute("UPDATE teams SET port=? WHERE id=?", (port, team_id))
     for item in ORDERED:
         flag_hash = write_flag(team_id, item["slug"], new_flag(team_id, item["slug"]))
         DB.execute(
