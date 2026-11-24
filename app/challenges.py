@@ -65,6 +65,26 @@ FAMILY_DEFS: dict[str, dict] = {
             "LINK R2 TGT FF 之后执行 DUMP，读取路由表越界回显中的 flag。",
         ],
     },
+    # 真实主机靶机：后端不是协议模拟器，而是一台跑着 sshd 的容器。
+    # 客户端看到的是标准 OpenSSH，攻击面也从"发命令"变成"真的登录、真的提权"。
+    "ground-ops": {
+        "label": "OPS",
+        "title": "地面段运维内网 · 真实主机渗透",
+        "port": config.EXTERNAL_TARGETS["ground-ops"]["port"],
+        "backend": "tcp",
+        "summary": "中继星下挂的地面段运维主机。SSH 弱口令可登录，站内 satctl 被配了 sudo 免密，"
+                   "而它把参数直接拼进 shell 命令。整条链路只有卫星在视时才通。",
+        "hints": [
+            "这是一台真机：用 ssh 连代理端口，账号 gs-ops，口令先试站点呼号加年份。",
+            "登录后看 ~/station.env，再跑 sudo -l 看这个账号能免密执行什么。",
+            "satctl 把参数直接拼进命令；用 ; 分隔再执行一条命令，sudo 会连同注入一起以 root 跑。",
+        ],
+        "access": {
+            "protocol": "ssh",
+            "user": "gs-ops",
+            "note": "ssh 客户端需加 -o StrictHostKeyChecking=no；链路时延会让输入明显滞后",
+        },
+    },
 }
 
 ORBIT_ORDER = ("leo", "meo", "geo")
@@ -89,6 +109,8 @@ def _build_registry() -> tuple[dict[str, dict], list[dict]]:
                 "family_label": definition["label"],
                 "color": spec["color"],
                 "port": definition["port"],
+                "backend": definition.get("backend", "engine"),
+                "access": dict(definition.get("access", {})),
                 "title": f"{spec['id']} · {definition['title']}",
                 "summary": definition["summary"],
                 "hints": [h for h in definition["hints"]],
@@ -121,6 +143,22 @@ def info(slug: str) -> dict | None:
 def family_of(slug: str) -> str:
     item = REGISTRY.get(slug)
     return item["family"] if item else "ground-station"
+
+
+def backend_of(slug: str) -> str:
+    """engine = 内置协议模拟器；tcp = 真实主机（裸字节透传）。"""
+    item = REGISTRY.get(slug)
+    return (item or {}).get("backend", "engine")
+
+
+def target_of(slug: str) -> tuple[str, int]:
+    """真实主机靶机的后端地址。"""
+    item = REGISTRY.get(slug) or {}
+    family = item.get("family", "")
+    ext = config.EXTERNAL_TARGETS.get(family)
+    if not ext:
+        raise KeyError(f"challenge {slug} 没有外部靶机后端")
+    return ext["host"], int(ext["port"])
 
 
 def label_of(slug: str) -> str:

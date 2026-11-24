@@ -166,17 +166,22 @@ def main() -> None:
     health = api("/api/health")
     assert health["ok"], health
     assert set(health["orbits"]) == {"leo", "meo", "geo"}, health
-    assert health["satellites"] == {"leo": 32, "meo": 8, "geo": 4}, health
-    assert health["challenges"] == 44, health
-    print("[PASS] health: 3 orbits / 44 satellites / 44 challenges")
+    assert health["satellites"] == {"leo": 32, "meo": 8, "geo": 5}, health
+    assert health["challenges"] == 45, health
+    print("[PASS] health: 3 orbits / 45 satellites / 45 challenges")
 
     all_challenges = api("/api/challenges")
-    assert len(all_challenges) == 44, len(all_challenges)
-    assert len({c["slug"] for c in all_challenges}) == 44
+    assert len(all_challenges) == 45, len(all_challenges)
+    assert len({c["slug"] for c in all_challenges}) == 45
     assert {c["family"] for c in all_challenges} == {
-        "ground-station", "ccsds-overflow", "weak-prng", "nav-spoof", "isl-route"
+        "ground-station", "ccsds-overflow", "weak-prng", "nav-spoof", "isl-route",
+        "ground-ops",
     }
-    print("[PASS] challenge registry: one unique challenge per satellite")
+    # G05 是真实主机靶机：后端类型与接入方式必须与模拟靶标区分开
+    ops = next(c for c in all_challenges if c["slug"] == "G05")
+    assert ops["backend"] == "tcp", ops
+    assert ops["access"]["protocol"] == "ssh", ops
+    print("[PASS] challenge registry: one unique challenge per satellite (G05 = real host)")
 
     team = api("/api/team", {"name": "regression"})
     token, port = team["token"], team["proxy_port"]
@@ -192,7 +197,7 @@ def main() -> None:
         elif orbit == "meo":
             assert len(link["satellites"]) == 8, len(link["satellites"])
         else:
-            assert len(link["satellites"]) == 4, len(link["satellites"])
+            assert len(link["satellites"]) == 5, len(link["satellites"])
     assert len(set(targets.values())) >= 3, targets
     print(f"[PASS] per-satellite target mapping across orbits: {targets}")
 
@@ -241,11 +246,11 @@ def main() -> None:
     assert len(topo["nodes"]) == 32 and len(topo["edges"]) == 64, topo
     meo_topo = api("/api/topology?orbit=meo")
     geo_topo = api("/api/topology?orbit=geo")
-    assert len(meo_topo["nodes"]) == 8 and len(geo_topo["nodes"]) == 4
+    assert len(meo_topo["nodes"]) == 8 and len(geo_topo["nodes"]) == 5
     print(f"[PASS] multi-orbit mesh: LEO 32/64, MEO {len(meo_topo['nodes'])}, GEO {len(geo_topo['nodes'])}")
 
     summary = api("/api/teacher/summary")
-    assert summary["teams"] >= 1 and summary["challenges"] == 44, summary
+    assert summary["teams"] >= 1 and summary["challenges"] == 45, summary
     csv_text = urllib.request.urlopen(BASE + "/api/teacher/export.csv", timeout=15).read().decode("utf-8-sig")
     assert csv_text.splitlines()[0].startswith("team_id,team_name,challenge"), csv_text[:200]
     print("[PASS] teacher summary and CSV export")

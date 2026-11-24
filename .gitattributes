@@ -1,0 +1,7 @@
+# 靶机脚本与 Dockerfile 必须保持 LF：CRLF 会让容器里的 #!/bin/bash 变成
+# "bad interpreter: /bin/bash^M"
+targets/** text eol=lf
+*.sh text eol=lf
+
+*.py text
+*.md text

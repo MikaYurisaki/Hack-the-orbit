@@ -1429,6 +1429,7 @@ const FAMILY_NAMES = {
   "weak-prng": "认证网关载荷",
   "nav-spoof": "导航电文载荷",
   "isl-route": "星间路由载荷",
+  "ground-ops": "地面段运维网关",
 };
 
 function orbitTitle(key) {
@@ -1619,6 +1620,19 @@ function renderChallengeOptions() {
   if (team && team.active_challenge) sel.value = team.active_challenge;
 }
 
+function updateAccessNote(c) {
+  const el = $("access-note");
+  if (!el) return;
+  const access = (c && c.access) || {};
+  if (c && c.backend === "tcp") {
+    el.textContent = `真实主机 · ${access.user || "root"}@ · 时延由轨道几何决定，输入会明显滞后`;
+    el.classList.add("is-live");
+  } else {
+    el.textContent = "";
+    el.classList.remove("is-live");
+  }
+}
+
 function updateChallengeDesc(slug) {
   const c = challengeBySlug[slug];
   const desc = $("challenge-desc");
@@ -1626,11 +1640,13 @@ function updateChallengeDesc(slug) {
   if (!c) {
     desc.textContent = "题库加载前无法选择靶题。";
     target.textContent = "目标星：--";
+    updateAccessNote(null);
     return;
   }
   desc.textContent = `${c.title}｜${c.summary}`;
   target.textContent = `${c.satellite_id} · ${FAMILY_NAMES[c.family] || c.family_label} · ${String(c.orbit).toUpperCase()}`;
   if ($("challenge-select").value !== slug) $("challenge-select").value = slug;
+  updateAccessNote(c);
 }
 
 async function createTeam() {
@@ -1844,6 +1860,7 @@ api("/api/challenges").then((list) => {
   challenges = list;
   challengeBySlug = Object.fromEntries(list.map((c) => [c.slug, c]));
   renderChallengeOptions();
+  log(`HACK THE ORBIT · ${list.length} SATS / ${list.length} CHALLENGES`);
   const defaultSlug = (team && team.active_challenge) || metrics.challenge || "L01-01";
   $("challenge-select").value = defaultSlug;
   updateChallengeDesc(defaultSlug);
@@ -1898,4 +1915,4 @@ setInterval(() => {
   const el = $("bridge-clock");
   if (el) el.textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
 }, 1000);
-log("HACK THE ORBIT · 44 SATS / 44 CHALLENGES");
+log("HACK THE ORBIT · 链路已建立");

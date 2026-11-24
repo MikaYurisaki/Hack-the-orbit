@@ -214,6 +214,11 @@ def add_event(event_type: str, payload: str) -> None:
 
 
 def new_flag(team_id: int | str, slug: str) -> str:
+    # 真实主机靶机：flag 写在容器里，必须与平台判定一致，因此不按队伍动态生成。
+    # 演示版多个队伍共用一台靶机；要按队隔离就得每队一个容器，那是下一步。
+    item = REGISTRY.get(slug) or {}
+    if item.get("backend") == "tcp":
+        return config.OPS_FLAG
     msg = f"{team_id}:{slug}:{time.time_ns()}".encode()
     mac = hmac.new(config.FLAG_SECRET.encode(), msg, hashlib.sha256).hexdigest()[:16].upper()
     return f"SATCTF{{{mac}}}"
@@ -406,6 +411,15 @@ def nc_command(port: int) -> str:
     return f"nc {config.SERVER_PUBLIC_HOST} {port}"
 
 
+def connect_command(slug: str, port: int) -> str:
+    """真实主机用 ssh 直连代理端口；模拟靶标仍用 nc。"""
+    item = REGISTRY.get(slug) or {}
+    if item.get("backend") == "tcp":
+        user = (item.get("access") or {}).get("user", "root")
+        return f"ssh -p {port} {user}@{config.SERVER_PUBLIC_HOST}"
+    return nc_command(port)
+
+
 @app.get("/api/health")
 async def health():
     # 磁盘写满会让 SQLite 直接拒绝写入并连带建队/判分失败，这里提前暴露
@@ -494,6 +508,7 @@ async def challenges_api(orbit: str | None = None):
             "port": c["port"], "orbit": c["orbit"], "family": c["family"],
             "family_label": c["family_label"], "satellite_id": c["satellite_id"],
             "satellite_label": c["satellite_label"], "color": c["color"],
+            "backend": c.get("backend", "engine"), "access": c.get("access", {}),
         }
         for c in items
     ]
@@ -563,10 +578,12 @@ async def select_challenge(body: ChallengeIn):
         "active_challenge": slug,
         "challenge_title": item["title"],
         "family": item["family"],
+        "backend": item.get("backend", "engine"),
+        "access": item.get("access", {}),
         "orbit": item["orbit"],
         "target_satellite_id": slug,
         "proxy_port": team["port"],
-        "nc_command": nc_command(team["port"]),
+        "nc_command": connect_command(slug, team["port"]),
     }
 
 
@@ -741,7 +758,7 @@ async def teacher_summary():
         ).fetchone()["n"]
         per_orbit[key] = {"satellites": len(config.CONSTELLATIONS[key]), "solved": solved}
     per_family = {}
-    for family in config.TARGET_PORTS:
+    for family in config.FAMILY_LABELS:
         row = DB.execute(
             "SELECT COUNT(*) AS solved FROM progress p JOIN challenges c ON c.id=p.challenge_id "
             "WHERE c.family=? AND p.solved=1", (family,),

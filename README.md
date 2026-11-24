@@ -10,8 +10,8 @@
 
 M3 在 M2 的 LEO 星座互联之上，完成了两件关键事：
 
-1. **MEO/GEO 也是多星星座**，三种轨道共 44 颗星；
-2. **每颗星对应一道独立靶场题**，共 44 个独立 flag、会话与判分记录。切题不是换一个标签，而是真的改变目标星、ISL 路由、靶标实例和 flag。
+1. **MEO/GEO 也是多星星座**，三种轨道共 45 颗星；
+2. **每颗星对应一道独立靶场题**，共 45 个独立 flag、会话与判分记录。切题不是换一个标签，而是真的改变目标星、ISL 路由、靶标实例和 flag。
 
 ## 界面
 
@@ -19,7 +19,7 @@ M3 在 M2 的 LEO 星座互联之上，完成了两件关键事：
 
 - **概览**：横向的 3D 星地拓扑框。**直接点击球面上的卫星**，镜头自动拉近，目标卡浮在拓扑框内左下角（编号、题目、分值、仰角、时延），点【前往夺取】进入指挥中心；底部一条遥测仪表带与三轨道对比。
 - **指挥中心**：飞船驾驶舱视角。中央大屏就是**真实的地球与整条星座**（与概览共用同一台渲染器，不是另画的示意图）：点击任意卫星，该星、经过它的星间通路以及通路上的所有卫星一起点亮，地球与其余卫星压暗，右侧「目标信息」同步显示题目、要求、分值与链路。底部电子管数字显示在轨卫星、已占领与总分。
-- **攻击终端**：目标锁定条 + 四步流程（身份 → 目标 → 接入 → 提交）+ 终端日志与进度，可随时返回指挥中心。
+- **攻击终端**：目标锁定条 + 四步流程（身份 → 目标 → 接入 → 提交）+ 终端日志与进度，可随时返回指挥中心。选到真实主机题时，接入命令会自动从 `nc` 换成 `ssh`，并提示「时延由轨道几何决定」。
 
 URL 支持 `?sat=L04-06` 直接锁定某颗星，方便上课时投屏到指定题目。
 
@@ -29,9 +29,11 @@ URL 支持 `?sat=L04-06` 直接锁定某颗星，方便上课时投屏到指定�
 
 ![攻击终端：目标锁定与提交面板](docs/screenshots/attack-console.png)
 
+![真实主机题 G05：接入命令变成 ssh，OWLT 223ms](docs/screenshots/ops-target.png)
+
 ## 当前能力
 
-- **三种轨道、44 颗星**：LEO 32 星（真实 ISS TLE/SGP4 派生，4 面 × 8 星）；MEO 8 星（2 面 × 4 星，解析圆轨道）；GEO 4 星（不同经度中继星）。三者共用同一套 `metrics()` 与链路代理。
+- **三种轨道、45 颗星**：LEO 32 星（真实 ISS TLE/SGP4 派生，4 面 × 8 星）；MEO 8 星（2 面 × 4 星，解析圆轨道）；GEO 5 星（4 颗不同经度中继星 + 1 颗地面段运维网关）。三者共用同一套 `metrics()` 与链路代理。
 - **星间激光链路（ISL）**：面内环形链路 + 相邻面同相位跨面链路；按各轨道真实几何和距离上限动态判定可用性，Dijkstra 求最小时延路径。
 - **一星一题映射**：每颗星有唯一 challenge slug（`L01-01`、`M01-03`、`G04` 等）、独立动态 flag、独立判分。选题后自动切到该星所在轨道，并高亮「地面站 → 接入星 → ISL 中继 → 目标星」的完整路径。
 - **五类载荷题型**：
@@ -40,6 +42,7 @@ URL 支持 `?sat=L04-06` 直接锁定某颗星，方便上课时投屏到指定�
   3. 星载认证弱 PRNG 令牌预测（AUTH）
   4. 导航电文弱校验与序列预测（NAV）
   5. 星间路由度量符号注入（ISL）
+- **真实主机靶机（G05 / OPS）**：GEO 中继星下挂的不是模拟器，而是一台跑着 sshd 的 Debian 容器。链路代理对这类后端做**裸字节透传**——不写 hello、不写握手行，客户端看到的就是原生 OpenSSH；时延与丢包照旧按轨道几何注入，所以打字有明显往返延迟。容器只在 `--internal` 网络里、不做端口映射，公网无法直连，**唯一入口是卫星链路**。渗透链是真实的三步：弱口令登录 → `sudo -l` 发现免密运维工具 → 参数拼接拿到 root → 读 `/root/ops_master.key`。
 - **按会话链路仿真**：每支队伍一条 asyncio TCP 代理；每包数据按星地斜距 + ISL 各跳传播与处理时延注入时延，丢包按跳数累乘；卫星低于最低仰角时直接断开连接。
 - **过境切换与状态检查点**：按仰角选出当前接入星（带滞回与最短驻留）。切换时旧 TCP 连接断开，重新计算 ISL 路由，并保存会话检查点；重连后靶标恢复同一道题的会话状态。
 - **服务端权威判分**：按 `(队伍, 卫星题目)` 独立生成 HMAC 动态 flag；数据库只存哈希；提示扣分、按题重置、事件审计全部在服务端。
@@ -62,6 +65,23 @@ python -m venv .venv
 Windows 下把 `.venv/bin/` 换成 `.venv\Scripts\`。打开 <http://127.0.0.1:18080/>。
 
 > 靶场默认只生成到本地可用的 `nc 127.0.0.1 <端口>` 连接命令。部署到公网时设置 `RANGE_PUBLIC_HOST` 为服务器地址，否则选手拿到的命令不可用。
+
+### 真实主机靶机（可选）
+
+不部署靶机也能跑全部 44 道模拟题，只是 `G05` 连上去会提示 `[TARGET OFFLINE]`。
+要让 G05 变成真机：
+
+```bash
+docker build -t orbit/ground-ops:v2 targets/ground-ops
+docker network create --internal --subnet 172.31.0.0/24 orbit-inner
+docker run -d --name orbit-ground-ops --network orbit-inner --ip 172.31.0.11 \
+  --memory 320m --cpus 0.6 --pids-limit 128 --restart unless-stopped --cap-add NET_RAW \
+  -e RANGE_OPS_FLAG='SATCTF{0ps_console_bootstrap_2026}' \
+  orbit/ground-ops:v2
+```
+
+平台 `RANGE_OPS_FLAG` 要与容器里的值一致（默认已对齐）。细节与渗透链见
+[`targets/ground-ops/README.md`](targets/ground-ops/README.md)。
 
 ### 课堂加速演示
 
@@ -93,7 +113,7 @@ RANGE_SIM_START_ISO=2026-11-23T10:30:00Z \
 | GET | `/api/topology?orbit=leo` | 指定轨道的节点、ISL 与星-题映射 |
 | POST | `/api/orbit` | 切换当前链路轨道 |
 | GET | `/api/track?orbit=leo` | 轨道地面轨迹 |
-| GET | `/api/challenges` | 44 道题（按轨道分组） |
+| GET | `/api/challenges` | 45 道题（按轨道分组） |
 | POST | `/api/team` | 创建队伍，分配代理端口与全题 flag |
 | POST | `/api/challenge` | 切换目标星 / 靶题（自动切轨道） |
 | POST | `/api/submit` | 提交指定题 flag |
@@ -111,7 +131,7 @@ RANGE_SIM_START_ISO=2026-11-23T10:30:00Z \
 
 ```
 app/config.py       轨道/星座/端口/仿真参数
-app/challenges.py   44 道题注册表（星-题映射）
+app/challenges.py   45 道题注册表（星-题映射）
 app/orbit.py        唯一的物理真相源（SGP4 + 解析轨道 + ISL 路由）
 app/link_proxy.py   每会话用户态链路代理（星地 + 多跳 ISL）
 app/target.py       五类载荷靶标服务
@@ -130,7 +150,8 @@ tests/              端到端集成测试（含过境切换测试）
 
 - `docs/演示脚本.md`：5 分钟现场演示流程（含过境切换）
 - `docs/实验手册_v0.1.md`：题型教学说明、writeup 与修复建议
-- `tests/integration_test.py`：三轨道、一星一题、五类载荷与判分闭环
+- `tests/integration_test.py`：三轨道、一星一题、五类模拟载荷与判分闭环
+- `tests/target_test.py`：真实主机靶机（G05）的链路透传与判分（需靶机已部署）
 - `tests/handover_test.py`：跨过境的会话检查点迁移回归测试
 
 ## License

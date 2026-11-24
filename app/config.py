@@ -45,9 +45,26 @@ TARGET_PORTS = {
     "isl-route": 17005,
 }
 
+# 真实靶机后端：不再走 Python 模拟引擎，而是直接透传到一台真实主机。
+# 容器只挂在内部 bridge 上（--internal，容器不可出网），只有宿主机能连，
+# 因此公网无法绕过卫星链路直连靶机。
+EXTERNAL_TARGETS = {
+    "ground-ops": {
+        "host": os.environ.get("RANGE_OPS_HOST", "172.31.0.11"),
+        "port": int(os.environ.get("RANGE_OPS_PORT", "22")),
+    },
+}
+
+# 真实靶机题的 flag 必须与容器内文件一致，因此不按队伍动态生成。
+OPS_FLAG = os.environ.get("RANGE_OPS_FLAG", "SATCTF{0ps_console_bootstrap_2026}")
+
 # 链路代理参数
 BANDWIDTH_BYTES_PER_SEC = 8192
 CHUNK_SIZE = 1024
+
+# 真实主机靶机是交互式会话，带宽不能按遥测口径卡（SSH 一次密钥交换要几 KB），
+# 时延与丢包仍然照常注入。
+RAW_BANDWIDTH_BYTES_PER_SEC = 65536
 
 # 动态 flag 签名密钥，生产环境应从环境变量注入
 FLAG_SECRET = os.environ.get("RANGE_FLAG_SECRET", "m1-local-demo-secret-change-me")
@@ -61,6 +78,7 @@ FAMILY_LABELS = {
     "weak-prng": "AUTH",
     "nav-spoof": "NAV",
     "isl-route": "ISL",
+    "ground-ops": "OPS",
 }
 
 FAMILY_COLORS = {
@@ -69,6 +87,7 @@ FAMILY_COLORS = {
     "weak-prng": "#7ab8ff",
     "nav-spoof": "#c792ea",
     "isl-route": "#ff8f70",
+    "ground-ops": "#3ad0e0",
 }
 
 # 轨道定义。LEO 用真实 TLE/SGP4；MEO 用解析圆轨道；GEO 用固定经度轨道。
@@ -118,7 +137,7 @@ ORBIT_DEFS: dict[str, dict] = {
         },
     },
     "geo": {
-        "label": "GEO · 中继星座 4 星",
+        "label": "GEO · 中继星座 5 星",
         "short": "GEO",
         "mode": "fixed_longitude",
         "alt_km": 35786.0,
@@ -130,6 +149,12 @@ ORBIT_DEFS: dict[str, dict] = {
         "constellation": {
             "longitudes_deg": [75.0, 105.0, 135.0, 165.0],
             "family_cycle": ["nav-spoof", "ground-station", "ccsds-overflow", "weak-prng"],
+            # 第 5 颗是中继星下的地面段运维网关：题目后端是一台真实主机。
+            # GEO 对西安恒定可见、时延稳定，适合需要长会话的渗透链；
+            # LEO 一次过境只有几分钟，SSH 里连信息收集都做不完。
+            "extra_sats": [
+                {"id": "G05", "label": "RELAY-05", "lon_deg": 85.0, "family": "ground-ops"},
+            ],
             "isl_max_range_km": 85000.0,
             "isl_processing_ms": 1.2,
             "isl_loss_per_hop": 0.001,
@@ -210,6 +235,19 @@ def build_constellation(key: str) -> list[dict]:
                 "payload_label": FAMILY_LABELS[family],
                 "color": FAMILY_COLORS[family],
             })
+        for extra in c.get("extra_sats", []):
+            family = extra["family"]
+            specs.append({
+                "id": extra["id"],
+                "label": extra["label"],
+                "plane": 0,
+                "slot": len(specs),
+                "lon_deg": extra["lon_deg"],
+                "family": family,
+                "payload": family,
+                "payload_label": FAMILY_LABELS[family],
+                "color": FAMILY_COLORS[family],
+            })
     else:
         raise ValueError(f"unsupported orbit mode: {definition['mode']}")
     return specs
@@ -260,6 +298,7 @@ LEGACY_SLUG_TO_FAMILY = {
     "weak-prng": "weak-prng",
     "nav-spoof": "nav-spoof",
     "isl-route": "isl-route",
+    "ground-ops": "ground-ops",
 }
 
 # 切换滞回：当前服务星仍可见、且没有明显更优候选时不切换，避免仰角抖动导致乒乓。
