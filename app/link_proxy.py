@@ -58,8 +58,26 @@ class LinkProxy:
             "isl_distance_km": float(route.get("distance_km", 0.0) or 0.0),
             "isl_delay_ms": round(isl_ms, 3),
             "total_one_way_ms": round(float(state.get("delay_one_way_ms", 0.0)) + isl_ms, 3),
+            "route_status": route.get("status")
+            or ("ok" if route.get("available") else ctx.get("route_status") or "no_path"),
         })
         return ctx
+
+    @staticmethod
+    def contact_gate(ctx: dict) -> tuple[bool, str]:
+        """接触窗口闸门。
+
+        接入星必须在地面站视野内，并且目标星到接入星的星间跳数在链路预算内。
+        第二个条件让"目标飞得更远"这件事真正影响可达性，而不是只改动画颜色。
+        """
+        if not config.CONTACT_GATE_ENABLED:
+            return True, ""
+        if not ctx.get("visible"):
+            return False, "no_contact"
+        status = ctx.get("route_status", "")
+        if status in ("no_path", "too_many_hops", "no_route"):
+            return False, status
+        return True, ""
 
     async def start(self, port: int, team_id: int) -> None:
         if port in self.servers:
@@ -89,6 +107,7 @@ class LinkProxy:
             return
         metrics = self._context(self.state_getter(), slug)
         resume = self._valid_checkpoint(team_id, slug)
+        gate_ok, gate_reason = self.contact_gate(metrics)
         hello = {
             "type": "link",
             "orbit": metrics.get("orbit"),
@@ -110,11 +129,38 @@ class LinkProxy:
             "range_km": metrics["range_km"],
             "delay_one_way_ms": metrics["delay_one_way_ms"],
             "doppler_hz": metrics["doppler_hz"],
+            "route_status": metrics.get("route_status", "ok"),
+            "target_visible": bool(metrics.get("target_visible")),
+            "next_route_open": metrics.get("next_route_open"),
+            "next_route_open_s": metrics.get("next_route_open_s"),
+            "next_route_open_target": metrics.get("next_route_open_target"),
+            "gate": gate_ok,
+            "gate_reason": gate_reason,
         }
         try:
             writer.write(json.dumps(hello).encode() + b"\n")
-            if not metrics["visible"]:
-                writer.write(b"[LINK DOWN] satellite below horizon, wait for next AOS.\n")
+            if not gate_ok:
+                if gate_reason == "too_many_hops":
+                    reason = (f"目标星超出星间链路跳数预算（{config.MAX_ISL_HOPS} 跳），"
+                              "当前构型下不可达")
+                elif gate_reason == "no_contact":
+                    reason = "接入星已落到地平线下（LOS）"
+                else:
+                    reason = "目标星当前没有可用的星间路由"
+                if gate_reason == "no_contact":
+                    aos = metrics.get("next_aos")
+                    window = (f"下一次 AOS {aos[11:19]} UTC"
+                              if isinstance(aos, str) and len(aos) >= 19
+                              else "请等待下一次过境")
+                else:
+                    wait = metrics.get("next_route_open_s")
+                    forecast_for = metrics.get("next_route_open_target")
+                    if forecast_for and forecast_for != slug:
+                        wait = None
+                    window = (f"下一次可达约 {int(wait)} 秒后（仿真时间）"
+                              if isinstance(wait, (int, float))
+                              else "请等待目标星进入可达拓扑")
+                writer.write(f"[LINK DOWN] {reason}；{window}。\n".encode())
                 await writer.drain()
                 return
             await writer.drain()
@@ -138,7 +184,9 @@ class LinkProxy:
                 while True:
                     await asyncio.sleep(0.3)
                     cur = self.state_getter()
-                    if (cur.get("handover_seq", 0) != initial_seq
+                    ok, _ = self.contact_gate(self._context(cur, slug))
+                    if (not ok
+                            or cur.get("handover_seq", 0) != initial_seq
                             or cur.get("orbit") != initial_orbit):
                         return cur
 
@@ -155,8 +203,10 @@ class LinkProxy:
                     task.exception()
 
             cur_state = self.state_getter()
+            gate_now, gate_why = self.contact_gate(self._context(cur_state, slug))
             moved = (cur_state.get("handover_seq", 0) != initial_seq
-                     or cur_state.get("orbit") != initial_orbit)
+                     or cur_state.get("orbit") != initial_orbit
+                     or not gate_now)
             if moved or not cur_state.get("visible", False):
                 label = f"{initial_seq}->{cur_state.get('handover_seq', 0)}"
                 self.checkpoints[self._key(team_id, slug)] = {
@@ -171,6 +221,9 @@ class LinkProxy:
                 if cur_state.get("orbit") != initial_orbit:
                     reason = "轨道切换"
                     detail = f"{initial_orbit} -> {cur_state.get('orbit')}"
+                elif not gate_now:
+                    reason = "目标星离开接触窗口"
+                    detail = gate_why
                 elif moved:
                     reason = "服务星切换"
                     detail = f"{hoop.get('from', '?')} -> {hoop.get('to', '?')}"
@@ -218,10 +271,11 @@ class LinkProxy:
             if not data:
                 return
             cur = self._context(self.state_getter(), slug)
-            if not cur["visible"]:
+            ok, why = self.contact_gate(cur)
+            if not ok:
                 if announce:
                     try:
-                        dst.write(b"\n[LINK LOST] satellite set below horizon.\n")
+                        dst.write(f"\n[LINK LOST] {why}\n".encode())
                         await dst.drain()
                     except Exception:
                         pass
@@ -260,10 +314,11 @@ class LinkProxy:
         "打字有明显的往返延迟"本身就是这条链路真实存在的证据。
         """
         metrics = self._context(self.state_getter(), slug)
+        gate_ok, _ = self.contact_gate(metrics)
         target_writer: asyncio.StreamWriter | None = None
         try:
-            # 星下点不可见就断开：和真实链路一致，客户端只会看到连接被重置。
-            if not metrics.get("visible"):
+            # 接触窗口外直接重置连接：和真实链路一致，客户端不会收到平台提示。
+            if not gate_ok:
                 return
             host, port = challenges.target_of(slug)
             try:

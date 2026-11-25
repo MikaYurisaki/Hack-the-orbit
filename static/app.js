@@ -10,6 +10,7 @@ let metrics = {};
 let allOrbits = {};
 let track = [];
 let topology = null;
+let discoveredIds = new Set();
 let challenges = [];
 let challengeBySlug = {};
 let solvedSlugs = new Set();
@@ -235,12 +236,22 @@ bridgeFlow.visible = false;
 bridgeGroup.add(bridgeFlow);
 
 function bridgeSatList(view) {
-  if (Array.isArray(view.satellites) && view.satellites.length) return view.satellites;
-  const nodes = (topology && topology.nodes) || [];
-  return nodes.map((n) => ({
-    id: n.id, label: n.label, color: n.color,
-    payload_label: n.payload_label, family: n.family, sat_ecef_km: n.ecef_km,
-  }));
+  let list;
+  if (Array.isArray(view.satellites) && view.satellites.length) {
+    list = view.satellites;
+  } else {
+    const nodes = (topology && topology.nodes) || [];
+    list = nodes.map((n) => ({
+      id: n.id, label: n.label, color: n.color,
+      payload_label: n.payload_label, family: n.family, sat_ecef_km: n.ecef_km,
+    }));
+  }
+  // 地面站视野有限：只画已侦察到的星，外加当前接入星、选中星和路由上的星。
+  if (team && discoveredIds.size) {
+    const keep = new Set([...discoveredIds, view.satellite_id, selectedSlug, ...(view.route || [])]);
+    list = list.filter((s) => keep.has(s.id));
+  }
+  return list;
 }
 
 function getBridgeSprite(id, color) {
@@ -1219,7 +1230,7 @@ function renderWelcomeScene(view) {
   const accessId = view.satellite_id || view.orbit || "SAT";
   const targetId = view.target_satellite_id || accessId;
   const route = Array.isArray(view.route) ? view.route : [];
-  const list = Array.isArray(view.satellites) && view.satellites.length
+  let list = Array.isArray(view.satellites) && view.satellites.length
     ? view.satellites
     : [{
         id: accessId,
@@ -1228,6 +1239,10 @@ function renderWelcomeScene(view) {
         payload_label: view.payload_label || view.payload || "",
         sat_ecef_km: view.sat_ecef_km,
       }];
+  if (team && discoveredIds.size) {
+    const keep = new Set([...discoveredIds, accessId, targetId, selectedSlug, ...route]);
+    list = list.filter((s) => keep.has(s.id || accessId));
+  }
   const positions = {};
   for (const sat of list) {
     if (!sat.sat_ecef_km) continue;
@@ -1387,6 +1402,7 @@ function updateLinkUI() {
   setMetric("m-aos", `${fmtTime(view.next_aos)} (${fmtDelta(view.next_aos, view.ts)})`);
   setMetric("m-los", `${fmtTime(view.next_los)} (${fmtDelta(view.next_los, view.ts)})`);
   setMetric("tle-source", view.data_source || (view.tle_fetched ? "CelesTrak TLE" : "本地缓存 TLE"));
+  updateContactHud(view);
 
   // 攻击终端的目标锁定 HUD
   setMetric("h-target", view.target_satellite_id || "--");
@@ -1397,10 +1413,11 @@ function updateLinkUI() {
   setMetric("h-hop", `${view.route_hops || 0} hops`);
   setMetric("h-route", (view.route || []).length ? view.route.join(" → ") : "--");
   setMetric("h-delay", `${Number(view.total_one_way_ms || view.delay_one_way_ms || 0).toFixed(2)} ms`);
+  const status = view.route_status || "ok";
   const lock = $("h-link");
   if (lock) {
-    lock.textContent = visible ? "LINK UP" : "LINK DOWN";
-    lock.className = visible ? "" : "down";
+    lock.textContent = status !== "ok" ? "NO ROUTE" : (visible ? "LINK UP" : "LINK DOWN");
+    lock.className = visible && status === "ok" ? "" : "down";
   }
   const sel = $("challenge-select");
   if (!team && !defaultChallengeSynced && view.challenge && sel && sel.options.length) {
@@ -1413,14 +1430,48 @@ function updateLinkUI() {
   setMetric("bridge-sat", view.satellite_id || "--");
   setMetric("bridge-hop", String(view.route_hops || 0));
   setMetric("bridge-owlt", `${Number(view.total_one_way_ms || view.delay_one_way_ms || 0).toFixed(1)} ms`);
-  setMetric("bridge-link", visible ? "UP" : "DOWN");
+  setMetric("bridge-link", status !== "ok" ? "NO ROUTE" : (visible ? "UP" : "DOWN"));
   setMetric("bridge-orbit", String(view.orbit || activeOrbit).toUpperCase());
   setMetric("a-target-sub", view.target_satellite_id || "--");
-  setMetric("screen-count", `${((topology && topology.nodes) || []).length || "--"} NODES`);
+  setMetric("screen-count", `${discoveredIds.size || ((topology && topology.nodes) || []).length || "--"} 已侦知`);
   setMetric("screen-route", (view.route || []).join(" › ") || "--");
 
   renderConstellation(view);
   drawOrbitCompare();
+}
+
+function fmtSeconds(n) {
+  if (typeof n !== "number" || !Number.isFinite(n)) return "--";
+  const s = Math.max(0, Math.round(n));
+  return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`;
+}
+
+/* 接触窗口：目标星不在跳数预算内时，HUD 直接把"打不了"说清楚 */
+function updateContactHud(view) {
+  const status = view.route_status || "ok";
+  const target = view.target_satellite_id || view.challenge || "";
+  const forecastMatches = view.next_route_open_target && view.next_route_open_target === target;
+  const secs = forecastMatches ? view.next_route_open_s : NaN;
+  let text = "CONTACT --";
+  let cls = "up";
+  if (status === "too_many_hops" || status === "no_path") {
+    text = Number.isFinite(secs)
+      ? `NO ROUTE · 下次可达 T-${fmtSeconds(secs)}`
+      : "NO ROUTE · 等待目标进入可达拓扑";
+    cls = "down";
+  } else if (!view.visible) {
+    text = `LOS · 下次 AOS ${fmtDelta(view.next_aos, view.ts)}`;
+    cls = "down";
+  } else {
+    text = `CONTACT ${fmtDelta(view.next_los, view.ts)}`;
+  }
+  setMetric("contact-window", text);
+  const el = $("contact-window");
+  if (el) el.className = `contact-window ${cls}`;
+  const inView = Array.isArray(view.satellites)
+    ? view.satellites.filter((s) => s.visible).length
+    : Number(view.visible_count || 0);
+  setMetric("contact-hint", `◎ 视野内 ${inView} 星 · 已侦知 ${discoveredIds.size} 星 · 点击球体锁定目标`);
 }
 
 const FAMILY_NAMES = {
@@ -1561,7 +1612,8 @@ function connectWS() {
 }
 
 async function loadTopology(orbit = activeOrbit) {
-  const t = await api(`/api/topology?orbit=${orbit}`);
+  const scope = team ? `&token=${encodeURIComponent(team.token)}&scope=visible` : "";
+  const t = await api(`/api/topology?orbit=${orbit}${scope}`);
   topology = t;
   lastTopologyOrbit = orbit;
   updateISLLines();
@@ -1579,8 +1631,9 @@ async function loadOrbitData(initial = false) {
   const t = await api(`/api/track?orbit=${activeOrbit}`);
   track = t.track || [];
   updateTrackLine();
-  const link = await api(`/api/link${team ? `?token=${encodeURIComponent(team.token)}` : ""}`);
+  const link = await api(`/api/link${team ? `?token=${encodeURIComponent(team.token)}&scope=visible` : ""}`);
   delete link.type;
+  if (Array.isArray(link.discovered_ids)) discoveredIds = new Set(link.discovered_ids);
   metrics = link;
   updateLinkUI();
   pendingFrame = activeOrbit;

@@ -87,6 +87,14 @@ CREATE TABLE IF NOT EXISTS events (
   type TEXT NOT NULL,
   payload TEXT NOT NULL
 );
+-- 每队独立侦察视野：只有进入地面站覆盖锥的卫星才会被记录。
+-- 这让"不能一眼看到所有卫星"成为服务端事实，而不只是前端滤镜。
+CREATE TABLE IF NOT EXISTS discovery (
+  team_id INTEGER NOT NULL,
+  sat_id TEXT NOT NULL,
+  first_seen TEXT NOT NULL,
+  PRIMARY KEY (team_id, sat_id)
+);
 """
 
 
@@ -237,6 +245,41 @@ def challenge_getter(team_id: int) -> str:
     return row["active_challenge"] if row else "L01-01"
 
 
+def discovered_ids(team_id: int) -> set[str]:
+    assert DB is not None
+    rows = DB.execute("SELECT sat_id FROM discovery WHERE team_id=?", (team_id,)).fetchall()
+    return {r["sat_id"] for r in rows}
+
+
+def record_discovery(team_id: int) -> set[str]:
+    """把此刻进入地面站视野的卫星写入该队侦察表。
+
+    选题同时视为已知：题面已经告知要打哪一颗星，隐藏它没有意义。
+    """
+    assert DB is not None
+    found: set[str] = set()
+    for snapshot in STATE["all"].values():
+        for sat in snapshot.get("satellites") or []:
+            if sat.get("visible"):
+                found.add(sat["id"])
+    item = REGISTRY.get(challenge_getter(team_id)) or {}
+    if item.get("satellite_id"):
+        found.add(item["satellite_id"])
+    if not found:
+        return discovered_ids(team_id)
+    before = DB.total_changes
+    DB.executemany(
+        "INSERT OR IGNORE INTO discovery(team_id,sat_id,first_seen) VALUES(?,?,?)",
+        [(team_id, sid, now_iso()) for sid in sorted(found)],
+    )
+    try:
+        if DB.total_changes != before:
+            DB.commit()
+    except sqlite3.Error:
+        pass
+    return discovered_ids(team_id)
+
+
 def target_state(team_id: str | int, slug: str) -> dict:
     """靶标服务读取本队本题的链路视图，而不是全局默认视图。"""
     item = REGISTRY.get(slug)
@@ -270,7 +313,7 @@ def refresh_state() -> None:
                       f"@ {hoop.get('at', '')} (seq {seq})")
         STATE["_handover_seq"][key] = seq
 
-    STATE["current"] = STATE["all"].get(ACTIVE_ORBIT, {})
+    STATE["current"] = current_snapshot()
 
 
 def update_events() -> None:
@@ -281,9 +324,19 @@ def update_events() -> None:
         except Exception:
             pass
     STATE["events"] = {
-        k: {x: STATE["all"][k].get(x) for x in ("next_aos", "next_los", "next_handover", "next_handover_to")}
+        k: {x: STATE["all"][k].get(x) for x in (
+            "next_aos", "next_los", "next_handover", "next_handover_to",
+            "next_route_open", "next_route_open_s", "next_route_open_via",
+            "next_route_open_target",
+        )}
         for k in STATE["all"]
     }
+
+
+def current_snapshot() -> dict:
+    """高频轨道快照 + 低频接触窗口预测。代理和首屏都读这个合并视图。"""
+    base = STATE["all"].get(ACTIVE_ORBIT, {})
+    return {**base, **STATE["events"].get(ACTIVE_ORBIT, {})}
 
 
 async def tick() -> None:
@@ -431,6 +484,8 @@ async def health():
         "orbits": list(config.ORBIT_DEFS),
         "satellites": {k: len(config.CONSTELLATIONS[k]) for k in config.ORBIT_DEFS},
         "challenges": len(ORDERED),
+        "max_isl_hops": config.MAX_ISL_HOPS,
+        "contact_gate": config.CONTACT_GATE_ENABLED,
         "tle_fetched": STATE["current"].get("tle_fetched", False),
         "satellite": STATE["current"].get("satellite"),
         "disk_free_mb": free_mb,
@@ -438,7 +493,7 @@ async def health():
     }
 
 
-def _link_payload(base: dict, token: str | None = None) -> dict:
+def _link_payload(base: dict, token: str | None = None, scope: str = "") -> dict:
     if token and DB is not None:
         team = team_by_token(token)
         if team is not None:
@@ -446,13 +501,24 @@ def _link_payload(base: dict, token: str | None = None) -> dict:
             item = REGISTRY.get(slug)
             orbit = item["orbit"] if item else ACTIVE_ORBIT
             base = LinkProxy._context(STATE["all"].get(orbit) or base, slug)
-            return {**base, **STATE["events"].get(orbit, {})}
+            payload = {**base, **STATE["events"].get(orbit, {})}
+            seen = record_discovery(team["id"])
+            payload["discovered_ids"] = sorted(seen)
+            if scope == "visible":
+                payload["satellites"] = [
+                    s for s in payload.get("satellites", []) if s.get("id") in seen
+                ]
+                payload["challenge_routes"] = {
+                    k: v for k, v in (payload.get("challenge_routes") or {}).items()
+                    if k in seen or k == slug
+                }
+            return payload
     return {**base, **STATE["events"].get(ACTIVE_ORBIT, {})}
 
 
 @app.get("/api/link")
-async def link(token: str | None = None):
-    return _link_payload(STATE["current"], token)
+async def link(token: str | None = None, scope: str = ""):
+    return _link_payload(STATE["current"], token, scope)
 
 
 @app.get("/api/orbits")
@@ -477,18 +543,30 @@ async def switch_orbit(body: OrbitIn):
         return JSONResponse(status_code=400, content={"error": "unknown orbit"})
     ACTIVE_ORBIT = body.orbit
     STATE["active"] = ACTIVE_ORBIT
-    STATE["current"] = STATE["all"].get(ACTIVE_ORBIT, {})
+    STATE["current"] = current_snapshot()
     add_event("orbit_switch", ACTIVE_ORBIT)
     return {"active": ACTIVE_ORBIT, "link": await link()}
 
 
 @app.get("/api/topology")
-async def topology(orbit: str = "leo"):
-    """ISL 拓扑：边、可用性与星-题映射。"""
+async def topology(orbit: str = "leo", token: str | None = None, scope: str = ""):
+    """ISL 拓扑：边、可用性与星-题映射。scope=visible 时只返回该队已侦察到的星。"""
     engine = ORBITS.get(orbit)
     if engine is None:
         return JSONResponse(status_code=400, content={"error": "unknown orbit"})
-    return engine.topology()
+    data = engine.topology()
+    if scope == "visible" and token and DB is not None:
+        team = team_by_token(token)
+        if team is not None:
+            seen = discovered_ids(team["id"])
+            item = REGISTRY.get(challenge_getter(team["id"])) or {}
+            if item.get("satellite_id"):
+                seen.add(item["satellite_id"])
+            data["nodes"] = [n for n in data["nodes"] if n["id"] in seen]
+            ids = {n["id"] for n in data["nodes"]}
+            data["edges"] = [e for e in data["edges"] if e["a"] in ids and e["b"] in ids]
+            data["filtered"] = True
+    return data
 
 
 @app.get("/api/track")
@@ -583,7 +661,7 @@ async def select_challenge(body: ChallengeIn):
     # 选题自动切到目标星所在轨道；态势页与数据通路同时跟随。
     ACTIVE_ORBIT = item["orbit"]
     STATE["active"] = ACTIVE_ORBIT
-    STATE["current"] = STATE["all"].get(ACTIVE_ORBIT, {})
+    STATE["current"] = current_snapshot()
     engine = ORBITS.get(ACTIVE_ORBIT)
     if engine:
         engine.set_target(slug)
@@ -727,6 +805,7 @@ async def state(token: str):
         "challenges": progress,
         "submissions": submissions,
         "events": [dict(e) for e in events],
+        "discovered_ids": sorted(discovered_ids(team["id"])),
     }
 
 

@@ -367,6 +367,13 @@ body[data-view="bridge"] { overflow: hidden; }
 .screen-hud.top { top: 13px; }
 .screen-hud.bottom { bottom: 13px; }
 .screen-hud .engage { color: var(--green); animation: engage-blink 2.4s ease-in-out infinite; }
+.contact-window {
+  padding: 3px 10px; border: 1px solid rgba(99, 240, 168, .42); white-space: nowrap;
+  color: var(--green); background: rgba(6, 26, 20, .62); letter-spacing: .06em;
+}
+.contact-window.down {
+  border-color: rgba(255, 122, 108, .55); color: #ff9c8f; background: rgba(42, 10, 8, .66);
+}
 @keyframes engage-blink { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
 
 .intel {

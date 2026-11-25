@@ -15,6 +15,14 @@ GS_ALT_KM = 0.4
 # 最低可用仰角。具体值由各轨道定义覆盖。
 MIN_ELEV_DEG = 10.0
 
+# 星间链路最多允许的中继跳数。这是"接触窗口"的物理来源：
+# 目标星即使在网络里，只要距接入星超过 N 跳，当前构型下就不可达，
+# 必须等它随轨道运动进入接入星附近（下一接触窗口）才能访问。
+MAX_ISL_HOPS = int(os.environ.get("RANGE_MAX_ISL_HOPS", "3"))
+
+# 接触窗口闸门总开关。关掉可复现旧版行为，便于回归测试。
+CONTACT_GATE_ENABLED = os.environ.get("RANGE_CONTACT_GATE", "1") == "1"
+
 # S 波段上行频率，用于多普勒解算
 UPLINK_FREQ_HZ = 2.2e9
 

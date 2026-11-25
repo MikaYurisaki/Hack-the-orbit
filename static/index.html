@@ -38,12 +38,12 @@
     <div class="landing-copy">
       <div class="eyebrow">GROUND SEGMENT · XI'AN</div>
       <h1 class="glitch" data-text="HACK THE ORBIT">HACK THE<em>ORBIT</em></h1>
-      <p class="landing-tag">44 颗星。44 个入口。链路是真的。</p>
+      <p class="landing-tag">卫星会飞走。窗口只有几分钟。</p>
       <button id="btn-enter-bridge" class="cta-button">
         <span class="cta-label">进入指挥中心</span>
         <span class="cta-sub">ORBITAL COMMAND</span>
       </button>
-      <div class="landing-hint">◎ 直接点击球体上的卫星，锁定目标</div>
+      <div class="landing-hint" id="contact-hint">◎ 等待地面站接入窗口</div>
       <div class="landing-legend">
         <span><i class="lg on"></i>可见 / 接入</span>
         <span><i class="lg ho"></i>选中目标</span>
@@ -130,6 +130,7 @@
         <div class="screen-hud top">
           <span>TACTICAL MAP // 星地拓扑</span>
           <span id="screen-count">-- NODES</span>
+          <span id="contact-window" class="contact-window">CONTACT --</span>
         </div>
         <div class="screen-hud bottom">
           <span id="screen-target">TARGET --</span>

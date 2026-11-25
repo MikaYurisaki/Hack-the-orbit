@@ -135,6 +135,11 @@ class LinkMetrics:
     total_one_way_ms: float = 0.0
     routes: dict = field(default_factory=dict)
     challenge_routes: dict = field(default_factory=dict)
+    # 接触窗口：本轨道当前接入星是否可用、共几颗可见、目标星路由状态。
+    route_status: str = "ok"
+    visible_count: int = 0
+    target_visible: bool = False
+    target_elevation_deg: float = -90.0
 
     def as_dict(self) -> dict:
         d = asdict(self)
@@ -517,18 +522,29 @@ class ConstellationEngine:
 
     def _route_info(self, target: str, pos: dict, dist: dict, prev: dict, src: str) -> dict:
         if target not in dist or dist[target] == float("inf"):
-            return {"available": False, "target": target, "path": [], "hops": 0,
-                    "delay_ms": 0.0, "distance_km": 0.0}
+            return {"available": False, "status": "no_path", "target": target,
+                    "path": [], "hops": 0, "delay_ms": 0.0, "distance_km": 0.0}
         path = self._path(prev, src, target)
+        hops = max(0, len(path) - 1) if path else 0
+        status = "ok"
+        available = bool(path)
+        if not path:
+            status = "no_path"
+        elif hops > config.MAX_ISL_HOPS:
+            # 时延上最短路可以算出来，但中继跳数超过链路预算时物理上不可用。
+            # 这就是目标星"不在接触窗口内"的真实判据，不是动画里的假判断。
+            status = "too_many_hops"
+            available = False
         km = sum(self._distance(pos[a], pos[b]) for a, b in zip(path, path[1:]))
         spec = self.spec_by_id[target]
         return {
-            "available": bool(path),
+            "available": available,
+            "status": status,
             "target": target,
             "target_label": spec["label"],
             "family": spec["family"],
-            "path": path,
-            "hops": max(0, len(path) - 1),
+            "path": path if available else [],
+            "hops": hops,
             "distance_km": round(km, 1),
             "delay_ms": round(dist[target], 3),
         }
@@ -659,6 +675,14 @@ class ConstellationEngine:
             "total_one_way_ms": round(chosen["delay_one_way_ms"] + isl_ms, 3),
             "routes": family_best,
             "challenge_routes": challenge_routes,
+            "route_status": active_route.get(
+                "status", "ok" if active_route.get("available") else "no_path"),
+            "visible_count": sum(1 for r in records if r["visible"]),
+            "target_visible": any(
+                r["satellite_id"] == active_spec["id"] and r["visible"] for r in records),
+            "target_elevation_deg": max(
+                (float(r["elevation_deg"]) for r in records
+                 if r["satellite_id"] == active_spec["id"]), default=-90.0),
         })
         return LinkMetrics(**payload)
 
@@ -683,12 +707,47 @@ class ConstellationEngine:
                 break
             cid = chosen["satellite_id"]
             t += step
+        route_forecast = self.next_route_open(self.active_challenge, start)
         return {
             "next_aos": aos,
             "next_los": los,
             "next_handover": next_ho,
             "next_handover_to": next_to,
+            **route_forecast,
         }
+
+    def next_route_open(self, target: str, when: datetime | None = None,
+                        horizon_min: int = 180, step_s: int = 180) -> dict:
+        """目标星下一次进入可达拓扑的仿真时刻。
+
+        步长 3 分钟、看向 3 小时，只在低频路径（30 秒一次）里算，
+        用于 HUD 的"下次可达 T-"，不参与任何判分。
+        """
+        empty = {"next_route_open": None, "next_route_open_s": None,
+                 "next_route_open_via": "", "next_route_open_target": target}
+        if target not in self.spec_by_id:
+            return empty
+        start = when or self.sim_now()
+        cid = self.current_id
+        since = self._selected_since or start
+        t = start + timedelta(seconds=step_s)
+        end = start + timedelta(minutes=horizon_min)
+        while t < end:
+            records = self._snapshot(t)
+            chosen = self._select(records, cid, since, t)
+            pos = {r["satellite_id"]: tuple(r["sat_ecef_km"]) for r in records}
+            graph = self._graph(pos)
+            dist, prev = self._dijkstra(graph, chosen["satellite_id"])
+            info = self._route_info(target, pos, dist, prev, chosen["satellite_id"])
+            if info["available"]:
+                return {
+                    "next_route_open": t.isoformat(),
+                    "next_route_open_s": int((t - start).total_seconds()),
+                    "next_route_open_via": chosen["satellite_id"],
+                    "next_route_open_target": target,
+                }
+            t += timedelta(seconds=step_s)
+        return empty
 
     def track(self, when: datetime | None = None, minutes: int = 95, samples: int = 60) -> list[list[float]]:
         index = self.index_by_id.get(self.current_id or "", 0)
