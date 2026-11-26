@@ -2627,6 +2627,11 @@ async function refreshState() {
     const t = data.team;
     team.active_challenge = t.active_challenge;
     team.score = t.score;
+    // 上行地址由服务端跟着状态一起给：本地缓存丢了也不会让终端空着
+    if (t.nc_command && t.nc_command !== ncCmd) {
+      applyUplinkCommand(t.nc_command);
+      saveTeam({ ...team, active_challenge: t.active_challenge }, t.nc_command);
+    }
     setMetric("m-team", t.name);
     setMetric("m-score", String(t.score));
     updateChallengeDesc(t.active_challenge);

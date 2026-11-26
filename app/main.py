@@ -1071,6 +1071,9 @@ async def state(token: str):
             "score": total_score(team["id"]),
             "solved": team["solved"],
             "active_challenge": team["active_challenge"],
+            # 上行地址随状态一起下发：刷新页面后本地存的命令可能已经丢了，
+            # 没有它终端会空着，看起来像"没建链"。
+            "nc_command": connect_command(team["active_challenge"], team["port"]),
         },
         "active_challenge": {
             "slug": team["active_challenge"],
