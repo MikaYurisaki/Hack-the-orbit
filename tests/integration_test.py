@@ -166,13 +166,13 @@ def main() -> None:
     health = api("/api/health")
     assert health["ok"], health
     assert set(health["orbits"]) == {"leo", "meo", "geo"}, health
-    assert health["satellites"] == {"leo": 32, "meo": 8, "geo": 5}, health
-    assert health["challenges"] == 45, health
-    print("[PASS] health: 3 orbits / 45 satellites / 45 challenges")
+    assert health["satellites"] == {"leo": 10, "meo": 5, "geo": 5}, health
+    assert health["challenges"] == 20, health
+    print("[PASS] health: 3 orbits / 20 satellites / 20 challenges")
 
     all_challenges = api("/api/challenges")
-    assert len(all_challenges) == 45, len(all_challenges)
-    assert len({c["slug"] for c in all_challenges}) == 45
+    assert len(all_challenges) == 20, len(all_challenges)
+    assert len({c["slug"] for c in all_challenges}) == 20
     assert {c["family"] for c in all_challenges} == {
         "ground-station", "ccsds-overflow", "weak-prng", "nav-spoof", "isl-route",
         "ground-ops",
@@ -193,9 +193,9 @@ def main() -> None:
         link = wait_target(token, slug, orbit)
         targets[slug] = link["target_satellite_id"]
         if orbit == "leo":
-            assert len(link["satellites"]) == 32, len(link["satellites"])
+            assert len(link["satellites"]) == 10, len(link["satellites"])
         elif orbit == "meo":
-            assert len(link["satellites"]) == 8, len(link["satellites"])
+            assert len(link["satellites"]) == 5, len(link["satellites"])
         else:
             assert len(link["satellites"]) == 5, len(link["satellites"])
     assert len(set(targets.values())) >= 3, targets
@@ -240,17 +240,25 @@ def main() -> None:
     api("/api/orbit", {"orbit": "leo"})
     link = api("/api/link")
     assert link["orbit"] == "leo" and link["satellite_id"], link
-    assert len(link["satellites"]) == 32, len(link["satellites"])
+    assert len(link["satellites"]) == 10, len(link["satellites"])
     assert link["handover_seq"] >= 1, link
     topo = api("/api/topology?orbit=leo")
-    assert len(topo["nodes"]) == 32 and len(topo["edges"]) == 64, topo
+    assert len(topo["nodes"]) == 10 and len(topo["edges"]) == 15, topo
     meo_topo = api("/api/topology?orbit=meo")
     geo_topo = api("/api/topology?orbit=geo")
-    assert len(meo_topo["nodes"]) == 8 and len(geo_topo["nodes"]) == 5
-    print(f"[PASS] multi-orbit mesh: LEO 32/64, MEO {len(meo_topo['nodes'])}, GEO {len(geo_topo['nodes'])}")
+    assert len(meo_topo["nodes"]) == 5 and len(geo_topo["nodes"]) == 5
+    print(f"[PASS] multi-orbit mesh: LEO 10/15, MEO {len(meo_topo['nodes'])}, GEO {len(geo_topo['nodes'])}")
+
+    # 三轨道混合星座：一次给出 20 星与跨轨道激光中继，直连数由仰角门限算出。
+    uni = api("/api/universe")
+    assert len(uni["nodes"]) == 20, len(uni["nodes"])
+    assert any(e["kind"] == "cross" for e in uni["edges"]), "no cross-orbit ISL"
+    assert set(uni["coverages"]) == {"leo", "meo", "geo"}
+    assert isinstance(uni["direct_count"], int) and 0 <= uni["direct_count"] <= 20
+    print(f"[PASS] hybrid universe: 20 nodes / {len(uni['edges'])} links / {uni['direct_count']} direct")
 
     summary = api("/api/teacher/summary")
-    assert summary["teams"] >= 1 and summary["challenges"] == 45, summary
+    assert summary["teams"] >= 1 and summary["challenges"] == 20, summary
     csv_text = urllib.request.urlopen(BASE + "/api/teacher/export.csv", timeout=15).read().decode("utf-8-sig")
     assert csv_text.splitlines()[0].startswith("team_id,team_name,challenge"), csv_text[:200]
     print("[PASS] teacher summary and CSV export")

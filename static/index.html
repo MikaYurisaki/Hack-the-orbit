@@ -24,6 +24,7 @@
   </div>
   <div class="topbar-right">
     <select id="orbit-select" class="compact" aria-label="当前轨道">
+      <option value="all">全部轨道</option>
       <option value="leo">LEO</option>
       <option value="meo">MEO</option>
       <option value="geo">GEO</option>
@@ -56,6 +57,16 @@
         <div class="globe-scanline" aria-hidden="true"></div>
         <div class="globe-corner tl">34.3416N / 108.9398E</div>
         <div class="globe-corner br">SGP4 · <span id="tle-source">--</span></div>
+        <div class="direct-panel" id="direct-panel">
+          <div class="dp-head"><i></i>GROUND LINK</div>
+          <div class="dp-num"><b id="dp-count">--</b><span>可直连 / <em id="dp-total">20</em> 星</span></div>
+          <div class="dp-rows">
+            <div><span class="dp-dot leo"></span>LEO<b id="dp-leo">--</b></div>
+            <div><span class="dp-dot meo"></span>MEO<b id="dp-meo">--</b></div>
+            <div><span class="dp-dot geo"></span>GEO<b id="dp-geo">--</b></div>
+          </div>
+          <div class="dp-foot" id="dp-ids">等待星历同步</div>
+        </div>
       </div>
 
       <div class="sat-card" id="sat-card" hidden>
@@ -134,8 +145,9 @@
         <div class="screen-corner bl"></div>
         <div class="screen-corner br"></div>
         <div class="screen-hud top">
-          <span>TACTICAL MAP // 星地拓扑</span>
+          <span>TACTICAL MAP // 混合星座</span>
           <span id="screen-count">-- NODES</span>
+          <span class="direct-chip" id="screen-direct">DIRECT --</span>
           <span id="contact-window" class="contact-window">CONTACT --</span>
         </div>
         <div class="screen-hud bottom">
@@ -177,7 +189,7 @@
     <div class="bridge-deck">
       <div class="nixie-row">
         <div class="nixie-cell">
-          <div class="nixie" id="nixie-total">44</div>
+          <div class="nixie" id="nixie-total">20</div>
           <span class="nixie-sub">在轨卫星</span>
         </div>
         <div class="nixie-cell">
@@ -318,7 +330,7 @@
       </section>
 
       <section class="panel progress-panel">
-        <div class="panel-head"><h2>PROGRESS</h2><b class="progress-count" id="progress-count">0/44</b></div>
+        <div class="panel-head"><h2>PROGRESS</h2><b class="progress-count" id="progress-count">0/20</b></div>
         <div id="challenge-progress" class="progress-list"></div>
       </section>
     </div>

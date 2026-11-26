@@ -26,7 +26,7 @@ from pydantic import BaseModel
 from . import challenges, config
 from .challenges import DEFAULT_BY_FAMILY, ORDERED, REGISTRY, resolve
 from .link_proxy import LinkProxy
-from .orbit import ConstellationEngine
+from .orbit import ConstellationEngine, universe_probe, universe_snapshot
 from .target import TargetService, flag_path
 
 DB: sqlite3.Connection | None = None
@@ -156,6 +156,10 @@ def init_db() -> sqlite3.Connection:
         conn.execute("DELETE FROM challenges")
         conn.commit()
 
+    # 星座缩编后，旧 slug 对应的题库行必须清掉，否则教师端会看到已下线的星。
+    valid_slugs = [item["slug"] for item in ORDERED]
+    placeholders = ",".join("?" for _ in valid_slugs)
+    conn.execute(f"DELETE FROM challenges WHERE slug NOT IN ({placeholders})", valid_slugs)
     for item in ORDERED:
         conn.execute(
             "INSERT OR REPLACE INTO challenges(id,slug,title,port,family,orbit,satellite_id)"
@@ -538,29 +542,39 @@ async def link(token: str | None = None, scope: str = ""):
     return _link_payload(STATE["current"], token, scope)
 
 
+@app.get("/api/universe")
+async def universe(token: str | None = None, scope: str = ""):
+    """三轨道混合星座快照：一次给出全部卫星、全部 ISL 与直连统计。"""
+    data = universe_snapshot(ORBITS)
+    if scope == "visible" and token and DB is not None:
+        team = team_by_token(token)
+        if team is not None:
+            seen = discovered_ids(team["id"])
+            data["nodes"] = [n for n in data["nodes"] if n["id"] in seen]
+            ids = {n["id"] for n in data["nodes"]}
+            data["edges"] = [e for e in data["edges"] if e["a"] in ids and e["b"] in ids]
+            data["filtered"] = True
+    return data
+
+
 @app.post("/api/probe")
 async def probe(body: ProbeIn):
-    """向一颗已知卫星发探测包，沿星间链路回传路径与邻居身份。"""
+    """向一颗已知卫星发探测包，沿混合星座 ISL 回传多跳邻居身份与链路。"""
     assert DB is not None
     team = team_by_token(body.token)
     if team is None:
         return JSONResponse(status_code=401, content={"error": "invalid token"})
-    orbit = next((k for k, e in ORBITS.items() if body.satellite in e.spec_by_id), None)
-    if orbit is None:
-        return JSONResponse(status_code=400, content={"error": "unknown_satellite"})
-    snapshot = STATE["all"].get(orbit, {})
     known = discovered_ids(team["id"])
-    visible = {s["id"] for s in snapshot.get("satellites", []) if s.get("visible")}
+    visible = set(universe_snapshot(ORBITS)["direct_ids"])
     if body.satellite not in known and body.satellite not in visible:
         return JSONResponse(status_code=403, content={"error": "satellite_not_known"})
 
-    result = ORBITS[orbit].probe(body.satellite)
+    result = universe_probe(ORBITS, body.satellite)
     if not result.get("ok"):
         return JSONResponse(status_code=400, content=result)
-    ids = set(result["path"]) | set(result["neighbors"]) | visible
+    ids = set(result["discovered"]) | set(result["path"]) | visible
     ids.add(result["source_id"])
     result["discovered_ids"] = sorted(record_probe(team["id"], ids))
-    result["orbit"] = orbit
     return result
 
 
@@ -593,7 +607,9 @@ async def switch_orbit(body: OrbitIn):
 
 @app.get("/api/topology")
 async def topology(orbit: str = "leo", token: str | None = None, scope: str = ""):
-    """ISL 拓扑：边、可用性与星-题映射。scope=visible 时只返回该队已侦察到的星。"""
+    """ISL 拓扑：边、可用性与星-题映射。orbit=all 返回三轨道混合星座。"""
+    if orbit == "all":
+        return await universe(token, scope)
     engine = ORBITS.get(orbit)
     if engine is None:
         return JSONResponse(status_code=400, content={"error": "unknown orbit"})

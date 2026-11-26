@@ -12,6 +12,8 @@ let track = [];
 let topology = null;
 let discoveredIds = new Set();
 let probeRoute = [];
+let probeLinks = [];
+let universe = null;
 let challenges = [];
 let challengeBySlug = {};
 let solvedSlugs = new Set();
@@ -191,6 +193,22 @@ bridgeRing.visible = false;
 bridgeRing.renderOrder = 12;
 bridgeGroup.add(bridgeRing);
 
+/* 可直连卫星的脉冲光环：让"此刻能连的星"在地球上一眼可见 */
+const visibleRings = [];
+function getVisibleRing(i) {
+  while (visibleRings.length <= i) {
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: spriteRingTexture, color: 0x57e2ff, transparent: true,
+      opacity: 0.85, blending: THREE.AdditiveBlending,
+      depthWrite: false, depthTest: false,
+    }));
+    sp.renderOrder = 10;
+    bridgeGroup.add(sp);
+    visibleRings.push(sp);
+  }
+  return visibleRings[i];
+}
+
 let bridgeLabel = null;
 let bridgeLabelText = "";
 
@@ -219,6 +237,19 @@ function updateBridgeLabel(text, camDist, back = false) {
   bridgeLabel.material.opacity = back ? 0.4 : 1;
 }
 
+/* 探针回传的星间链路：比普通 ISL 亮得多，用来表示"这一片网络已经被侦察到" */
+const probeMeshGeo = new THREE.BufferGeometry();
+probeMeshGeo.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(512 * 2 * 3), 3));
+probeMeshGeo.setDrawRange(0, 0);
+const probeMesh = new THREE.LineSegments(probeMeshGeo, new THREE.LineBasicMaterial({
+  color: 0x7ff2ff, transparent: true, opacity: 0.95,
+  blending: THREE.AdditiveBlending, depthWrite: false,
+}));
+probeMesh.visible = false;
+probeMesh.frustumCulled = false;
+probeMesh.renderOrder = 11;
+bridgeGroup.add(probeMesh);
+
 const bridgePathGeo = new THREE.BufferGeometry();
 bridgePathGeo.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(640 * 3), 3));
 bridgePathGeo.setDrawRange(0, 0);
@@ -237,15 +268,25 @@ bridgeFlow.visible = false;
 bridgeGroup.add(bridgeFlow);
 
 function bridgeSatList(view) {
+  const telemetry = new Map(
+    (Array.isArray(view.satellites) ? view.satellites : []).map((s) => [s.id, s])
+  );
+  const nodes = (topology && topology.nodes) || [];
   let list;
-  if (Array.isArray(view.satellites) && view.satellites.length) {
-    list = view.satellites;
+  if (nodes.length) {
+    // 混合星座快照是唯一的全量来源；遥测只补充当前轨道的实时数值。
+    list = nodes.map((n) => {
+      const t = telemetry.get(n.id);
+      return {
+        id: n.id, label: n.label, color: n.color, orbit: n.orbit,
+        payload_label: n.payload_label, family: n.family,
+        sat_ecef_km: t && t.sat_ecef_km ? t.sat_ecef_km : n.ecef_km,
+        elevation_deg: t ? t.elevation_deg : n.elevation_deg,
+        visible: t ? t.visible : n.visible,
+      };
+    });
   } else {
-    const nodes = (topology && topology.nodes) || [];
-    list = nodes.map((n) => ({
-      id: n.id, label: n.label, color: n.color,
-      payload_label: n.payload_label, family: n.family, sat_ecef_km: n.ecef_km,
-    }));
+    list = Array.isArray(view.satellites) ? view.satellites : [];
   }
   return filterKnownSats(list, view);
 }
@@ -258,6 +299,7 @@ function filterKnownSats(list, view) {
     view.satellite_id,
     ...(discoveredIds.has(selectedSlug) ? [selectedSlug] : []),
     ...probeRoute,
+    ...probeLinks.flat(),
   ]);
   return list.filter((s) => keep.has(s.id || s.satellite_id || s.label));
 }
@@ -442,6 +484,7 @@ function renderBridgeScene(view) {
 
   const path = sel ? bridgeRouteCached(view) : [];
   const pathSet = new Set(path);
+  const directList = [];
   bridgeHits = [];
 
   for (const s of sats) {
@@ -455,16 +498,29 @@ function renderBridgeScene(view) {
     const onPath = pathSet.has(id);
     const dimmed = !!sel && !onPath && !isSel;
     const col = new THREE.Color(s.color || "#63f0a8");
+    const direct = !!s.visible;
     if (isSel) col.setHex(0xffb454);
     else if (onPath) col.lerp(new THREE.Color(0xffc46b), 0.62);
+    else if (direct) col.lerp(new THREE.Color(0x9fffe0), 0.6);
     else if (isAccess && !sel) col.lerp(new THREE.Color(0xa9ffd6), 0.5);
     if (dimmed) col.multiplyScalar(0.34);
     sp.material.color.copy(col);
     sp.material.opacity = dimmed ? 0.55 : 1;
-    const bump = isSel ? 2.1 : onPath ? 1.5 : isAccess ? 1.25 : dimmed ? 0.66 : 1;
+    const bump = isSel ? 2.1 : onPath ? 1.5 : direct ? 1.75 : isAccess ? 1.25 : dimmed ? 0.66 : 1;
     sp.scale.setScalar(dotSize * bump);
+    if (direct && !dimmed) directList.push(pos);
     bridgeHits.push({ id, x: 0, y: 0, pos });
   }
+
+  const ringPulse = 1 + Math.sin(performance.now() / 420) * 0.12;
+  directList.forEach((pos, i) => {
+    const ring = getVisibleRing(i);
+    ring.visible = true;
+    ring.position.copy(pos);
+    ring.scale.setScalar(dotSize * 3.5 * ringPulse);
+    ring.material.opacity = occludedByEarth(pos) ? 0.28 : 0.85;
+  });
+  for (let i = directList.length; i < visibleRings.length; i++) visibleRings[i].visible = false;
 
   if (bridgeIsl) {
     const arr = bridgeIsl.geometry.attributes.position.array;
@@ -487,6 +543,29 @@ function renderBridgeScene(view) {
     bridgeIsl.geometry.attributes.position.needsUpdate = true;
     bridgeIsl.geometry.setDrawRange(0, k / 3);
     bridgeIsl.material.opacity = sel ? 0.07 : 0.34;
+  }
+
+  // 探针回传的链路用亮青色弧线单独画，和暗色底网区分开。
+  {
+    const arr = probeMeshGeo.attributes.position.array;
+    const cap = arr.length;
+    const buf = [];
+    let k = 0;
+    for (const [ia, ib] of probeLinks) {
+      const pa = bridgePositions.get(ia);
+      const pb = bridgePositions.get(ib);
+      if (!pa || !pb) continue;
+      buf.length = 0;
+      pushArc(buf, pa, pb, ARC_SEG_ISL, 0.05);
+      for (let i = 0; i < buf.length - 1 && k + 6 <= cap; i++) {
+        const p = buf[i], q = buf[i + 1];
+        arr[k++] = p.x; arr[k++] = p.y; arr[k++] = p.z;
+        arr[k++] = q.x; arr[k++] = q.y; arr[k++] = q.z;
+      }
+    }
+    probeMeshGeo.attributes.position.needsUpdate = true;
+    probeMeshGeo.setDrawRange(0, k / 3);
+    probeMesh.visible = k > 0;
   }
 
   if (sel && bridgePositions.has(sel)) {
@@ -564,15 +643,15 @@ function updateDim() {
 
 /* 指挥中心机位：整星座入画 */
 function frameBridge() {
-  const view = effectiveMetrics();
-  const sats = bridgeSatList(view);
+  // 按整个混合星座取景，GEO 外圈也必须完整落在画面里。
+  const nodes = (topology && topology.nodes) || [];
   let radius = 1.25;
-  for (const s of sats) {
-    if (!s.sat_ecef_km) continue;
-    const r = toScene(s.sat_ecef_km).length();
+  for (const s of nodes) {
+    if (!s.ecef_km) continue;
+    const r = toScene(s.ecef_km).length();
     if (r > radius) radius = r;
   }
-  const dist = radius * 3.4;
+  const dist = radius * 2.55;
   const dir = gsNormal.clone().multiplyScalar(0.86)
     .addScaledVector(new THREE.Vector3(0, 1, 0), 0.46)
     .normalize();
@@ -765,6 +844,7 @@ function startFlight(slug) {
 /* 点一颗看得见的星 = 发一包探测帧；回包把沿途 ISL 节点的身份带回来。 */
 async function probeSatellite(slug) {
   probeRoute = [];
+  probeLinks = [];
   if (!team || !slug) return;
   try {
     const result = await api("/api/probe", {
@@ -772,12 +852,14 @@ async function probeSatellite(slug) {
       body: JSON.stringify({ token: team.token, satellite: slug }),
     });
     probeRoute = Array.isArray(result.path) && result.path.length ? result.path : [slug];
+    probeLinks = Array.isArray(result.links) ? result.links : [];
     const before = discoveredIds.size;
     discoveredIds = new Set(result.discovered_ids || [...discoveredIds, slug]);
     const fresh = Math.max(0, discoveredIds.size - before);
+    const mesh = probeLinks.length ? ` · 回传 ${probeLinks.length} 段星间链路` : "";
     log(fresh
-      ? `探针回传：新发现 ${fresh} 颗星 · ${probeRoute.join(" › ")}`
-      : `探针回传：链路 ${probeRoute.join(" › ")} · 无新增星`);
+      ? `探针回传：新发现 ${fresh} 颗星 · ${probeRoute.join(" › ")}${mesh}`
+      : `探针回传：链路 ${probeRoute.join(" › ")}${mesh}`);
     renderSelectedCard();
     updateIntel();
   } catch (e) {
@@ -796,6 +878,7 @@ function pickSatellite(slug, options = {}) {
 function clearSelection() {
   selectedSlug = null;
   probeRoute = [];
+  probeLinks = [];
   renderSelectedCard();
   updateIntel();
   // 特写状态下关闭卡片 = 退回全景
@@ -887,6 +970,7 @@ async function setChallengeTo(slug) {
   if (!team || !slug) return;
   if (team.active_challenge === slug) return;
   probeRoute = [];
+  probeLinks = [];
   const data = await api("/api/challenge", {
     method: "POST", body: JSON.stringify({ token: team.token, slug }),
   });
@@ -1036,9 +1120,18 @@ const atmosphere = new THREE.Mesh(
 );
 scene.add(atmosphere);
 
-// ECEF -> Three.js：ECEF Z 作为地球上方向，ECEF 0° 经度对准纹理中心(+X)
+// ECEF -> Three.js：ECEF Z 作为地球上方向，ECEF 0° 经度对准纹理中心(+X)。
+// 可视化半径做对数压缩：LEO/MEO/GEO 能同屏看清，而真实高度仍留在遥测与
+// 链路时延计算里（后端用真实 ECEF，前端只改显示比例）。
+const VISUAL_ALT_SCALE = 1.15;
 function toScene(ecefKm, scale = 1 / EARTH_RADIUS_KM) {
-  return new THREE.Vector3(ecefKm[0] * scale, ecefKm[2] * scale, -ecefKm[1] * scale);
+  const v = new THREE.Vector3(ecefKm[0] * scale, ecefKm[2] * scale, -ecefKm[1] * scale);
+  if (scale === 1) return v;
+  const r = v.length();
+  if (r < 1e-9) return v;
+  const alt = Math.max(0, r - 1);
+  const visual = 1 + Math.log1p(alt) * VISUAL_ALT_SCALE;
+  return v.multiplyScalar(visual / r);
 }
 
 const gsEcef = [Math.cos(GS_LAT) * Math.cos(GS_LON), Math.cos(GS_LAT) * Math.sin(GS_LON), Math.sin(GS_LAT)];
@@ -1052,6 +1145,35 @@ const gsMarker = new THREE.Mesh(
 gsMarker.position.copy(gsNormal.clone().multiplyScalar(1.045));
 gsMarker.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), gsNormal);
 scene.add(gsMarker);
+
+/* 地面站：呼吸光晕 + 上行光柱，让"信号从这里发出去"一眼可见 */
+const stationGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: spriteDotTexture, color: 0x57e2ff, transparent: true, opacity: 0.9,
+  blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false,
+}));
+stationGlow.position.copy(gsNormal.clone().multiplyScalar(1.025));
+stationGlow.scale.setScalar(0.3);
+stationGlow.renderOrder = 9;
+scene.add(stationGlow);
+
+const stationBeam = new THREE.Mesh(
+  new THREE.ConeGeometry(0.075, 0.48, 20, 1, true),
+  new THREE.MeshBasicMaterial({
+    color: 0x57e2ff, transparent: true, opacity: 0.22,
+    blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+  })
+);
+stationBeam.position.copy(gsNormal.clone().multiplyScalar(1.25));
+stationBeam.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), gsNormal);
+scene.add(stationBeam);
+
+const stationLabel = (() => {
+  const l = makeLabel("西安地面站 · GS-01", "#ffd166");
+  l.position.copy(gsNormal.clone().multiplyScalar(1.055));
+  l.scale.set(0.56, 0.13, 1);
+  scene.add(l);
+  return l;
+})();
 
 /* 地面站直接通信覆盖圈：由仰角门限和轨道高度算出的地心角。
    圈内是单跳可见星；圈外只能经 ISL 中继，且默认不显示。 */
@@ -1104,6 +1226,60 @@ function setCoverage(coverage) {
   footprintLabel.position.copy(center.clone().multiplyScalar(1.03)
     .addScaledVector(e2, Math.sin(lam) * 0.72));
   footprintLabel.visible = false; // HUD 已有半径数字，球上只保留一圈轮廓
+}
+
+/* 三轨道覆盖圈同屏：LEO 青 / MEO 紫 / GEO 琥珀，半径按仰角门限真实解算 */
+const coverageRings = [];
+const COVERAGE_COLORS = { leo: 0x57e2ff, meo: 0xc792ea, geo: 0xffb454 };
+let coverageSig = "";
+function setCoverages(coverages) {
+  if (!coverages || !Object.keys(coverages).length) return;
+  const sig = Object.entries(coverages)
+    .map(([k, v]) => `${k}:${v.central_angle_deg}`).join("|");
+  if (sig === coverageSig) return;
+  coverageSig = sig;
+  for (const item of coverageRings) {
+    scene.remove(item.ring); scene.remove(item.spokes);
+    item.ring.geometry.dispose(); item.ring.material.dispose();
+    item.spokes.geometry.dispose(); item.spokes.material.dispose();
+  }
+  coverageRings.length = 0;
+  const center = gsNormal.clone().normalize();
+  const e1 = new THREE.Vector3(0, 1, 0).cross(center).normalize();
+  const e2 = center.clone().cross(e1).normalize();
+  Object.entries(coverages).forEach(([key, cov], idx) => {
+    const angle = Number(cov.central_angle_deg || 0);
+    if (!angle) return;
+    const lam = angle * Math.PI / 180;
+    const r = 1.006 + idx * 0.0015;
+    const color = COVERAGE_COLORS[key] || 0x57e2ff;
+    const ringPts = [];
+    const spokes = [];
+    const N = 128;
+    for (let i = 0; i < N; i++) {
+      const a = (i / N) * Math.PI * 2;
+      const dir = e1.clone().multiplyScalar(Math.cos(a)).addScaledVector(e2, Math.sin(a));
+      const p = center.clone().multiplyScalar(Math.cos(lam) * r)
+        .addScaledVector(dir, Math.sin(lam) * r);
+      ringPts.push(p);
+      if (i % 16 === 0) spokes.push(center.clone().multiplyScalar(1.012), p);
+    }
+    const ring = new THREE.LineLoop(
+      new THREE.BufferGeometry().setFromPoints(ringPts),
+      new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.72,
+        blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false })
+    );
+    ring.renderOrder = 7;
+    const spokeLines = new THREE.LineSegments(
+      new THREE.BufferGeometry().setFromPoints(spokes),
+      new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.24,
+        blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false })
+    );
+    scene.add(ring); scene.add(spokeLines);
+    coverageRings.push({ ring, spokes: spokeLines });
+  });
+  footprintRing.visible = false;
+  footprintSpokes.visible = false;
 }
 
 function makeLabel(text, color = "#e8eef8") {
@@ -1322,14 +1498,18 @@ function updateTrackLine() {
 function frameOrbit() {
   const view = effectiveMetrics();
   const satPos = view.sat_ecef_km ? toScene(view.sat_ecef_km) : null;
-  const radius = satPos && satPos.length() > 1 ? satPos.length() : 1.1;
+  let outer = 0;
+  for (const n of (topology && topology.nodes) || []) {
+    if (n.ecef_km) outer = Math.max(outer, toScene(n.ecef_km).length());
+  }
+  const radius = outer > 1 ? outer : (satPos && satPos.length() > 1 ? satPos.length() : 1.1);
   // 地球居中，卫星落在球缘一侧，宽画幅下构图更稳
   const satDir = satPos ? satPos.clone().normalize() : gsNormal.clone();
   const side = new THREE.Vector3(0, 1, 0).cross(satDir);
   if (side.lengthSq() < 1e-6) side.set(1, 0, 0);
   side.normalize();
   const camDir = side.multiplyScalar(0.84).addScaledVector(gsNormal, 0.46).normalize();
-  const distance = Math.max(3.6, radius * 1.72);
+  const distance = Math.max(3.6, radius * 2.55);
   camera.position.copy(camDir).multiplyScalar(distance);
   controls.target.set(0, 0, 0);
   controls.minDistance = 1.4;
@@ -1349,16 +1529,7 @@ function renderWelcomeScene(view) {
   const accessId = view.satellite_id || view.orbit || "SAT";
   const targetId = view.target_satellite_id || accessId;
   const route = Array.isArray(view.route) ? view.route : [];
-  let list = Array.isArray(view.satellites) && view.satellites.length
-    ? view.satellites
-    : [{
-        id: accessId,
-        label: view.satellite || accessId,
-        color: orbitColor(activeOrbit),
-        payload_label: view.payload_label || view.payload || "",
-        sat_ecef_km: view.sat_ecef_km,
-      }];
-  list = filterKnownSats(list, view);
+  const list = bridgeSatList(view);
   const positions = {};
   for (const sat of list) {
     if (!sat.sat_ecef_km) continue;
@@ -1366,7 +1537,7 @@ function renderWelcomeScene(view) {
     const isAccess = id === accessId;
     const isTarget = id === targetId;
     const isSelected = id === selectedSlug;
-    const detail = isAccess || isTarget || isSelected;
+    const detail = isAccess || isTarget || isSelected || !!sat.visible;
     const text = detail
       ? `${sat.label || id} · ${sat.payload_label || sat.payload || ""}`
       : (sat.label || id);
@@ -1382,7 +1553,7 @@ function renderWelcomeScene(view) {
     node.group.rotateY(Math.PI / 2);
     if (node.halo) {
       node.halo.visible = true;
-      node.halo.scale.setScalar(isSelected ? 1.7 : isTarget ? 1.25 : 0.8);
+      node.halo.scale.setScalar(isSelected ? 1.7 : isTarget ? 1.25 : sat.visible ? 1.35 : 0.8);
     }
     if (node.bodyMaterial && sat.color) node.bodyMaterial.color.set(sat.color);
   }
@@ -1422,6 +1593,11 @@ function update3D() {
   else renderWelcomeScene(view);
 
   updateDim();
+  const gsPulse = 1 + Math.sin(performance.now() / 520) * 0.16;
+  stationGlow.scale.setScalar(0.3 * gsPulse);
+  stationGlow.material.opacity = isBridge ? 0.65 : 0.95;
+  stationBeam.material.opacity = (isBridge ? 0.14 : 0.22) + 0.05 * gsPulse;
+  stationLabel.material.opacity = isBridge ? 0.6 : 1;
   clouds.rotation.y += 0.00012;
 
   if (!isBridge && flight) {
@@ -1569,9 +1745,12 @@ function fmtSeconds(n) {
 
 /* 接触窗口：目标星不在跳数预算内时，HUD 直接把"打不了"说清楚 */
 function updateContactHud(view) {
-  const inViewRaw = Array.isArray(view.satellites)
-    ? view.satellites.filter((s) => s.visible).length
-    : Number(view.visible_count || 0);
+  // 三轨道同屏时，视野内数量取混合星座快照，而不是当前选题轨道的局部统计。
+  const inViewRaw = universe && Number.isFinite(universe.direct_count)
+    ? universe.direct_count
+    : (Array.isArray(view.satellites)
+        ? view.satellites.filter((s) => s.visible).length
+        : Number(view.visible_count || 0));
   const status = view.route_status || "ok";
   const target = view.target_satellite_id || view.challenge || "";
   const forecastMatches = view.next_route_open_target && view.next_route_open_target === target;
@@ -1718,7 +1897,7 @@ function connectWS() {
       }
       lastRouteKey = routeKey;
       lastHandoverSeq = seq;
-      $("orbit-select").value = activeOrbit;
+      if ($("orbit-select").value !== "all") $("orbit-select").value = activeOrbit;
       updateLinkUI();
       renderSelectedCard();
       updateIntel();
@@ -1735,10 +1914,15 @@ function connectWS() {
   };
 }
 
-async function loadTopology(orbit = activeOrbit) {
+async function loadTopology(orbit = "all") {
   const scope = team ? `&token=${encodeURIComponent(team.token)}&scope=visible` : "";
   const t = await api(`/api/topology?orbit=${orbit}${scope}`);
   topology = t;
+  if (orbit === "all") {
+    universe = t;
+    setCoverages(t.coverages);
+    updateDirectPanel();
+  }
   lastTopologyOrbit = orbit;
   updateISLLines();
   updateBridgeStats();
@@ -1746,12 +1930,43 @@ async function loadTopology(orbit = activeOrbit) {
   log(`拓扑 ${orbit}：${t.nodes.length} 颗星 / ${(t.edges || []).length} 条 ISL（${links} 条可用）`);
 }
 
+/* 地面站直连面板：服务端按仰角门限算出的当前可直连星数 */
+async function refreshUniverse() {
+  try {
+    const scope = team ? `token=${encodeURIComponent(team.token)}&scope=visible` : "";
+    const u = await api(`/api/universe${scope ? `?${scope}` : ""}`);
+    universe = u;
+    if (!topology || topology.orbit === "all" || lastTopologyOrbit === "all") {
+      topology = { ...u, orbit: "all" };
+      updateISLLines();
+    }
+    setCoverages(u.coverages);
+    updateDirectPanel();
+  } catch (e) { /* 星历刷新失败保留上一帧 */ }
+}
+
+function updateDirectPanel() {
+  const u = universe;
+  const set = (id, val) => setMetric(id, val);
+  set("dp-count", u && Number.isFinite(u.direct_count) ? String(u.direct_count) : "--");
+  set("dp-total", u ? String((u.nodes || []).length || 20) : "20");
+  const by = (u && u.visible_by_orbit) || {};
+  set("dp-leo", `${by.leo ?? "--"}/${u?.satellites_by_orbit?.leo ?? 10}`);
+  set("dp-meo", `${by.meo ?? "--"}/${u?.satellites_by_orbit?.meo ?? 5}`);
+  set("dp-geo", `${by.geo ?? "--"}/${u?.satellites_by_orbit?.geo ?? 5}`);
+  const ids = (u && u.direct_ids) || [];
+  set("dp-ids", ids.length ? `直连 · ${ids.join(" ")}` : "窗口外 · 等待过顶");
+  set("screen-direct", u && Number.isFinite(u.direct_count)
+    ? `DIRECT ${u.direct_count}` : "DIRECT --");
+}
+
 async function loadOrbitData(initial = false) {
   const data = await api("/api/orbits");
   allOrbits = data.orbits;
   activeOrbit = data.active;
-  $("orbit-select").value = activeOrbit;
-  if (lastTopologyOrbit !== activeOrbit) await loadTopology(activeOrbit);
+  // 默认三轨道同屏；单个轨道仍可单独选择，但底层链路仍按选择题轨道走。
+  $("orbit-select").value = "all";
+  if (lastTopologyOrbit !== "all") await loadTopology("all");
   const t = await api(`/api/track?orbit=${activeOrbit}`);
   track = t.track || [];
   updateTrackLine();
@@ -1773,9 +1988,18 @@ async function loadOrbitData(initial = false) {
 async function switchOrbit(orbit) {
   try {
     probeRoute = [];
+    probeLinks = [];
+    if (orbit === "all") {
+      $("orbit-select").value = "all";
+      await loadTopology("all");
+      reframe();
+      log("视图切换到三轨道混合星座");
+      return;
+    }
     const data = await api("/api/orbit", { method: "POST", body: JSON.stringify({ orbit }) });
     activeOrbit = data.active;
     await loadOrbitData();
+    $("orbit-select").value = orbit;
     log(`链路切换到 ${String(activeOrbit).toUpperCase()}`);
   } catch (e) { log(`切换轨道失败：${e.message}`); }
 }
@@ -2066,6 +2290,7 @@ const bootReady = loadOrbitData(true).catch(() => {});
 connectWS();
 loadTeacherSummary();
 setInterval(refreshState, 8000);
+setInterval(refreshUniverse, 10000);
 setInterval(loadTeacherSummary, 15000);
 setInterval(() => api(`/api/track?orbit=${activeOrbit}`).then((d) => {
   track = d.track || [];

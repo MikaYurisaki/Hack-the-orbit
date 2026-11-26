@@ -377,6 +377,188 @@ def _member_definition(key: str, spec: dict) -> dict:
     return d
 
 
+def _cross_orbit_links(positions: dict[str, tuple[float, float, float]],
+                       specs: dict[str, list[dict]]) -> list[dict]:
+    """在相邻轨道层之间挑几对最近的星建立激光中继。
+
+    LEO↔MEO、MEO↔GEO 每层各取若干对互不重复的近邻，距离必须落在
+    CROSS_ORBIT_MAX_RANGE_KM 内。于是三层轨道在态势上是一个连通的
+    混合网络，而不是三张各画各的图。
+    """
+    out: list[dict] = []
+    for lo, hi in (("leo", "meo"), ("meo", "geo")):
+        candidates = []
+        for a in specs.get(lo, []):
+            pa = positions.get(a["id"])
+            if pa is None:
+                continue
+            for b in specs.get(hi, []):
+                pb = positions.get(b["id"])
+                if pb is None:
+                    continue
+                km = math.dist(pa, pb)
+                if km <= config.CROSS_ORBIT_MAX_RANGE_KM:
+                    candidates.append((km, a["id"], b["id"]))
+        candidates.sort(key=lambda x: x[0])
+        used_a: set[str] = set()
+        used_b: set[str] = set()
+        for km, a, b in candidates:
+            if a in used_a or b in used_b:
+                continue
+            out.append({"a": a, "b": b, "kind": "cross", "via": f"{lo}-{hi}",
+                        "distance_km": round(km, 1), "available": True})
+            used_a.add(a)
+            used_b.add(b)
+            if len(used_a) >= config.CROSS_ORBIT_LINKS_PER_BOUNDARY:
+                break
+    return out
+
+
+def universe_snapshot(engines: dict[str, "ConstellationEngine"],
+                      when: datetime | None = None) -> dict:
+    """一次传播三轨道全部卫星，输出统一的混合星座快照。"""
+    if not engines:
+        return {"ts": "", "nodes": [], "edges": [], "coverages": {}}
+    now = when or next(iter(engines.values())).sim_now()
+    nodes: list[dict] = []
+    edges: list[dict] = []
+    positions: dict[str, tuple[float, float, float]] = {}
+    coverages: dict[str, dict] = {}
+    visible_by_orbit: dict[str, int] = {}
+    for key, engine in engines.items():
+        records = engine._snapshot(now)
+        visible_by_orbit[key] = 0
+        for r in records:
+            sid = r["satellite_id"]
+            visible = bool(r["visible"])
+            if visible:
+                visible_by_orbit[key] += 1
+            node = {
+                "id": sid, "label": r["label"], "orbit": key,
+                "color": r["color"], "family": r["family"],
+                "payload": r["family"], "payload_label": r["payload_label"],
+                "elevation_deg": float(r["elevation_deg"]),
+                "visible": visible,
+                "direct": visible,
+                "range_km": float(r["range_km"]),
+                "delay_one_way_ms": float(r["delay_one_way_ms"]),
+                "doppler_hz": float(r["doppler_hz"]),
+                "ecef_km": list(r["sat_ecef_km"]),
+                "challenge": sid,
+            }
+            nodes.append(node)
+            positions[sid] = tuple(r["sat_ecef_km"])
+        coverages[key] = engine.coverage()
+        for e in engine.isl_edges:
+            km = engine._distance(positions[e["a"]], positions[e["b"]])
+            edges.append({**e, "orbit": key, "distance_km": round(km, 1),
+                          "available": km <= engine.isl_max_range,
+                          "max_range_km": engine.isl_max_range})
+    edges.extend(_cross_orbit_links(positions, {k: e.specs for k, e in engines.items()}))
+    direct = sorted(n["id"] for n in nodes if n["direct"])
+    return {
+        "ts": now.isoformat(),
+        "nodes": nodes,
+        "edges": edges,
+        "coverages": coverages,
+        "direct_ids": direct,
+        "direct_count": len(direct),
+        "visible_by_orbit": visible_by_orbit,
+        "satellites_by_orbit": {k: len(e.specs) for k, e in engines.items()},
+    }
+
+
+def _universe_adjacency(snapshot: dict) -> dict[str, list[tuple[str, float]]]:
+    adj: dict[str, list[tuple[str, float]]] = {n["id"]: [] for n in snapshot["nodes"]}
+    for e in snapshot["edges"]:
+        if not e.get("available"):
+            continue
+        km = float(e.get("distance_km", 0.0))
+        # 跨面激光的转发处理略高，统一按 1.2ms 计
+        processing = 1.2 if e.get("kind") == "cross" else 0.5
+        w = km / config.SPEED_OF_LIGHT_KM_S * 1000.0 + processing
+        adj[e["a"]].append((e["b"], w))
+        adj[e["b"]].append((e["a"], w))
+    return adj
+
+
+def universe_probe(engines: dict[str, "ConstellationEngine"], satellite: str,
+                   when: datetime | None = None) -> dict:
+    """对任意星发探测包：回传它的 ISL 邻居与多跳邻接拓扑。
+
+    与旧版只回一条最短路不同，这里沿 ISL 做有限深度洪泛，把沿途每颗星
+    的身份和链路一起带回来——点到哪颗星，就能把那一片网络点亮。
+    """
+    snap = universe_snapshot(engines, when)
+    if satellite not in {n["id"] for n in snap["nodes"]}:
+        return {"ok": False, "error": "unknown_satellite", "path": [], "links": []}
+    adj = _universe_adjacency(snap)
+    by_id = {n["id"]: n for n in snap["nodes"]}
+
+    # 从被点中的星做有限跳洪泛，收集它所在的那一片星间网络。
+    seen = {satellite}
+    frontier = [satellite]
+    links: list[list[str]] = []
+    for _ in range(max(1, config.PROBE_BFS_HOPS)):
+        nxt: list[str] = []
+        for node in frontier:
+            for peer, _w in adj.get(node, []):
+                if peer not in seen:
+                    seen.add(peer)
+                    links.append([node, peer])
+                    nxt.append(peer)
+        frontier = nxt
+        if not frontier:
+            break
+
+    # 若有地面站过顶星，从它到目标求一条真实最短路（用于画接入路径）。
+    sources = sorted((n for n in snap["nodes"] if n["visible"]),
+                     key=lambda n: -n["elevation_deg"])
+    source_id = sources[0]["id"] if sources else satellite
+    dist = {k: float("inf") for k in adj}
+    prev: dict[str, str] = {}
+    dist[source_id] = 0.0
+    heap = [(0.0, source_id)]
+    while heap:
+        d, u = heapq.heappop(heap)
+        if d > dist[u]:
+            continue
+        for v, w in adj[u]:
+            if d + w < dist[v]:
+                dist[v] = d + w
+                prev[v] = u
+                heapq.heappush(heap, (d + w, v))
+    path: list[str] = []
+    if math.isfinite(dist[satellite]):
+        cur = satellite
+        path = [cur]
+        while cur != source_id and cur in prev and len(path) <= 64:
+            cur = prev[cur]
+            path.append(cur)
+        if path[-1] != source_id:
+            path = []
+        else:
+            path.reverse()
+            if len(path) - 1 > config.MAX_ISL_HOPS:
+                path = []
+    return {
+        "ok": True,
+        "satellite_id": satellite,
+        "source_id": source_id,
+        "visible": bool(by_id[satellite]["visible"]),
+        "orbit": by_id[satellite]["orbit"],
+        "path": path,
+        "links": links,
+        "neighbors": sorted(p for p, _ in adj.get(satellite, [])),
+        "discovered": sorted(seen),
+        "hops": max(0, len(path) - 1),
+        "delay_ms": round(dist[satellite], 3) if math.isfinite(dist[satellite]) else 0.0,
+        "direct_ids": snap["direct_ids"],
+        "direct_count": snap["direct_count"],
+        "visible_by_orbit": snap["visible_by_orbit"],
+    }
+
+
 def build_members(key: str) -> list[OrbitEngine]:
     """构建指定轨道的全部卫星传播器。"""
     base = config.ORBIT_DEFS[key]

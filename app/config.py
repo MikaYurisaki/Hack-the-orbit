@@ -20,6 +20,14 @@ MIN_ELEV_DEG = 10.0
 # 必须等它随轨道运动进入接入星附近（下一接触窗口）才能访问。
 MAX_ISL_HOPS = int(os.environ.get("RANGE_MAX_ISL_HOPS", "5"))
 
+# 跨轨道星间链路：LEO↔MEO、MEO↔GEO 各有若干条激光中继，
+# 让三层轨道在态势图上是一个连通的混合网络，而不是三张互不相干的图。
+CROSS_ORBIT_MAX_RANGE_KM = float(os.environ.get("RANGE_CROSS_ORBIT_RANGE", "60000"))
+CROSS_ORBIT_LINKS_PER_BOUNDARY = int(os.environ.get("RANGE_CROSS_ORBIT_LINKS", "3"))
+
+# 探针一次能沿着 ISL 回传几跳的邻居身份
+PROBE_BFS_HOPS = int(os.environ.get("RANGE_PROBE_HOPS", "3"))
+
 # 接触窗口闸门总开关。关掉可复现旧版行为，便于回归测试。
 CONTACT_GATE_ENABLED = os.environ.get("RANGE_CONTACT_GATE", "1") == "1"
 
@@ -105,25 +113,28 @@ FAMILY_COLORS = {
 # 三个轨道都拥有多颗卫星，且每颗卫星对应一个独立靶场题实例。
 ORBIT_DEFS: dict[str, dict] = {
     "leo": {
-        "label": "LEO · Starlink 式 4×8 星座",
+        "label": "LEO · 低轨通信星座 2×5",
         "short": "LEO",
         "mode": "sgp4",
         "min_elev_deg": 10.0,
         "loss_floor": 0.01,
         "loss_slope": 0.08,
         "color": "#2f8f6b",
-        "note": "真实 TLE 驱动，32 颗星 / 4 个轨道面，过境只有几分钟，LOS 后必须等待下一圈。",
+        "note": "真实 TLE 驱动，10 颗星 / 2 个轨道面，过境只有几分钟，LOS 后必须等待下一圈。",
         "constellation": {
-            "planes": 4,
-            "sats_per_plane": 8,
-            "family_by_plane": ["ground-station", "ccsds-overflow", "weak-prng", "isl-route"],
-            "isl_max_range_km": 6800.0,
+            "planes": 2,
+            "sats_per_plane": [5, 5],
+            "raan_step_deg": 60.0,
+            "family_cycle": ["ground-station", "ccsds-overflow", "weak-prng", "isl-route", "nav-spoof"],
+            # 5 星一面的相位间隔 72°，相邻星弦长约 8000 km，
+            # 因此激光链路距离上限要放宽到 9500 km，环内才真的连通。
+            "isl_max_range_km": 9500.0,
             "isl_processing_ms": 0.35,
             "isl_loss_per_hop": 0.004,
         },
     },
     "meo": {
-        "label": "MEO · 导航星座 2×4",
+        "label": "MEO · 导航星座 2×3",
         "short": "MEO",
         "mode": "circular",
         "alt_km": 20200.0,
@@ -135,13 +146,13 @@ ORBIT_DEFS: dict[str, dict] = {
         "loss_floor": 0.005,
         "loss_slope": 0.03,
         "color": "#7a5cc4",
-        "note": "典型导航星座高度，8 颗星分两轨道面，约 12 小时一圈，可见窗口长，传播时延明显高于 LEO。",
+        "note": "典型导航星座高度，5 颗星分两轨道面，约 12 小时一圈，可见窗口长，传播时延明显高于 LEO。",
         "constellation": {
             "planes": 2,
-            "sats_per_plane": 4,
+            "sats_per_plane": [3, 2],
             "raan_step_deg": 90.0,
-            "phase_step_deg": 45.0,
-            "family_cycle": ["nav-spoof", "weak-prng", "isl-route", "ccsds-overflow"],
+            "phase_step_deg": 120.0,
+            "family_cycle": ["nav-spoof", "weak-prng", "isl-route", "ccsds-overflow", "ground-station"],
             "isl_max_range_km": 46000.0,
             "isl_processing_ms": 0.8,
             "isl_loss_per_hop": 0.002,
@@ -186,10 +197,17 @@ ISL_LOSS_PER_HOP = ORBIT_DEFS["leo"]["constellation"]["isl_loss_per_hop"]
 
 def _family_for(key: str, plane: int, slot: int, index: int) -> str:
     c = ORBIT_DEFS[key]["constellation"]
-    if key == "leo":
-        return c["family_by_plane"][plane % len(c["family_by_plane"])]
-    cycle = c["family_cycle"]
+    cycle = c.get("family_cycle") or c.get("family_by_plane") or []
+    if not cycle:
+        return "ground-station"
     return cycle[index % len(cycle)]
+
+
+def _plane_sizes(c: dict) -> list[int]:
+    raw = c["sats_per_plane"]
+    if isinstance(raw, (list, tuple)):
+        return [int(n) for n in raw]
+    return [int(raw)] * int(c["planes"])
 
 
 def build_constellation(key: str) -> list[dict]:
@@ -199,26 +217,29 @@ def build_constellation(key: str) -> list[dict]:
     specs: list[dict] = []
 
     if definition["mode"] == "sgp4":
-        for plane in range(c["planes"]):
-            for slot in range(c["sats_per_plane"]):
-                index = plane * c["sats_per_plane"] + slot
+        sizes = _plane_sizes(c)
+        index = 0
+        for plane, count in enumerate(sizes):
+            for slot in range(count):
                 family = _family_for(key, plane, slot, index)
                 specs.append({
                     "id": f"L{plane + 1:02d}-{slot + 1:02d}",
                     "label": f"P{plane + 1}-S{slot + 1}",
                     "plane": plane,
                     "slot": slot,
-                    "raan_offset_deg": plane * (360.0 / c["planes"]),
-                    "ma_offset_deg": slot * (360.0 / c["sats_per_plane"]),
+                    "raan_offset_deg": plane * float(c.get("raan_step_deg", 360.0 / c["planes"])),
+                    "ma_offset_deg": slot * (360.0 / count),
                     "family": family,
                     "payload": family,
                     "payload_label": FAMILY_LABELS[family],
                     "color": FAMILY_COLORS[family],
                 })
+                index += 1
     elif definition["mode"] == "circular":
-        for plane in range(c["planes"]):
-            for slot in range(c["sats_per_plane"]):
-                index = plane * c["sats_per_plane"] + slot
+        sizes = _plane_sizes(c)
+        index = 0
+        for plane, count in enumerate(sizes):
+            for slot in range(count):
                 family = _family_for(key, plane, slot, index)
                 specs.append({
                     "id": f"M{plane + 1:02d}-{slot + 1:02d}",
@@ -232,6 +253,7 @@ def build_constellation(key: str) -> list[dict]:
                     "payload_label": FAMILY_LABELS[family],
                     "color": FAMILY_COLORS[family],
                 })
+                index += 1
     elif definition["mode"] == "fixed_longitude":
         for slot, lon in enumerate(c["longitudes_deg"]):
             family = _family_for(key, 0, slot, slot)
