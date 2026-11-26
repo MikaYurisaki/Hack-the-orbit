@@ -39,7 +39,7 @@ class SatNet:
         self.idle_sec = float(os.environ.get("RANGE_SATOS_IDLE", "1800"))
         self.port = 2323
         # 哪些载荷族已经迁到真容器上。没迁的继续走 Python 协议引擎。
-        raw = os.environ.get("RANGE_SATOS_FAMILIES", "ground-station,ccsds-overflow")
+        raw = os.environ.get("RANGE_SATOS_FAMILIES", "ground-station,ccsds-overflow,weak-prng")
         self.families = {f.strip() for f in raw.split(",") if f.strip()}
         raw_sats = os.environ.get("RANGE_SATOS_SATS", "")
         self.sats = {s.strip() for s in raw_sats.split(",") if s.strip()}

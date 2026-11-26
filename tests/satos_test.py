@@ -159,6 +159,53 @@ def ccsds_phase(token: str, port: int, slug: str) -> None:
         check("容器里读到的 flag 能被判分", result.get("correct") is True, str(result))
 
 
+def prng_phase(token: str, port: int, slug: str) -> None:
+    """认证网关：同一台容器里的第三个进程，缺陷是可预测而不是越界。"""
+    api("/api/challenge", {"token": token, "slug": slug})
+    time.sleep(2.5)
+    sock = socket.create_connection((HOST, port), timeout=20)
+    banner = wait_for(sock, "TT&C GATEWAY", 25.0)
+    if "TT&C GATEWAY" not in banner:
+        banner += wait_for(sock, "业务码", 6.0)
+    check(f"{slug} 也是 TT&C 入口", "TT&C GATEWAY" in banner, banner[:120])
+
+    sock.sendall(b"2\n")
+    console = wait_for(sock, "AUTH GATEWAY", 12.0)
+    check("载荷通道进的是认证网关",
+          "auth-gw" in console and "auth> " in console, console[:200])
+
+    out = send(sock, "TOKEN", 1.4)
+    m = re.search(r"TOKEN (\d+) (\d+)", out)
+    check("网关连续下发两个令牌", bool(m), out[-160:])
+    flag = None
+    if m:
+        t1, t2 = int(m.group(1)), int(m.group(2))
+        state = None
+        for low in range(1 << 16):
+            cand = (t1 << 16) | low
+            if (((cand * 1103515245 + 12345) & 0xFFFFFFFF) >> 16) == t2:
+                state = cand
+                break
+        check("高 16 位令牌可恢复 LCG 状态", state is not None, str((t1, t2)))
+        if state is not None:
+            nxt = (state * 1103515245 + 12345) & 0xFFFFFFFF
+            pred = (((nxt * 1103515245 + 12345) & 0xFFFFFFFF) >> 16)
+            denied = send(sock, f"AUTH {pred ^ 1}", 1.2)
+            check("错误令牌被拒", "rejected" in denied, denied[-120:])
+            auth = send(sock, f"AUTH {pred}", 1.6)
+            found = re.search(r"SATCTF\{[0-9A-F]+\}", auth)
+            flag = found.group(0) if found else None
+            check("预测令牌通过认证并交出载荷库", bool(flag), auth[-200:])
+    try:
+        sock.close()
+    except OSError:
+        pass
+
+    if flag:
+        result = api("/api/submit", {"token": token, "flag": flag, "challenge": slug})
+        check("认证网关拿到的 flag 能被判分", result.get("correct") is True, str(result))
+
+
 def main() -> int:
     global SKIPPED
     health = api("/api/health")
@@ -288,6 +335,11 @@ def main() -> int:
     if ccsds_slug and ccsds_slug != slug:
         print(f"\n-- {ccsds_slug} (ccsds-overflow) --")
         ccsds_phase(token, port, ccsds_slug)
+
+    prng_slug = pick_family_target("weak-prng")
+    if prng_slug:
+        print(f"\n-- {prng_slug} (weak-prng) --")
+        prng_phase(token, port, prng_slug)
 
     print(f"RESULT  passed={PASSED} failed={FAILED} skipped={SKIPPED}")
     return 1 if FAILED else 0

@@ -270,7 +270,8 @@ def main() -> None:
         assert result["correct"], (slug, result)
         flags[slug] = flag
         print(f"[PASS] {slug} {family}: flag through proxy + judging")
-    assert len(flags) >= 3, f"expected at least three live payload families, got {flags}"
+    # 剩下的引擎族随迁移进度减少；只要"选中的都打通了"即可，不能写死数量。
+    assert len(flags) == len(picked) and flags, f"engine families not all exploited: {flags}"
 
     cross_slug, cross_flag = next(iter(flags.items()))
     other = next((c["slug"] for c in all_challenges if c["slug"] != cross_slug), None)

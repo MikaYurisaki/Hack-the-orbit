@@ -22,6 +22,7 @@
 #include <pty.h>
 #include <pwd.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,6 +31,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #define PAYLOAD_HOME "/opt/payload"
@@ -210,17 +212,21 @@ static void load_identity(void) {
  * 这段内存里确实有封存载荷，但只有这台进程能看见——正常情况下选手拿不到。
  */
 static void load_calibration(void) {
-    if (strcmp(g_family, "ccsds-overflow") != 0) return;
+    const char *prefix = NULL;
+    if (!strcmp(g_family, "ccsds-overflow")) prefix = "CALDATA:";
+    else if (!strcmp(g_family, "weak-prng")) prefix = "AUTHDB:";
+    else return;
     FILE *fp = fopen(SEALED_KEY, "r");
     if (!fp) {
         send_str(STDERR_FILENO, "tmtd: sealed calibration unavailable\n");
         return;
     }
-    memcpy(g_mem.cal, "CALDATA:", 8);
-    size_t n = fread(g_mem.cal + 8, 1, sizeof g_mem.cal - 9, fp);
+    size_t plen = strlen(prefix);
+    memcpy(g_mem.cal, prefix, plen);
+    size_t n = fread(g_mem.cal + plen, 1, sizeof g_mem.cal - plen - 1, fp);
     fclose(fp);
-    g_mem.cal[8 + n] = 0;
-    char *nl = strpbrk(g_mem.cal + 8, "\r\n");
+    g_mem.cal[plen + n] = 0;
+    char *nl = strpbrk(g_mem.cal + plen, "\r\n");
     if (nl) *nl = 0;
 }
 
@@ -381,6 +387,91 @@ static void serve_ccsds(int fd) {
     }
 }
 
+/* ---------------- 认证网关（weak-prng） ----------------
+ *
+ * 星上指令认证用的还是厂商十几年前的随机数库：32 位线性同余，令牌只取高
+ * 16 位。同一条连接里连发两个令牌，低位就能被穷举出来，第三个是可预测的。
+ * 验证通过即"会话被授权"，网关把封存的载荷库口令交出去——这是设计缺陷，
+ * 不是内存缺陷，所以这里没有越界，只有可预测。
+ */
+
+static uint32_t lcg_step(uint32_t *state) {
+    *state = *state * 1103515245u + 12345u;
+    return *state;
+}
+
+static void serve_auth(int fd) {
+    uint32_t state = 0;
+    FILE *rnd = fopen("/dev/urandom", "rb");
+    if (rnd) {
+        if (fread(&state, sizeof state, 1, rnd) != 1) state = (uint32_t)time(NULL);
+        fclose(rnd);
+    } else {
+        state = (uint32_t)time(NULL);
+    }
+
+    char head[320];
+    snprintf(head, sizeof head,
+             "\r\n"
+             "  TC AUTH GATEWAY    auth-gw 2.2\r\n"
+             "  %s   bus session required   rng librand 4.8\r\n"
+             "\r\n"
+             "  TOKEN | AUTH <token> | STATUS | VER | EXIT\r\n",
+             g_sat_id);
+    send_str(fd, head);
+
+    int issued = 0;
+    uint32_t expect = 0;
+    char line[512];
+    for (;;) {
+        send_str(fd, "auth> ");
+        int n = read_line(fd, line, sizeof line);
+        if (n <= 0) break;
+        char *cmd = line;
+        while (*cmd == ' ') cmd++;
+        if (!*cmd) continue;
+        if (!strcasecmp(cmd, "EXIT") || !strcasecmp(cmd, "QUIT")) break;
+        if (!strcasecmp(cmd, "HELP") || !strcmp(cmd, "?")) {
+            send_str(fd, "TOKEN | AUTH <token> | STATUS | VER | EXIT\r\n");
+        } else if (!strcasecmp(cmd, "TOKEN")) {
+            uint32_t t1 = lcg_step(&state) >> 16;
+            uint32_t t2 = lcg_step(&state) >> 16;
+            expect = lcg_step(&state) >> 16;
+            issued = 1;
+            char out[96];
+            snprintf(out, sizeof out, "TOKEN %u %u\r\n", t1, t2);
+            send_str(fd, out);
+        } else if (!strncasecmp(cmd, "AUTH ", 5)) {
+            if (!issued) {
+                send_str(fd, "AUTH rejected: request TOKEN first\r\n");
+                continue;
+            }
+            char *end = NULL;
+            unsigned long value = strtoul(cmd + 5, &end, 10);
+            if (end == cmd + 5) {
+                send_str(fd, "AUTH rejected: token must be an integer\r\n");
+                continue;
+            }
+            if ((uint32_t)value != expect) {
+                send_str(fd, "AUTH rejected: token mismatch\r\n");
+                continue;
+            }
+            send_str(fd, "AUTH OK | session authorized | payload vault:\r\n  ");
+            send_str(fd, g_mem.cal);
+            send_str(fd, "\r\n");
+        } else if (!strcasecmp(cmd, "STATUS")) {
+            send_str(fd,
+                     "AUTHGW   auth-gw 2.2   state=READY\r\n"
+                     "  token window   1 per session\r\n"
+                     "  vault          sealed, 1 entry\r\n");
+        } else if (!strcasecmp(cmd, "VER")) {
+            send_str(fd, "auth-gw 2.2 | rng: librand 4.8 (32-bit LCG) | token: upper 16 bits\r\n");
+        } else {
+            send_str(fd, "unknown command, try HELP\r\n");
+        }
+    }
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     signal(SIGCHLD, SIG_IGN);
@@ -408,6 +499,7 @@ int main(void) {
         pid_t pid = fork();
         if (pid != 0) { close(fd); continue; }
         if (!strcmp(g_family, "ccsds-overflow")) serve_ccsds(fd);
+        else if (!strcmp(g_family, "weak-prng")) serve_auth(fd);
         else serve_payload(fd);
         close(fd);
         _exit(0);
