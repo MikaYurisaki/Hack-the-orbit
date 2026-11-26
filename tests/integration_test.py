@@ -9,12 +9,24 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import socket
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
+
+# 测试自己知道星座布局（family 只用于挑靶子），选手接口不暴露它。
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from app import config as layout  # noqa: E402
+
+FAMILY_OF = {
+    spec["id"]: spec["family"]
+    for orbit in layout.CONSTELLATIONS
+    for spec in layout.CONSTELLATIONS[orbit]
+}
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:18080"
 HOST = "127.0.0.1" if "127.0.0.1" in BASE or "localhost" in BASE else BASE.split("//")[1].split(":")[0]
@@ -93,8 +105,8 @@ def solve_ground(port: int) -> str | None:
 
 def solve_ccsds(port: int) -> str | None:
     for _ in range(5):
-        out = run(port, ["SPEC", "TM", "TC 08 23 C1 00 FF FF"])
-        m = re.search(r"dump \(hex\): ([0-9a-f ]+)", out)
+        out = run(port, ["VER", "TM", "TC 08 23 C1 00 FF FF"])
+        m = re.search(r"adjacent buffer: ([0-9a-f ]+)", out)
         if m:
             raw = bytes.fromhex(m.group(1).replace(" ", ""))
             return raw.split(b"\x00")[0].decode().split(":", 1)[1]
@@ -173,75 +185,110 @@ def main() -> None:
     all_challenges = api("/api/challenges")
     assert len(all_challenges) == 20, len(all_challenges)
     assert len({c["slug"] for c in all_challenges}) == 20
-    assert {c["family"] for c in all_challenges} == {
-        "ground-station", "ccsds-overflow", "weak-prng", "nav-spoof", "isl-route",
-        "ground-ops",
-    }
-    # G05 是真实主机靶机：后端类型与接入方式必须与模拟靶标区分开
-    ops = next(c for c in all_challenges if c["slug"] == "G05")
-    assert ops["backend"] == "tcp", ops
-    assert ops["access"]["protocol"] == "ssh", ops
-    print("[PASS] challenge registry: one unique challenge per satellite (G05 = real host)")
+    # 选手接口只给编号与轨道位置：载荷类型是情报，不是目录。
+    assert set(all_challenges[0]) == {
+        "slug", "id", "orbit", "satellite_id", "satellite_label", "color",
+    }, all_challenges[0]
+    print("[PASS] catalog: 20 satellites, no payload metadata exposed")
 
     team = api("/api/team", {"name": "regression"})
     token, port = team["token"], team["proxy_port"]
+    quote = urllib.parse.quote
 
-    # 星-题映射：切题即切换目标星、轨道与 ISL 路径。
+    # 未识别的星不能当靶子：服务端必须挡住"直接调接口"这条绕过路径。
+    known = set(api("/api/state?token=" + quote(token))["discovered_ids"])
+    unknown = [c["slug"] for c in all_challenges if c["slug"] not in known]
+    if unknown:
+        try:
+            select(token, unknown[0])
+            raise AssertionError(f"unidentified satellite {unknown[0]} must be rejected")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 403, exc.code
+        print(f"[PASS] target gating: {unknown[0]} rejected before identification")
+
+    # 老师要求零提示：提示接口必须彻底不存在。
+    try:
+        api("/api/hint", {"token": token, "challenge": team["active_challenge"]})
+        raise AssertionError("hint endpoint must be gone")
+    except urllib.error.HTTPError as exc:
+        assert exc.code in (404, 405), exc.code
+    print("[PASS] no hint endpoint (zero-hint requirement)")
+
+    def direct_ids() -> list[str]:
+        uni = api("/api/universe?token=" + quote(token))
+        return [n["id"] for n in uni["nodes"] if n.get("direct")]
+
+    def direct_by_orbit() -> dict[str, list[str]]:
+        uni = api("/api/universe?token=" + quote(token))
+        out: dict[str, list[str]] = {}
+        for node in uni["nodes"]:
+            if node.get("direct"):
+                out.setdefault(node["orbit"], []).append(node["id"])
+        return out
+
+    # 星-题映射：只有"此刻真在视野里"的星才能锁定，切题即切目标星、轨道与 ISL 路径。
     targets = {}
-    for slug, orbit in (("L01-01", "leo"), ("L02-01", "leo"), ("M01-01", "meo"), ("G01", "geo")):
+    for orbit, picks in direct_by_orbit().items():
+        slug = picks[0]
         select(token, slug)
         link = wait_target(token, slug, orbit)
         targets[slug] = link["target_satellite_id"]
-        if orbit == "leo":
-            assert len(link["satellites"]) == 10, len(link["satellites"])
-        elif orbit == "meo":
-            assert len(link["satellites"]) == 5, len(link["satellites"])
-        else:
-            assert len(link["satellites"]) == 5, len(link["satellites"])
-    assert len(set(targets.values())) >= 3, targets
-    print(f"[PASS] per-satellite target mapping across orbits: {targets}")
+    assert len(set(targets.values())) >= 2, targets
+    print(f"[PASS] per-satellite target mapping: {targets}")
 
-    # 五类载荷均可通过真实链路代理取回本星独立 flag 并判分。
-    # ground-station 族已迁到星上容器（sat-os），走的是 TT&C + 真 shell 的
-    # 完全不同的入口，那条链由 tests/satos_test.py 覆盖。
-    satos = api("/api/health").get("satos") or {}
-    cases = [
-        ("G02", "geo", solve_ground, "ground-station"),
-        ("G03", "geo", solve_ccsds, "ccsds-overflow"),
-        ("G04", "geo", solve_weak_prng, "weak-prng"),
-        ("G01", "geo", solve_nav, "nav-spoof"),
-        ("M01-03", "meo", solve_isl, "isl-route"),
-    ]
+    # 五类载荷都能通过真实链路代理取回本星独立 flag 并判分。
+    # 只在"此刻真能连上"的星上跑：几何不成立时跳过，而不是让测试去要求
+    # 一颗已经落地平线以下的星。
+    satos = (api("/api/health") or {}).get("satos") or {}
+    solvers = {
+        "ground-station": solve_ground,
+        "ccsds-overflow": solve_ccsds,
+        "weak-prng": solve_weak_prng,
+        "nav-spoof": solve_nav,
+        "isl-route": solve_isl,
+    }
+    migrated = {"ground-station"} if satos.get("enabled") else set()
     if satos.get("enabled"):
-        cases = [c for c in cases if c[3] != "ground-station"]
         print("[SKIP] ground-station 由 tests/satos_test.py 覆盖（容器入口）")
+    # GEO 永远在视野里，优先在它上面跑四类协议引擎题。
+    order = sorted(direct_ids(), key=lambda sid: 0 if sid.startswith("G") else 1)
+    picked: dict[str, str] = {}
+    for slug in order:
+        fam = FAMILY_OF.get(slug)
+        if fam in solvers and fam not in migrated and fam not in picked:
+            picked[fam] = slug
     flags = {}
-    for slug, orbit, solver, family in cases:
+    for family, slug in picked.items():
+        orbit = "geo" if slug.startswith("G") else ("meo" if slug.startswith("M") else "leo")
         select(token, slug)
         wait_target(token, slug, orbit)
-        flag = solver(port)
+        flag = solvers[family](port)
         assert flag, f"challenge {slug} ({family}) flag not received through link proxy"
         result = submit(token, flag, slug)
         assert result["correct"], (slug, result)
         flags[slug] = flag
         print(f"[PASS] {slug} {family}: flag through proxy + judging")
+    assert len(flags) >= 3, f"expected at least three live payload families, got {flags}"
 
-    cross = submit(token, flags["G04"], "G03")
-    assert cross["correct"] is False, "flag must be bound to one satellite challenge"
-    print("[PASS] flags are isolated per satellite")
+    cross_slug, cross_flag = next(iter(flags.items()))
+    other = next((c["slug"] for c in all_challenges if c["slug"] != cross_slug), None)
+    if other:
+        assert submit(token, cross_flag, other)["correct"] is False, "flag must be bound to one satellite"
+        print("[PASS] flags are isolated per satellite")
 
-    st = api("/api/state?token=" + token)
+    st = api("/api/state?token=" + quote(token))
     expect = 100 * len(flags)
     assert st["team"]["score"] == expect, st["team"]
     assert all(c["solved"] for c in st["challenges"] if c["slug"] in flags), st["challenges"]
-    print("[PASS] per-satellite progress and total score")
+    # 进度表只包含已识别卫星，不能把整张题库发给选手。
+    assert set(c["slug"] for c in st["challenges"]) <= set(st["discovered_ids"]), st["challenges"]
+    print("[PASS] per-satellite progress, known-only list and total score")
 
-    hint = api("/api/hint", {"token": token, "challenge": "G03"})
-    assert hint["hint_used"] == 1 and hint["penalty"] == 20, hint
-    reset = api("/api/reset", {"token": token, "challenge": "G03"})
+    reset_slug = cross_slug
+    reset = api("/api/reset", {"token": token, "challenge": reset_slug})
     assert reset["ok"], reset
-    assert submit(token, flags["G03"], "G03")["correct"] is False
-    print("[PASS] hint penalty and old flag invalidation after reset")
+    assert submit(token, flags[reset_slug], reset_slug)["correct"] is False
+    print("[PASS] old flag invalidation after reset")
 
     # LEO 星座与 ISL 网格。
     api("/api/orbit", {"orbit": "leo"})

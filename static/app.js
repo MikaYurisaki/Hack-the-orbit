@@ -30,6 +30,7 @@ let defaultChallengeSynced = false;
 let selectedSlug = null;
 let pendingFlySlug = null;
 let pendingSlug = null;
+let ncCmd = "";
 let satScreen = [];
 let bridgeHits = [];
 let flight = null;
@@ -98,6 +99,14 @@ function setMetric(id, value) {
 
 /* 概览 / 指挥中心 / 攻击终端 三视图切换 */
 function setView(name) {
+  // 攻击终端只对"已经锁定的目标"开放：没在星图上识别并点过卫星，
+  // 就不该看到一个空白的攻击台，也不该能从这里绕过识别流程。
+  if (name === "attack" && !selectedSlug) {
+    name = "bridge";
+    if (document.body.dataset.view !== "bridge") {
+      log("未锁定目标：先在指挥中心识别并点选一颗卫星");
+    }
+  }
   const prev = document.body.dataset.view;
   if (prev === "welcome" && name !== "welcome") saveWelcomeCam();
   document.body.dataset.view = name;
@@ -302,7 +311,6 @@ function bridgeSatList(view) {
       const t = telemetry.get(n.id);
       return {
         id: n.id, label: n.label, color: n.color, orbit: n.orbit,
-        payload_label: n.payload_label, family: n.family,
         sat_ecef_km: t && t.sat_ecef_km ? t.sat_ecef_km : n.ecef_km,
         elevation_deg: t ? t.elevation_deg : n.elevation_deg,
         visible: t ? t.visible : n.visible,
@@ -746,17 +754,20 @@ function renderBridgeSlots() {
 }
 
 function updateBridgeStats() {
-  const total = challenges.length || 44;
+  const total = challenges.length || 20;
+  const known = discoveredIds.size;
   const captured = solvedSlugs.size;
   const score = team ? Number(team.score || 0) : 0;
   setNixie("nixie-total", total, 2);
   setNixie("nixie-captured", captured, 2);
   setNixie("nixie-score", score, 4);
-  setMetric("progress-count", `${captured}/${total}`);
+  // 分母是"已识别的星"，不是题库总数：没侦察到的星不该出现在进度里。
+  setMetric("progress-count", `${captured}/${known}`);
   setMetric("bridge-score", String(score));
   const chip = $("bridge-status");
   if (chip) {
-    chip.textContent = !team ? "状态 · 未开始" : captured >= total ? "状态 · 全部夺取" : "状态 · 作战中";
+    chip.textContent = !team ? "状态 · 未开始"
+      : known && captured >= known ? "状态 · 已知目标全部夺取" : "状态 · 作战中";
     chip.className = "status-chip" + (team ? " on" : "");
   }
   renderBridgeSlots();
@@ -782,10 +793,6 @@ function effectiveMetrics() {
   return {
     ...base,
     challenge: slug,
-    challenge_title: item ? item.title : slug,
-    target_family: item ? item.family : "",
-    payload: item ? item.family : (route.family || ""),
-    payload_label: item ? item.family_label : "",
     target_satellite_id: slug,
     target_satellite: route.target_label || (item ? item.satellite_label : slug),
     route_status: route.status || (route.path && route.path.length ? "ok" : "no_path"),
@@ -808,7 +815,20 @@ function satelliteNode(slug) {
 function satTelemetry(slug) {
   const view = effectiveMetrics();
   const list = Array.isArray(view.satellites) ? view.satellites : [];
-  return list.find((s) => s.id === slug) || null;
+  const hit = list.find((s) => s.id === slug);
+  if (hit) return hit;
+  // 选中的星可能不在当前接入轨道上：混合星座快照里同样有它的几何与链路数据。
+  const nodes = (universe && universe.nodes) || (topology && topology.nodes) || [];
+  const n = nodes.find((x) => x.id === slug);
+  if (!n) return null;
+  return {
+    id: n.id, label: n.label, visible: n.visible,
+    elevation_deg: n.elevation_deg,
+    delay_one_way_ms: n.delay_one_way_ms,
+    range_km: n.range_km,
+    doppler_hz: n.doppler_hz,
+    sat_ecef_km: n.ecef_km || n.sat_ecef_km,
+  };
 }
 
 /* 常规星地链路就能读到的平台数据。不是题面，也不暴露载荷漏洞。 */
@@ -895,8 +915,9 @@ async function probeSatellite(slug) {
     const fresh = Math.max(0, discoveredIds.size - before);
     const mesh = probeLinks.length ? ` · 回传 ${probeLinks.length} 段星间链路` : "";
     log(fresh
-      ? `探针回传：新发现 ${fresh} 颗星 · ${probeRoute.join(" › ")}${mesh}`
+      ? `探针回传：新识别 ${fresh} 颗星 · ${probeRoute.join(" › ")}${mesh}`
       : `探针回传：链路 ${probeRoute.join(" › ")}${mesh}`);
+    renderChallengeOptions();
     renderSelectedCard();
     updateIntel();
   } catch (e) {
@@ -1002,16 +1023,23 @@ function updateIntel() {
   const btn = $("btn-engage");
   const m = effectiveMetrics();
   const noContact = !m.visible;
+  const status = m.route_status || "ok";
+  const noRoute = status === "no_path" || status === "too_many_hops" || status === "no_route";
+  const known = selectedSlug ? isKnownSat(selectedSlug) : false;
+  // 选中的星可能不在当前接入轨道上：那就用它自己的可见性判断能不能建链，
+  // 真正切换轨道由服务端在锁定目标时完成。
+  const selIsActive = !!selectedSlug && selectedSlug === m.target_satellite_id;
+  const selVisible = selIsActive ? !noContact : !!(tel && tel.visible);
   if (btn) {
-    const blocked = !selectedSlug || !!echo || noContact || attState === "LOST" || attMargin < -8;
+    const blocked = !selectedSlug || !known || !!echo;
+    const uplinkOk = selVisible && !noRoute && attState !== "LOST" && attMargin >= -8;
     btn.disabled = blocked;
     btn.classList.toggle("is-off", blocked);
-    btn.textContent = !selectedSlug ? "建立链路 →"
-      : echo ? `${selectedSlug} 在雷达回波区`
-        : noContact ? `${selectedSlug} 未过顶`
-          : (attState === "LOST" || attMargin < -8)
-            ? `${selectedSlug} 链路不可用`
-            : `建立链路 ${selectedSlug} →`;
+    btn.textContent = !selectedSlug ? "选择目标星 →"
+      : !known ? `${selectedSlug} 未识别`
+        : echo ? `${selectedSlug} 在雷达回波区`
+          : uplinkOk ? `建立链路 ${selectedSlug} →`
+            : `查看目标 ${selectedSlug} →`;
   }
   const engageHint = $("screen-engage");
   if (engageHint) {
@@ -1025,14 +1053,19 @@ function updateIntel() {
   setMetric("bi-delay", tel ? `${Number(tel.delay_one_way_ms || 0).toFixed(1)} ms` : "--");
   setMetric("bi-alt", plat && plat.alt ? `${Math.round(plat.alt)} km` : "--");
   setMetric("bi-power", plat ? `${plat.voltage} V` : "--");
-  const route = probeRoute;
+  // 当前链路只对"本队锁定的目标星"成立；选中别的星时只显示它自己的探测回传。
+  const isActive = !!selectedSlug && selectedSlug === view.target_satellite_id;
+  const route = isActive
+    ? (probeRoute.length ? probeRoute : (view.route || []))
+    : (probeRoute.length > 1 ? probeRoute : []);
   const routeTxt = route.join(" › ");
   setMetric("bi-route", routeTxt ? `${routeTxt} · ${Math.max(0, route.length - 1)} 跳` : "--");
   setMetric("bridge-selected", selectedSlug || "未选中");
   setMetric("bridge-orbit-track", c
-    ? `${String(c.orbit).toUpperCase()} · ${c.satellite_label}` : "--");
-  if (c) setMetric("bridge-payload", c.family_label || FAMILY_NAMES[c.family] || "--");
-  else setMetric("bridge-payload", "--");
+    ? `${String(c.orbit).toUpperCase()} · ${c.satellite_label || ""}`.trim() : "--");
+  setMetric("bridge-payload", !selectedSlug ? "--"
+    : !isKnownSat(selectedSlug) ? "未识别"
+      : echo ? "雷达回波" : "已识别");
 }
 
 async function setChallengeTo(slug) {
@@ -1040,13 +1073,23 @@ async function setChallengeTo(slug) {
   if (team.active_challenge === slug) return;
   probeRoute = [];
   probeLinks = [];
-  const data = await api("/api/challenge", {
+  const post = () => api("/api/challenge", {
     method: "POST", body: JSON.stringify({ token: team.token, slug }),
   });
+  let data;
+  try {
+    data = await post();
+  } catch (e) {
+    // 还没识别过的星服务端会拒绝：先补一包探测，再锁定。
+    if (!String(e.message).includes("satellite_not_identified")) throw e;
+    log(`${slug} 未识别，先发一包探测`);
+    await probeSatellite(slug);
+    data = await post();
+  }
   team.active_challenge = data.active_challenge;
   activeOrbit = data.orbit;
-  $("nc-command").textContent = data.nc_command;
-  saveTeam({ ...team, active_challenge: data.active_challenge }, data.nc_command);
+  applyUplinkCommand(data.nc_command);
+  saveTeam({ ...team, active_challenge: data.active_challenge }, data.nc_command || ncCmd);
   updateChallengeDesc(data.active_challenge);
   await loadOrbitData();
   await refreshState();
@@ -1055,23 +1098,32 @@ async function setChallengeTo(slug) {
 }
 
 async function engageSelected() {
-  const slug = selectedSlug || (team && team.active_challenge) || "L01-01";
+  const slug = selectedSlug;
+  if (!slug) return log("先在指挥中心点选一颗卫星");
+  if (!isKnownSat(slug)) {
+    return log(`${slug} 尚未识别：先在星图上点它，发一包探测`);
+  }
+  const echo = echoInfo(slug);
+  if (echo) {
+    return log(`${slug} 只有雷达回波，还没进直连窗口`
+      + (Number.isFinite(echo.aos_in_sec) ? `（AOS T-${fmtSeconds(echo.aos_in_sec)}）` : ""));
+  }
   const sel = $("challenge-select");
-  if (sel) sel.value = slug;
+  if (sel && sel.options.length && !sel.disabled) sel.value = slug;
   updateChallengeDesc(slug);
   if (!team) {
     pendingSlug = slug;
     setView("attack");
-    log(`已选择 ${slug}，先建立身份再自动锁定`);
+    log(`已锁定 ${slug}，先建立身份再自动切换目标`);
     $("team-name").focus();
     return;
   }
   setView("attack");
   try {
     await setChallengeTo(slug);
-    log(`锁定 ${slug} 完毕，目标星已切换`);
+    log(`TARGET ${slug} 已锁定`);
   } catch (e) {
-    log(`切换靶题失败：${e.message}`);
+    log(`切换目标星失败：${e.message}`);
   }
 }
 
@@ -1632,9 +1684,7 @@ function renderWelcomeScene(view) {
     const isTarget = id === targetId;
     const isSelected = id === selectedSlug;
     const detail = isAccess || isTarget || isSelected || !!sat.visible;
-    const text = detail
-      ? `${sat.label || id} · ${sat.payload_label || sat.payload || ""}`
-      : (sat.label || id);
+    const text = sat.label || id;
     const node = getSatNode(id, text, sat.color, detail);
     const pos = toScene(sat.sat_ecef_km);
     positions[id] = pos;
@@ -1782,6 +1832,84 @@ function linkStatusOf(view) {
     : { text: "DIRECT", cls: "up" };
 }
 
+/* 上行通道是否真的存在：星地接触与目标可达，两个条件都成立才算通。
+   链路不通时，界面上不能出现任何"现在就能连上去"的东西——终端命令、
+   星上遥测、时延读数都必须是死的或者空的。 */
+function uplinkState(view) {
+  const health = linkHealth(view);
+  if (health.cls !== "up") return { ok: false, why: health.text };
+  const status = view.route_status || "ok";
+  if (status === "no_path" || status === "too_many_hops" || status === "no_route") {
+    return { ok: false, why: "NO ROUTE" };
+  }
+  return { ok: true, why: "" };
+}
+
+/* 识别过的星：直连/侦察过都算。控制台里点过、探针回传过，才有资格当目标。 */
+function isKnownSat(slug) {
+  if (!slug) return false;
+  if (discoveredIds.has(slug)) return true;
+  if (team && team.active_challenge === slug) return true;
+  return probeRoute.includes(slug) || probeLinks.flat().includes(slug);
+}
+
+function applyUplinkCommand(cmd) {
+  if (cmd) ncCmd = cmd;
+}
+
+function uplinkReason(view, why) {
+  const echo = selectedSlug ? echoInfo(selectedSlug) : null;
+  if (echo && Number.isFinite(echo.aos_in_sec)) {
+    return `雷达回波 · ${selectedSlug} 进入直连窗口还需 ${fmtSeconds(echo.aos_in_sec)}`;
+  }
+  if (why === "NO CONTACT") {
+    const aos = view.next_aos
+      ? ` · 下次 AOS ${fmtTime(view.next_aos)}（${fmtDelta(view.next_aos, view.ts)}）` : "";
+    return `接入星已落下地平线，上行窗口关闭${aos}`;
+  }
+  if (why === "LINK LOST" || why === "LINK DEGRADED") {
+    return `姿态异常 · 指向误差 ${Number(view.pointing_error_deg || 0).toFixed(1)}°`
+      + ` · 链路余量 ${Number(view.link_margin_db || 0).toFixed(1)} dB`;
+  }
+  if (why === "NO ROUTE") return "目标星当前不在可用星间路由上，等拓扑重新连通";
+  return "上行窗口关闭";
+}
+
+function updateUplink(view) {
+  const state = uplinkState(view);
+  const block = $("uplink-block");
+  const code = $("nc-command");
+  const copy = $("btn-copy-cmd");
+  const note = $("link-note");
+  const bus = $("bus-panel");
+  const busNote = $("bus-note");
+  const link = $("attack-link");
+  const chip = $("attack-status");
+  if (code) {
+    code.textContent = state.ok ? (ncCmd || "先建立身份") : "无上行链路 · 端口不响应";
+  }
+  if (block) block.classList.toggle("is-off", !state.ok);
+  if (copy) copy.disabled = !state.ok;
+  if (note) {
+    note.textContent = state.ok
+      ? `上行窗口开启 · 接入 ${view.satellite_id || "--"} · 长时延会让输入明显滞后`
+      : uplinkReason(view, state.why);
+    note.className = "hint-line" + (state.ok ? " is-live" : "");
+  }
+  if (link) {
+    link.textContent = state.ok ? "LINK UP" : state.why;
+    link.className = state.ok ? "" : "down";
+  }
+  if (chip) chip.classList.toggle("is-down", !state.ok);
+  if (bus) bus.classList.toggle("is-stale", !state.ok);
+  if (busNote) {
+    busNote.textContent = state.ok
+      ? "遥测在线 · 三舱总线可读"
+      : "遥测不可达 · 链路断开时读不到星上总线";
+  }
+  renderBus();
+}
+
 function updateLinkUI() {
   const view = effectiveMetrics();
   const visible = !!view.visible;
@@ -1802,8 +1930,7 @@ function updateLinkUI() {
   setMetric("m-isl-delay", knownRoute.length ? `${Number(view.isl_delay_ms || 0).toFixed(2)} ms` : "--");
   setMetric("m-total-delay", `${Number(view.delay_one_way_ms || 0).toFixed(2)} ms`);
   setMetric("m-route", knownRoute.length ? knownRoute.join(" → ") : "--");
-  setMetric("m-challenge", view.challenge
-    ? `${view.challenge} · ${view.payload_label || view.target_family || ""}` : "--");
+  setMetric("m-challenge", view.challenge || "--");
   setMetric("m-next-sat", view.next_satellite
     ? `${view.next_satellite.label || view.next_satellite.id} ${Number(view.next_satellite.elevation_deg || 0).toFixed(1)}°`
     : "--");
@@ -1824,7 +1951,7 @@ function updateLinkUI() {
   setMetric("h-target", view.target_satellite_id || "--");
   setMetric("h-sat", view.target_satellite
     ? `${view.target_satellite} · ${orbitTitle(view.orbit)}` : "--");
-  setMetric("h-family", view.payload_label || FAMILY_NAMES[view.target_family] || view.target_family || "--");
+  setMetric("h-family", "TM/TC");
   setMetric("h-orbit", orbitTitle(view.orbit));
   const hops = knownRoute.length ? Math.max(0, knownRoute.length - 1) : 0;
   // 没有星地接触时，路由只是"过顶后要走的预案"，不该显示成当前链路。
@@ -1836,7 +1963,8 @@ function updateLinkUI() {
   setMetric("h-hop", liveRoute ? (hops ? `RELAY ${hops}` : "DIRECT") : "--");
   setMetric("h-route", liveRoute
     ? (hops ? knownRoute.join(" ▸ ") : "single hop") : "--");
-  setMetric("h-delay", `${Number(view.total_one_way_ms || view.delay_one_way_ms || 0).toFixed(2)} ms`);
+  setMetric("h-delay", liveRoute
+    ? `${Number(view.total_one_way_ms || view.delay_one_way_ms || 0).toFixed(2)} ms` : "--");
   const status = view.route_status || "ok";
   const routeBlocked = visible && selectedSlug === view.target_satellite_id && status !== "ok";
   const lock = $("h-link");
@@ -1869,6 +1997,7 @@ function updateLinkUI() {
   setMetric("screen-route", bridgeRoute.join(" › ") || "--");
 
   renderConstellation(view);
+  updateUplink(view);
   drawOrbitCompare();
 }
 
@@ -1925,15 +2054,6 @@ function updateContactHud(view) {
   if (el) el.className = `contact-window ${cls}`;
 }
 
-const FAMILY_NAMES = {
-  "ground-station": "地面站命令载荷",
-  "ccsds-overflow": "CCSDS 帧处理载荷",
-  "weak-prng": "认证网关载荷",
-  "nav-spoof": "导航电文载荷",
-  "isl-route": "星间路由载荷",
-  "ground-ops": "地面段运维网关",
-};
-
 function orbitTitle(key) {
   const all = allOrbits[key] || {};
   return (all.label || ({ leo: "LEO 32 星星座", meo: "MEO 8 星星座", geo: "GEO 4 星星座" })[key] || key);
@@ -1964,7 +2084,7 @@ function renderConstellation(view) {
     const head = document.createElement("div");
     head.className = "plane-head";
     head.innerHTML = `<span class="payload-dot" style="background:${arr[0].color || "#999"}"></span>`
-      + `轨道面 P${Number(p) + 1} · ${FAMILY_NAMES[arr[0].family || arr[0].payload] || arr[0].payload || "载荷"}`
+      + `轨道面 P${Number(p) + 1}`
       + ` <small>${arr.filter((s) => s.visible).length}/${arr.length} 可见</small>`;
     box.appendChild(head);
     for (const s of arr) {
@@ -1977,8 +2097,7 @@ function renderConstellation(view) {
         + (access ? " serving" : "") + (target ? " target" : "")
         + (inRoute ? " route-node" : "") + (solved ? " solved" : "");
       const tag = target ? "◎ 目标题" : access ? "★ 接入星" : inRoute ? "↔ ISL 中继" : solved ? "✓" : "○";
-      const family = FAMILY_NAMES[s.family || s.payload] || s.payload || "";
-      row.textContent = `${tag} ${s.id} · ${family} · 仰角 ${Number(s.elevation_deg || 0).toFixed(1)}° · `
+      row.textContent = `${tag} ${s.id} · 仰角 ${Number(s.elevation_deg || 0).toFixed(1)}° · `
         + `${s.visible ? "可见" : "不可见"} · ${Number(s.delay_one_way_ms || 0).toFixed(1)} ms`;
       box.appendChild(row);
     }
@@ -1988,7 +2107,7 @@ function renderConstellation(view) {
     const routeKey = view.challenge;
     const r = (view.challenge_routes && view.challenge_routes[routeKey]) || {};
     summary.textContent = r.available
-      ? `当前题目 ${routeKey}（${FAMILY_NAMES[view.target_family] || view.target_family || "载荷"}）：接入 ${view.satellite_id} `
+      ? `当前目标 ${routeKey}：接入 ${view.satellite_id} `
         + `→ ${view.route_hops} 跳 ISL（${Math.round(view.isl_distance_km || 0)} km / `
         + `${Number(view.isl_delay_ms || 0).toFixed(1)} ms）→ 目标 ${view.target_satellite_id}。`
         + ` 端到端单程 ${Number(view.total_one_way_ms || 0).toFixed(1)} ms。`
@@ -2131,6 +2250,16 @@ function renderBus() {
     node.classList.toggle("broken", stage === "adcs" && !!module
       && (module.attitude_state === "TUMBLE" || module.attitude_state === "LOST"));
   });
+  // 链路断了就看不到星上遥测：显示数字等于凭空多出一条"我连上了"的错觉。
+  const live = uplinkState(effectiveMetrics()).ok;
+  if (!live) {
+    ["bus-state", "bus-point", "bus-margin", "bus-wheel"].forEach((id) => {
+      setMetric(id, "--");
+      const el = $(id);
+      if (el) el.className = "";
+    });
+    return;
+  }
   const state = module ? module.attitude_state : "--";
   const point = module ? `${Number(module.pointing_error_deg || 0).toFixed(1)}°` : "--";
   const margin = module ? `${Number(module.link_margin_db || 0).toFixed(1)} dB` : "--";
@@ -2223,6 +2352,7 @@ async function loadOrbitData(initial = false) {
   delete link.type;
   if (Array.isArray(link.discovered_ids)) discoveredIds = new Set(link.discovered_ids);
   metrics = link;
+  renderChallengeOptions();
   setCoverage(link.coverage || (topology && topology.coverage));
   updateLinkUI();
   pendingFrame = activeOrbit;
@@ -2257,19 +2387,37 @@ async function switchOrbit(orbit) {
 
 function renderChallengeOptions() {
   const sel = $("challenge-select");
+  const setBtn = $("btn-set-challenge");
+  if (!sel) return;
+  const known = challenges.filter((c) => discoveredIds.has(c.slug));
   sel.innerHTML = "";
+  if (!known.length) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "未识别到卫星 · 回指挥中心扫描";
+    sel.appendChild(opt);
+    sel.disabled = true;
+    if (setBtn) setBtn.disabled = true;
+    return;
+  }
+  sel.disabled = false;
+  if (setBtn) setBtn.disabled = false;
   for (const orbit of ["leo", "meo", "geo"]) {
+    const rows = known.filter((x) => x.orbit === orbit);
+    if (!rows.length) continue;
     const group = document.createElement("optgroup");
-    group.label = orbitTitle(orbit);
-    for (const c of challenges.filter((x) => x.orbit === orbit)) {
+    group.label = `${orbitTitle(orbit)} · 已识别 ${rows.length}`;
+    for (const c of rows) {
       const opt = document.createElement("option");
       opt.value = c.slug;
-      opt.textContent = `${c.slug} · ${c.family_label} · ${c.satellite_label}`;
+      opt.textContent = `${c.slug} · ${c.satellite_label || ""}`.trim();
       group.appendChild(opt);
     }
     sel.appendChild(group);
   }
-  if (team && team.active_challenge) sel.value = team.active_challenge;
+  if (team && team.active_challenge && known.some((c) => c.slug === team.active_challenge)) {
+    sel.value = team.active_challenge;
+  }
 }
 
 function updateChallengeDesc(slug) {
@@ -2280,7 +2428,10 @@ function updateChallengeDesc(slug) {
     target.textContent = "目标星：--";
     return;
   }
-  target.textContent = `${c.satellite_id} · ${FAMILY_NAMES[c.family] || c.family_label} · ${String(c.orbit).toUpperCase()}`;
+  const echo = echoInfo(slug);
+  target.textContent = `${c.slug} · ${orbitTitle(c.orbit)} · ${c.satellite_label || ""}`
+    + (discoveredIds.has(slug) ? "" : " · 未识别")
+    + (echo ? ` · 雷达回波，AOS T-${fmtSeconds(echo.aos_in_sec || 0)}` : "");
   if ($("challenge-select").value !== slug) $("challenge-select").value = slug;
 }
 
@@ -2290,7 +2441,7 @@ async function createTeam() {
     const data = await api("/api/team", { method: "POST", body: JSON.stringify({ name }) });
     team = data;
     $("team-token").value = data.token;
-    $("nc-command").textContent = data.nc_command;
+    applyUplinkCommand(data.nc_command);
     saveTeam(data, data.nc_command);
     updateChallengeDesc(data.active_challenge);
     log(`TEAM ${data.name}#${data.id} · PORT ${data.proxy_port}`);
@@ -2301,28 +2452,22 @@ async function createTeam() {
     pendingSlug = null;
     if (wanted && wanted !== data.active_challenge) {
       try { await setChallengeTo(wanted); } catch (e) { log(`锁定失败：${e.message}`); }
+    } else if (selectedSlug) {
+      pickSatellite(selectedSlug);
     } else {
-      pickSatellite(data.active_challenge);
+      updateBridgeStats();
     }
   } catch (e) { log(`创建失败：${e.message}`); }
 }
 
 async function setChallenge() {
   if (!team) return log("请先创建队伍");
+  const slug = $("challenge-select").value;
+  if (!slug) return log("还没有识别出可锁定的卫星");
   try {
-    const slug = $("challenge-select").value;
-    const data = await api("/api/challenge", {
-      method: "POST", body: JSON.stringify({ token: team.token, slug }),
-    });
-    team.active_challenge = data.active_challenge;
-    activeOrbit = data.orbit;
-    $("nc-command").textContent = data.nc_command;
-    updateChallengeDesc(data.active_challenge);
-    log(`TARGET ${data.target_satellite_id} · ${String(data.family || "").toUpperCase()}`);
-    await loadOrbitData();
-    await refreshState();
-    pickSatellite(data.target_satellite_id || slug);
-  } catch (e) { log(`切换靶题失败：${e.message}`); }
+    await setChallengeTo(slug);
+    log(`TARGET ${slug} 已锁定`);
+  } catch (e) { log(`切换目标星失败：${e.message}`); }
 }
 
 async function submitFlag() {
@@ -2330,29 +2475,26 @@ async function submitFlag() {
   try {
     const data = await api("/api/submit", {
       method: "POST",
-      body: JSON.stringify({ token: team.token, flag: $("flag-input").value.trim(), challenge: $("challenge-select").value }),
+      body: JSON.stringify({
+        token: team.token,
+        flag: $("flag-input").value.trim(),
+        challenge: $("challenge-select").value || (team && team.active_challenge),
+      }),
     });
     log(`提交结果：${data.message}`);
     await refreshState();
   } catch (e) { log(`提交失败：${e.message}`); }
 }
 
-async function getHint() {
-  if (!team) return log("请先创建队伍");
-  try {
-    const data = await api("/api/hint", {
-      method: "POST", body: JSON.stringify({ token: team.token, challenge: $("challenge-select").value }),
-    });
-    log(`提示：${data.hint}（累计扣分 ${data.penalty}）`);
-    await refreshState();
-  } catch (e) { log(`提示失败：${e.message}`); }
-}
-
 async function resetChallenge() {
   if (!team) return log("请先创建队伍");
   try {
     const data = await api("/api/reset", {
-      method: "POST", body: JSON.stringify({ token: team.token, challenge: $("challenge-select").value }),
+      method: "POST",
+      body: JSON.stringify({
+        token: team.token,
+        challenge: $("challenge-select").value || (team && team.active_challenge),
+      }),
     });
     log(data.message);
     await refreshState();
@@ -2365,7 +2507,7 @@ async function refreshState() {
     if (box && !box.children.length) {
       const row = document.createElement("div");
       row.className = "progress-row";
-      row.textContent = "// 创建队伍后显示 44 道靶题的解答进度";
+      row.textContent = "// 建立身份后显示已识别卫星的进度";
       box.appendChild(row);
     }
     return;
@@ -2378,13 +2520,16 @@ async function refreshState() {
     setMetric("m-team", t.name);
     setMetric("m-score", String(t.score));
     updateChallengeDesc(t.active_challenge);
+    if (Array.isArray(data.discovered_ids)) discoveredIds = new Set(data.discovered_ids);
     solvedSlugs = new Set((data.challenges || []).filter((c) => c.solved).map((c) => c.slug));
+    renderChallengeOptions();
     refreshBus();
 
+    const known = (data.challenges || []);
     const box = $("challenge-progress");
     box.innerHTML = "";
     for (const orbit of ["leo", "meo", "geo"]) {
-      const rows = (data.challenges || []).filter((c) => c.orbit === orbit);
+      const rows = known.filter((c) => c.orbit === orbit);
       if (!rows.length) continue;
       const head = document.createElement("div");
       head.className = "plane-head";
@@ -2393,10 +2538,15 @@ async function refreshState() {
       for (const c of rows) {
         const row = document.createElement("div");
         row.className = "progress-row" + (c.solved ? " solved" : "");
-        row.textContent = `${c.slug} · ${FAMILY_NAMES[c.family] || c.family_label} · `
-          + `${c.solved ? "已解出" : "未解出"} · ${c.score} 分 · 提示 ${c.hint_used}`;
+        row.textContent = `${c.slug} · ${c.solved ? "已解出" : "未解出"} · ${c.score} 分`;
         box.appendChild(row);
       }
+    }
+    if (!known.length) {
+      const row = document.createElement("div");
+      row.className = "progress-row";
+      row.textContent = "// 尚未识别任何卫星 · 回指挥中心扫描星图";
+      box.appendChild(row);
     }
 
     const events = $("events");
@@ -2432,7 +2582,6 @@ async function loadTeacherSummary() {
 $("btn-create").addEventListener("click", createTeam);
 $("btn-set-challenge").addEventListener("click", setChallenge);
 $("btn-submit").addEventListener("click", submitFlag);
-$("btn-hint").addEventListener("click", getHint);
 $("btn-reset").addEventListener("click", resetChallenge);
 $("orbit-select").addEventListener("change", (e) => switchOrbit(e.target.value));
 $("challenge-select").addEventListener("change", (e) => updateChallengeDesc(e.target.value));
@@ -2442,8 +2591,7 @@ $("btn-back-bridge").addEventListener("click", () => setView("bridge"));
 $("btn-engage").addEventListener("click", engageSelected);
 $("sc-capture").addEventListener("click", () => {
   if (!selectedSlug) return;
-  setView("bridge");
-  updateIntel();
+  engageSelected();
 });
 $("sc-close").addEventListener("click", () => clearSelection());
 
@@ -2483,14 +2631,20 @@ $("main-screen").addEventListener("keydown", (e) => {
   }
 });
 document.querySelectorAll(".nav-tab").forEach((b) => {
-  b.addEventListener("click", () => setView(b.dataset.view));
+  b.addEventListener("click", () => {
+    if (b.dataset.view === "attack") { engageSelected(); return; }
+    setView(b.dataset.view);
+  });
 });
 window.addEventListener("resize", () => {
   resizeGlobe();
 });
 $("btn-copy-cmd").addEventListener("click", async () => {
+  if ($("btn-copy-cmd").disabled) return log("链路不通，没有可用的上行地址");
   const text = $("nc-command").textContent.trim();
-  if (!text || text.startsWith("先创建")) return log("请先创建队伍以获取连接命令");
+  if (!text || text.startsWith("先建立") || text.startsWith("无上行")) {
+    return log("还没有可用的上行地址");
+  }
   try {
     await navigator.clipboard.writeText(text);
     log("连接命令已复制到剪贴板");
@@ -2506,16 +2660,22 @@ api("/api/challenges").then((list) => {
   challenges = list;
   challengeBySlug = Object.fromEntries(list.map((c) => [c.slug, c]));
   renderChallengeOptions();
-  log(`HACK THE ORBIT · ${list.length} SATS / ${list.length} CHALLENGES`);
+  log(`HACK THE ORBIT · ${list.length} SATS TRACKED · 先侦察再锁定`);
   const defaultSlug = (team && team.active_challenge) || metrics.challenge || "L01-01";
   $("challenge-select").value = defaultSlug;
   updateChallengeDesc(defaultSlug);
   const deepLink = new URLSearchParams(location.search).get("sat");
   if (deepLink && challengeBySlug[deepLink]) {
     const target = challengeBySlug[deepLink];
-    const go = () => {
+    const go = async () => {
+      // 深链也要走识别流程：先探测，再选中；#attack 才真正进攻击台。
+      // 只有雷达回波、还没进直连窗口的星发不出探测包，选中看遥测就行。
+      if (team && !isKnownSat(deepLink) && !echoInfo(deepLink)) {
+        try { await probeSatellite(deepLink); } catch (e) { /* 打不通就只选中 */ }
+      }
       pickSatellite(deepLink);
       if (document.body.dataset.view === "welcome") flyToSlug(deepLink);
+      if (location.hash === "#attack") await engageSelected();
     };
     // 深链指向别的轨道时，等首轮加载落定再把那条链路切过来，参数才不会全是 --
     bootReady.then(() => {
@@ -2532,17 +2692,18 @@ const bootReady = loadOrbitData(true).catch(() => {});
 
 /* 恢复上一次的队伍：刷新、切视图都不该丢掉 token */
 const savedTeam = loadSavedTeam();
+const deepSat = new URLSearchParams(location.search).get("sat");
 if (savedTeam) {
   team = savedTeam;
   $("team-token").value = savedTeam.token;
   if (savedTeam.name) $("team-name").value = savedTeam.name;
-  if (savedTeam.cmd) $("nc-command").textContent = savedTeam.cmd;
+  applyUplinkCommand(savedTeam.cmd);
   updateChallengeDesc(savedTeam.active_challenge);
   bootReady.then(async () => {
     await loadOrbitData();
     await refreshState();
     await refreshBus();
-    if (savedTeam.active_challenge) pickSatellite(savedTeam.active_challenge);
+    if (savedTeam.active_challenge && !deepSat) pickSatellite(savedTeam.active_challenge);
   });
 }
 

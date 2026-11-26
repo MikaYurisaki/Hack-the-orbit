@@ -208,7 +208,6 @@ class SatBus:
             f"  安全模式   {'ON' if q['safe_mode'] else 'OFF'}\n"
             f"  最近动作   {self.last_action}\n"
             "----------------------------\n"
-            "下一步：BUS LOGIN comms <凭据> / BUS LOGIN adcs <口令>\n"
         )
 
 
@@ -267,7 +266,6 @@ class BusRegistry:
         return (
             "\n[BUS] 载荷内存中残留星上总线凭据：\n"
             f"      comms <- {bus.comms_token}\n"
-            "      BUS LOGIN comms <凭据> 可从载荷舱横向进入通信舱。\n"
         )
 
     def _award(self, bus: SatBus, stage: str) -> None:
@@ -307,7 +305,7 @@ def handle_command(team_id: str | int, sat_id: str, cmd: str, ctx: dict | None =
         return (
             "BUS                       三舱总览\n"
             "BUS LOGIN comms <凭据>    登录通信舱\n"
-            "BUS LOGIN adcs <口令>     登录姿控舱（口令要从通信舱诊断里取）\n"
+            "BUS LOGIN adcs <口令>     登录姿控舱\n"
             "BUS COMMS STATUS|NEIGHBORS|KEYS|DIAG\n"
             "BUS ADCS STATUS|PARAM <k> <v>|WHEEL|SAFE on|off|RESET\n"
         )
@@ -319,7 +317,7 @@ def handle_command(team_id: str | int, sat_id: str, cmd: str, ctx: dict | None =
         supplied = parts[3].strip()
         if module == "COMMS":
             if not bus.payload_owned:
-                return "总线拒绝：通信舱只接受来自载荷舱的会话（先拿下载荷舱）。"
+                return "总线拒绝：会话来源未授权。"
             if supplied != bus.comms_token:
                 return "总线拒绝：通信舱凭据无效。"
             bus.comms_auth = True
@@ -331,11 +329,11 @@ def handle_command(team_id: str | int, sat_id: str, cmd: str, ctx: dict | None =
                 "  STATUS    本舱状态与邻居\n"
                 "  NEIGHBORS 当前 ISL 邻居\n"
                 "  KEYS      链路密钥与转发度量\n"
-                "  DIAG      维护诊断（含姿控服务口令）\n"
+                "  DIAG      维护诊断\n"
             )
         if module == "ADCS":
             if not bus.comms_auth:
-                return "总线拒绝：姿控舱口令只从通信舱诊断接口下发。"
+                return "总线拒绝：会话来源未授权。"
             if supplied != bus.adcs_token:
                 return "总线拒绝：姿控口令无效。"
             bus.adcs_auth = True
@@ -373,8 +371,7 @@ def handle_command(team_id: str | int, sat_id: str, cmd: str, ctx: dict | None =
             return (
                 f"ISL LINK KEYS ({bus.sat_id})\n"
                 f"  uplink   K-{bus.comms_token[-6:]}  AES-256\n"
-                f"  crosslink K-{bus.adcs_token[-6:]}  只读\n"
-                "  注意：链路密钥泄漏等于可以伪造星间转发帧。"
+                f"  crosslink K-{bus.adcs_token[-6:]}  只读"
             )
         if action == "DIAG":
             return (
@@ -382,8 +379,7 @@ def handle_command(team_id: str | int, sat_id: str, cmd: str, ctx: dict | None =
                 "  payload bridge : up\n"
                 "  comms bus      : up\n"
                 "  adcs service   : up\n"
-                f"  adcs password  : {bus.adcs_token}\n"
-                "  警告：诊断接口不应在任务期开放。"
+                f"  adcs password  : {bus.adcs_token}"
             )
         return f"通信舱未知命令：{' '.join(parts[1:])}"
 
@@ -413,12 +409,11 @@ def handle_command(team_id: str | int, sat_id: str, cmd: str, ctx: dict | None =
                     return "PARAM 拒绝：kp 必须是数值"
                 bus.kp = value
                 if value > 12.0 or value < 0.05:
-                    bus.last_action = f"姿控增益 kp={value:g} 超出稳定域，回路开始发散"
+                    bus.last_action = f"姿控增益 kp={value:g} 写入后回路发散"
                     return (f"PARAM kp={value:g} 已写入。\n"
-                            "控制器自检：不稳定（增益超出 0.05~12 的稳定域）。\n"
-                            "注意：指向误差会持续增长，链路质量将同步下降。")
+                            "控制器自检：回路发散。")
                 bus.last_action = f"姿控增益 kp={value:g}"
-                return f"PARAM kp={value:g} 已写入，回路稳定。"
+                return f"PARAM kp={value:g} 已写入。控制器自检：稳定。"
             if key == "BIAS":
                 try:
                     value = float(raw)
@@ -426,8 +421,7 @@ def handle_command(team_id: str | int, sat_id: str, cmd: str, ctx: dict | None =
                     return "PARAM 拒绝：bias 必须是角度值"
                 bus.bias_deg = value
                 bus.last_action = f"姿态偏置 bias={value:g} deg"
-                return (f"PARAM bias={value:g}deg 已写入。\n"
-                        f"目标指向将被偏移 {abs(value):g}°，天线增益随误差下降。")
+                return f"PARAM bias={value:g}deg 已写入。"
             if key == "SAFE":
                 state = raw.upper() in ("ON", "1", "TRUE", "YES")
                 bus.safe_mode = state

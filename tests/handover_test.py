@@ -17,11 +17,23 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import socket
 import sys
 import time
+import urllib.parse
 import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from app import config as layout  # noqa: E402
+
+WEAK_PRUNGS = {
+    spec["id"]
+    for orbit in layout.CONSTELLATIONS.values()
+    for spec in orbit
+    if spec["family"] == "weak-prng"
+}
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:18080"
 WAIT_SECONDS = int(sys.argv[2]) if len(sys.argv) > 2 else 240
@@ -82,8 +94,10 @@ def main() -> None:
             return
         snapshot = api("/api/link")
         routes = snapshot.get("challenge_routes") or {}
+        # 目标必须已经识别出来（可见或侦察过），否则服务端会拒绝锁定。
+        known = set(api("/api/state?token=" + urllib.parse.quote(token))["discovered_ids"])
         weak = [(sid, r) for sid, r in routes.items()
-                if r.get("family") == "weak-prng" and r.get("status") == "ok"]
+                if sid in WEAK_PRUNGS and sid in known and r.get("status") == "ok"]
         if not weak:
             print("[SKIP] 当前没有可达的弱 PRNG 目标星，等待下一接触窗口")
             return

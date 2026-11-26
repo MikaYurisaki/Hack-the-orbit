@@ -496,11 +496,6 @@ class SubmitIn(BaseModel):
     challenge: str | None = None
 
 
-class HintIn(BaseModel):
-    token: str
-    challenge: str | None = None
-
-
 class ResetIn(BaseModel):
     token: str
     challenge: str | None = None
@@ -719,9 +714,7 @@ async def bus_status(token: str, sat: str | None = None):
     item = REGISTRY[slug]
     return {
         "satellite": slug,
-        "title": item["title"],
-        "family": item["family"],
-        "family_label": item["family_label"],
+        "orbit": item["orbit"],
         "module": module,
         "chain": [
             {"stage": "payload", "label": "载荷舱", "done": module["payload_owned"],
@@ -757,9 +750,12 @@ async def probe(body: ProbeIn):
     if team is None:
         return JSONResponse(status_code=401, content={"error": "invalid token"})
     known = discovered_ids(team["id"])
-    visible = set(universe_snapshot(ORBITS)["direct_ids"])
-    if body.satellite not in known and body.satellite not in visible:
-        return JSONResponse(status_code=403, content={"error": "satellite_not_known"})
+    snap = universe_snapshot(ORBITS)
+    visible = set(snap["direct_ids"])
+    # 雷达圈内的目标可以探测（回波），圈外的既看不见也打不到。
+    radar = {n["id"] for n in snap.get("nodes", []) if n.get("radar")}
+    if body.satellite not in known and body.satellite not in visible and body.satellite not in radar:
+        return JSONResponse(status_code=403, content={"error": "satellite_not_contactable"})
 
     result = universe_probe(ORBITS, body.satellite)
     if not result.get("ok"):
@@ -828,15 +824,23 @@ async def track(orbit: str = config.DEFAULT_ORBIT):
 
 
 @app.get("/api/challenges")
-async def challenges_api(orbit: str | None = None):
+async def challenges_api(orbit: str | None = None, token: str | None = None):
+    """卫星清单：只有编号、轨道与轨道面位置，没有载荷类型。
+
+    载荷类型是情报，不是公开目录。选手必须先探测出这颗星在做什么，
+    才能判断它值不值得打。传 token 时只回本队已识别的卫星。
+    """
     items = ORDERED if not orbit else [c for c in ORDERED if c["orbit"] == orbit]
+    if token and DB is not None:
+        team = team_by_token(token)
+        if team is not None:
+            seen = discovered_ids(team["id"])
+            items = [c for c in items if c["slug"] in seen]
     return [
         {
-            "slug": c["slug"], "id": c["id"], "title": c["title"], "summary": c["summary"],
-            "port": c["port"], "orbit": c["orbit"], "family": c["family"],
-            "family_label": c["family_label"], "satellite_id": c["satellite_id"],
-            "satellite_label": c["satellite_label"], "color": c["color"],
-            "backend": c.get("backend", "engine"), "access": c.get("access", {}),
+            "slug": c["slug"], "id": c["id"], "orbit": c["orbit"],
+            "satellite_id": c["satellite_id"], "satellite_label": c["satellite_label"],
+            "color": c["color"],
         }
         for c in items
     ]
@@ -869,10 +873,15 @@ async def create_team(body: TeamIn):
     name = body.name.strip() or "anonymous"
     token = secrets.token_urlsafe(16)
     port = alloc_proxy_port()
-    # 默认锁定地面站当前看得见的一颗星；若恰好全在视界外，则挑一颗
-    # ISL 路由可达的星，避免开局就显示"NO ROUTE"这种无意义的红字。
+    # 默认锁定地面站此刻真正看得见的一颗星（任意轨道）。开局即"已识别"，
+    # 不会出现"目标是颗没被侦察过的星"这种自相矛盾的状态。
+    visible_ids = [
+        sat["id"]
+        for snapshot in STATE["all"].values()
+        for sat in (snapshot.get("satellites") or [])
+        if sat.get("visible")
+    ]
     snapshot = STATE["all"].get(config.DEFAULT_ORBIT, {})
-    visible_ids = [s["id"] for s in snapshot.get("satellites", []) if s.get("visible")]
     routes = snapshot.get("challenge_routes") or {}
     reachable = [sid for sid, r in routes.items() if r.get("status") == "ok"]
     initial = (visible_ids or reachable or ["L01-01"])[0]
@@ -883,6 +892,9 @@ async def create_team(body: TeamIn):
     )
     DB.commit()
     team_id = cur.lastrowid
+    # 建队这一刻星图上能看到的星，直接进侦察表：选手看到的第一屏
+    # 就是他真的能看见的那几颗，而不是一份印刷好的 20 星清单。
+    record_discovery(team_id)
     for item in ORDERED:
         flag_hash = write_flag(team_id, item["slug"], new_flag(team_id, item["slug"]))
         DB.execute(
@@ -916,6 +928,19 @@ async def select_challenge(body: ChallengeIn):
     item = REGISTRY[slug]
     old_slug = challenge_getter(team["id"])
 
+    # 目标必须是"已经被识别出来"的星：直连可见，或者侦察过。
+    # 界面上的下拉开头就是这么筛的，服务端再挡一次，防止有人直接调接口
+    # 把 20 颗星全当靶子点着玩。
+    if slug != old_slug:
+        known = set(discovered_ids(team["id"]))
+        direct = set(universe_snapshot(ORBITS)["direct_ids"])
+        if slug not in known and slug not in direct:
+            return JSONResponse(
+                status_code=403,
+                content={"error": "satellite_not_identified",
+                         "detail": "该卫星尚未识别，先在指挥中心锁定并探测它"},
+            )
+
     DB.execute("UPDATE teams SET active_challenge=? WHERE id=?", (slug, team["id"]))
     DB.commit()
 
@@ -938,10 +963,6 @@ async def select_challenge(body: ChallengeIn):
         asyncio.create_task(_warm_container(team["id"], slug, item["family"], item["orbit"]))
     return {
         "active_challenge": slug,
-        "challenge_title": item["title"],
-        "family": item["family"],
-        "backend": item.get("backend", "engine"),
-        "access": item.get("access", {}),
         "orbit": item["orbit"],
         "target_satellite_id": slug,
         "proxy_port": team["port"],
@@ -986,29 +1007,6 @@ async def submit(body: SubmitIn):
     return {"correct": bool(correct), "message": message, "score": total_score(team["id"])}
 
 
-@app.post("/api/hint")
-async def hint(body: HintIn):
-    assert DB is not None
-    team = team_by_token(body.token)
-    if team is None:
-        return JSONResponse(status_code=401, content={"error": "invalid token"})
-    slug = resolve(body.challenge) or challenge_getter(team["id"])
-    progress = progress_row(team["id"], slug)
-    if progress is None:
-        return JSONResponse(status_code=400, content={"error": "unknown challenge"})
-    hints = REGISTRY[slug]["hints"]
-    used = min(progress["hint_used"], len(hints))
-    if used >= len(hints):
-        return {"hint": "no more hints", "hint_used": used, "penalty": used * 20}
-    DB.execute(
-        "UPDATE progress SET hint_used=hint_used+1 WHERE team_id=? AND challenge_id=?",
-        (team["id"], REGISTRY[slug]["id"]),
-    )
-    DB.commit()
-    add_event("hint", f"team#{team['id']} used hint {used + 1} on {slug}")
-    return {"hint": hints[used], "hint_used": used + 1, "penalty": (used + 1) * 20}
-
-
 @app.post("/api/reset")
 async def reset(body: ResetIn):
     assert DB is not None
@@ -1049,28 +1047,35 @@ async def state(token: str):
     ).fetchall()
     submissions = [dict(s) for s in subs]
     progress = []
+    seen = set(discovered_ids(team["id"]))
     for item in ORDERED:
+        # 没识别出来的星不进进度表：否则等于把整张靶场清单发给选手。
+        if item["slug"] not in seen:
+            continue
         row = progress_row(team["id"], item["slug"])
         if row:
             progress.append({
-                "slug": item["slug"], "title": item["title"], "orbit": item["orbit"],
-                "family": item["family"], "solved": bool(row["solved"]),
-                "score": row["score"], "hint_used": row["hint_used"],
+                "slug": item["slug"], "orbit": item["orbit"],
+                "solved": bool(row["solved"]), "score": row["score"],
             })
     events = DB.execute("SELECT ts,type,payload FROM events ORDER BY id DESC LIMIT 20").fetchall()
     return {
         "team": {
             "id": team["id"], "name": team["name"], "port": team["port"],
             "score": total_score(team["id"]),
-            "hint_used": team["hint_used"],
             "solved": team["solved"],
             "active_challenge": team["active_challenge"],
         },
-        "active_challenge": REGISTRY.get(team["active_challenge"]),
+        "active_challenge": {
+            "slug": team["active_challenge"],
+            "orbit": (REGISTRY.get(team["active_challenge"]) or {}).get("orbit"),
+        },
         "challenges": progress,
+        "known_count": len(seen),
+        "total_count": len(ORDERED),
         "submissions": submissions,
         "events": [dict(e) for e in events],
-        "discovered_ids": sorted(discovered_ids(team["id"])),
+        "discovered_ids": sorted(seen),
     }
 
 

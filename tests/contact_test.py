@@ -113,15 +113,27 @@ def main() -> None:
     print(f"[PASS]探针 {geo_visible[0]} → {result['path']} / {len(result['links'])} 段链路 / "
           f"{len(result['discovered_ids'])} 星")
 
+    # 只有"已识别"的星才能被锁定：跳数预算之外的星得先能被雷达看到。
     if blocked:
-        api("/api/challenge", {"token": token, "slug": blocked[0]})
-        time.sleep(1.2)
-        out = probe(port)
-        assert "[LINK DOWN]" in out, out[:400]
-        reason_line = out.strip().splitlines()[-1]
-        assert ("跳数" in reason_line or "地平线" in reason_line
-                or "路由" in reason_line), reason_line
-        print(f"[PASS] {blocked[0]} rejected: {reason_line[:90]}")
+        uni = api(f"/api/universe?token={qs}")
+        radar = {n["id"] for n in uni["nodes"] if n.get("radar")}
+        known = set(api(f"/api/state?token={qs}")["discovered_ids"])
+        cand = [sid for sid in blocked if sid in known or sid in radar]
+        if cand:
+            slug = cand[0]
+            if slug not in known:
+                api("/api/probe", {"token": token, "satellite": slug})
+            api("/api/challenge", {"token": token, "slug": slug})
+            time.sleep(1.2)
+            out = probe(port)
+            # 协议引擎会写明拒绝原因；真机后端（容器/sshd）只看得到连接被重置。
+            assert "[LINK DOWN]" in out or out.strip() == "", out[:400]
+            reason_line = out.strip().splitlines()[-1] if out.strip() else "connection reset"
+            assert ("跳数" in reason_line or "地平线" in reason_line
+                    or "路由" in reason_line or "reset" in reason_line), reason_line
+            print(f"[PASS] {slug} rejected: {reason_line[:90]}")
+        else:
+            print("[SKIP] 被跳数预算挡住的星此刻都不在雷达圈内")
     else:
         print("[PASS] 20 星构型下全部目标在跳数预算内，拒绝分支由 unit_gate 覆盖")
 

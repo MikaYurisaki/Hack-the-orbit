@@ -16,7 +16,6 @@ from datetime import datetime, timedelta, timezone
 from sgp4.api import Satrec, jday
 
 from . import config
-from .challenges import info as challenge_info
 
 FALLBACK_TLE = """ISS (ZARYA)
 1 25544U 98067A   26001.00000000  .00016717  00000+0  10270-3 0  9990
@@ -473,10 +472,11 @@ def universe_snapshot(engines: dict[str, "ConstellationEngine"],
             elev = float(r["elevation_deg"])
             if visible:
                 visible_by_orbit[key] += 1
+            # 只给几何与链路事实：载荷类型属于情报，必须由选手自己侦察出来，
+            # 不能随星图接口一起下发。
             node = {
                 "id": sid, "label": r["label"], "orbit": key,
-                "color": r["color"], "family": r["family"],
-                "payload": r["family"], "payload_label": r["payload_label"],
+                "color": r["color"],
                 "elevation_deg": elev,
                 "visible": visible,
                 "direct": visible,
@@ -763,8 +763,7 @@ class ConstellationEngine:
             "orbit": self.key,
             "nodes": [{
                 "id": s["id"], "label": s["label"], "plane": s["plane"], "slot": s["slot"],
-                "family": s["family"], "payload": s["family"],
-                "payload_label": s["payload_label"], "challenge": s["id"],
+                "challenge": s["id"],
                 "color": s["color"], "ecef_km": [round(c, 3) for c in pos[s["id"]]],
             } for s in self.specs],
             "edges": edges,
@@ -843,7 +842,6 @@ class ConstellationEngine:
             "status": status,
             "target": target,
             "target_label": spec["label"],
-            "family": spec["family"],
             "path": path if available else [],
             "hops": hops,
             "distance_km": round(km, 1),
@@ -862,9 +860,6 @@ class ConstellationEngine:
                 "plane": spec["plane"],
                 "slot": spec["slot"],
                 "challenge": spec["id"],
-                "family": spec["family"],
-                "payload": spec["family"],
-                "payload_label": spec["payload_label"],
             })
             records.append(d)
         records.sort(key=lambda r: r["elevation_deg"], reverse=True)
@@ -913,9 +908,6 @@ class ConstellationEngine:
             "plane": r["plane"],
             "slot": r["slot"],
             "challenge": r["challenge"],
-            "family": r["family"],
-            "payload": r["family"],
-            "payload_label": r["payload_label"],
             "elevation_deg": r["elevation_deg"],
             "visible": r["visible"],
             "range_km": r["range_km"],
@@ -929,24 +921,14 @@ class ConstellationEngine:
         graph = self._graph(pos)
         dist, prev = self._dijkstra(graph, chosen["satellite_id"])
         challenge_routes: dict[str, dict] = {}
-        family_best: dict[str, dict] = {}
         for spec in self.specs:
             route = self._route_info(spec["id"], pos, dist, prev, chosen["satellite_id"])
             route["target_label"] = spec["label"]
             challenge_routes[spec["id"]] = route
-            family = spec["family"]
-            old = family_best.get(family)
-            if route["available"] and (old is None or route["delay_ms"] < old["delay_ms"]):
-                family_best[family] = route
-        for family in config.TARGET_PORTS:
-            if family not in family_best:
-                family_best[family] = {"available": False, "path": [], "hops": 0,
-                                       "delay_ms": 0.0, "distance_km": 0.0}
 
         active_spec = self.spec_by_id.get(self.active_challenge, self.specs[0])
         active_route = challenge_routes.get(active_spec["id"], {})
         isl_ms = float(active_route.get("delay_ms", 0.0) or 0.0)
-        meta = challenge_info(active_spec["id"]) or {}
         allowed = set(LinkMetrics.__dataclass_fields__)
         payload = {k: v for k, v in chosen.items() if k in allowed}
         payload.update({
@@ -963,18 +945,14 @@ class ConstellationEngine:
                 if others else {}
             ),
             "challenge": active_spec["id"],
-            "challenge_title": meta.get("title", active_spec["id"]),
-            "target_family": active_spec["family"],
             "target_satellite_id": active_spec["id"],
             "target_satellite": active_spec["label"],
-            "payload": active_spec["family"],
             "route": list(active_route.get("path", [])),
             "route_hops": int(active_route.get("hops", 0) or 0),
             "isl_distance_km": float(active_route.get("distance_km", 0.0) or 0.0),
             "isl_delay_ms": round(isl_ms, 3),
             "isl_loss_per_hop": self.isl_loss_per_hop,
             "total_one_way_ms": round(chosen["delay_one_way_ms"] + isl_ms, 3),
-            "routes": family_best,
             "challenge_routes": challenge_routes,
             "route_status": active_route.get(
                 "status", "ok" if active_route.get("available") else "no_path"),

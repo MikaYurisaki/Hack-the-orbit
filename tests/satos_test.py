@@ -13,11 +13,15 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import socket
 import sys
 import time
 import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from app import config as layout  # noqa: E402
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:18080"
 HOST = BASE.split("//")[1].split(":")[0]
@@ -92,17 +96,15 @@ def send(sock: socket.socket, line: str, wait: float = 1.2) -> str:
 
 
 def pick_container_target() -> str:
-    """挑一颗由容器承接的星（ground-station 族）。GEO 恒定可见，最稳。"""
-    items = api("/api/challenges")
-    rows = items if isinstance(items, list) else items.get("challenges", [])
-    geo = [c for c in rows
-           if c.get("family") == "ground-station" and c.get("orbit") == "geo"
-           and c.get("backend") != "tcp"]
-    if geo:
-        return geo[0]["slug"]
-    gs = [c for c in rows
-          if c.get("family") == "ground-station" and c.get("backend") != "tcp"]
-    return gs[0]["slug"] if gs else "G02"
+    """GEO 上的 ground-station 星：地面站恒定可见，容器一定拉得起来。"""
+    for spec in layout.CONSTELLATIONS["geo"]:
+        if spec["family"] == "ground-station":
+            return spec["id"]
+    for orbit in layout.CONSTELLATIONS.values():
+        for spec in orbit:
+            if spec["family"] == "ground-station":
+                return spec["id"]
+    return "G02"
 
 
 def main() -> int:

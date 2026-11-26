@@ -10,11 +10,15 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import socket
 import sys
 import time
 import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from app import config as layout  # noqa: E402
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:18080"
 HOST = BASE.split("//")[1].split(":")[0]
@@ -65,7 +69,7 @@ def exploit(sock: socket.socket, family: str) -> str:
     elif family == "ccsds-overflow":
         raw = send(sock, "TC 08 23 C1 00 FF FF", 1.6)
         # 越界回显是 hex dump，flag 要解出来才是明文。
-        dump = re.search(r"dump \(hex\): ([0-9a-fA-F]+)", raw)
+        dump = re.search(r"adjacent buffer: ([0-9a-fA-F]+)", raw)
         decoded = ""
         if dump:
             try:
@@ -108,18 +112,17 @@ def main() -> None:
 
     # GEO 对西安恒定可见，单程时延稳定，适合跑完整的横向移动链；
     # LEO 一次过境只有几分钟，SSH 式的三段操作经常做不完。
-    catalog = api("/api/challenges")
     satos = (api("/api/health") or {}).get("satos") or {}
     # 已迁到 sat-os 容器的载荷族走 TT&C + 真 shell 的入口，总线命令族
     # 不再适用；这里挑一颗仍由协议引擎承接的 GEO 星来测三舱链。
     migrated = {"ground-station"} if satos.get("enabled") else set()
-    candidates = [c for c in catalog
-                  if c["orbit"] == "geo" and c["family"] not in migrated
-                  and c.get("backend", "engine") != "tcp"]
+    candidates = [spec for spec in layout.CONSTELLATIONS["geo"]
+                  if spec["family"] not in migrated
+                  and spec["family"] != "ground-ops"]
     assert candidates, "expected a GEO payload still served by the protocol engine"
     # ccsds 的解法是定长帧构造，最稳；nav 依赖随机初值，容易在慢链路上超时。
-    candidates.sort(key=lambda c: 0 if c["family"] == "ccsds-overflow" else 1)
-    slug, family = candidates[0]["slug"], candidates[0]["family"]
+    candidates.sort(key=lambda spc: 0 if spc["family"] == "ccsds-overflow" else 1)
+    slug, family = candidates[0]["id"], candidates[0]["family"]
     api("/api/challenge", {"token": token, "slug": slug})
 
     link = None
@@ -137,7 +140,8 @@ def main() -> None:
 
     sock = socket.create_connection((HOST, port), timeout=20)
     banner = drain(sock, 1.6)
-    assert "sat-bus" in banner or "BUS" in banner, banner[:200]
+    # 界面不再给任何"输入 BUS 看三舱"的提示：链路建立只回一行链路 JSON。
+    assert '"type": "link"' in banner, banner[:200]
 
     # 还没打穿载荷舱时，两个下游舱必须拒绝。
     locked = send(sock, "BUS LOGIN comms GUESS", 0.8)
@@ -171,7 +175,7 @@ def main() -> None:
     assert before["pointing_error_deg"] == 0.0, before
 
     inject = send(sock, "BUS ADCS PARAM kp 1e6", 1.0)
-    assert "不稳定" in inject, inject[:300]
+    assert "发散" in inject, inject[:300]
     print("[PASS] unstable control gain accepted")
 
     # 物理量必须进链路：/api/link 的余量与丢包要真的变差。

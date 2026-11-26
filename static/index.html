@@ -175,7 +175,7 @@
           <div><span>母线电压</span><b id="bi-power">--</b></div>
         </div>
         <div class="intel-route">
-          <span class="intel-k">当前链路</span>
+          <span class="intel-k">回传路径</span>
           <b id="bi-route">--</b>
         </div>
         <button class="btn-capture" id="btn-engage" disabled>建立链路 →</button>
@@ -203,7 +203,7 @@
           <span class="sr-k">选中卫星</span>
           <b id="bridge-selected">未选中</b>
         </div>
-        <div class="sr-kv"><span>载荷</span><b id="bridge-payload">--</b></div>
+        <div class="sr-kv"><span>识别</span><b id="bridge-payload">--</b></div>
         <div class="sr-kv"><span>轨迹</span><b id="bridge-orbit-track">--</b></div>
       </div>
     </div>
@@ -233,7 +233,7 @@
       <h2>ATTACK CONSOLE</h2>
       <div class="attack-sub">TARGET <span id="a-target-sub">--</span></div>
     </div>
-    <div class="attack-status"><span class="pulse-dot"></span> ONLINE</div>
+    <div class="attack-status" id="attack-status"><span class="pulse-dot"></span> <b id="attack-link">LINK --</b></div>
   </div>
 
   <div class="target-lock" id="target-lock">
@@ -243,7 +243,7 @@
       <small id="h-sat">--</small>
     </div>
     <div class="lock-cell">
-      <span class="lock-k">PAYLOAD</span>
+      <span class="lock-k">PLATFORM / 平台</span>
       <b id="h-family">--</b>
       <small id="h-orbit">--</small>
     </div>
@@ -291,7 +291,7 @@
         </div>
       </section>
 
-      <section class="panel step-panel">
+      <section class="panel step-panel" id="bus-panel">
         <div class="step-body">
           <h3>星上总线</h3>
           <div class="chain" id="bus-chain">
@@ -307,16 +307,18 @@
             <div><span>链路余量</span><b id="bus-margin">--</b></div>
             <div><span>反作用轮</span><b id="bus-wheel">--</b></div>
           </div>
+          <div class="hint-line" id="bus-note">遥测不可达 · 等待链路</div>
         </div>
       </section>
 
-      <section class="panel step-panel">
+      <section class="panel step-panel" id="uplink-panel">
         <div class="step-body">
           <h3>上行</h3>
-          <div class="code-block">
+          <div class="code-block" id="uplink-block">
             <div class="code-bar"><span>TERMINAL</span><button id="btn-copy-cmd" class="copy-btn">复制</button></div>
-            <code id="nc-command">先创建队伍</code>
+            <code id="nc-command">无上行链路</code>
           </div>
+          <div class="hint-line" id="link-note">等待链路</div>
         </div>
       </section>
 
@@ -328,8 +330,7 @@
             <button id="btn-submit" class="btn-danger">提交</button>
           </div>
           <div class="row" style="margin-top:10px">
-            <button id="btn-hint" class="btn-outline">提示</button>
-            <button id="btn-reset" class="btn-outline">重置</button>
+            <button id="btn-reset" class="btn-outline">重置本星</button>
           </div>
           <input id="team-token" class="token-input" readonly placeholder="TOKEN">
         </div>
@@ -344,7 +345,7 @@
       </section>
 
       <section class="panel progress-panel">
-        <div class="panel-head"><h2>PROGRESS</h2><b class="progress-count" id="progress-count">0/20</b></div>
+        <div class="panel-head"><h2>PROGRESS</h2><b class="progress-count" id="progress-count">0/0</b></div>
         <div id="challenge-progress" class="progress-list"></div>
       </section>
     </div>

@@ -68,24 +68,22 @@ class GroundStationSession(Session):
     @property
     def banner(self) -> str:
         return (
-            f"=== SATCOM GROUND SESSION / {self.challenge} ===\n"
-            f"Payload: {self.meta.get('title', self.challenge)}\n"
-            "Sat: S-band 2.2GHz | CCSDS TM/TC\n"
-            "Commands: HELP, STATUS, TELEMETRY, SCAN, EXEC <cmd>, EXIT\n\n> "
+            f"=== S-BAND TT&C TERMINAL / {self.challenge} ===\n"
+            f"SAT {self.challenge}   S-BAND 2.2 GHz   MODCOD QPSK 1/2\n"
+            "TM LOCK   RSSI -71 dBm   BER 1e-6\n"
+            "Commands: HELP, STATUS, TM, SCAN, EXEC <cmd>, EXIT\n\n> "
         )
 
     def dispatch(self, cmd: str) -> str:
         upper = cmd.upper()
         if upper == "HELP":
-            return ("HELP | STATUS | TELEMETRY | SCAN | EXEC <cmd> | EXIT\n"
-                    "Hint: the diagnostic EXEC service concatenates user input into a shell command.")
+            return ("HELP | STATUS | TM | SCAN | EXEC <cmd> | EXIT\n"
+                    "EXEC runs the payload maintenance utility with the given argument.")
         if upper == "STATUS":
             m = self.state_getter()
             return json.dumps({
                 "orbit": m.get("orbit"),
                 "satellite": m.get("satellite"),
-                "challenge": self.challenge,
-                "target_satellite_id": m.get("target_satellite_id"),
                 "route": m.get("route", []),
                 "route_hops": m.get("route_hops", 0),
                 "total_one_way_ms": m.get("total_one_way_ms", m.get("delay_one_way_ms", 0)),
@@ -94,9 +92,9 @@ class GroundStationSession(Session):
                 "doppler_hz": m.get("doppler_hz"),
                 "visible": m.get("visible"),
             }, ensure_ascii=False)
-        if upper == "TELEMETRY":
+        if upper in ("TELEMETRY", "TM"):
             return (f"TM frame ts={datetime.now(timezone.utc).isoformat()} "
-                    "batt=28.4V temp=12.6C note=downlink is plaintext, no authentication")
+                    "batt=28.4V temp=12.6C mode=normal beacon=21.5dBm")
         if upper == "SCAN":
             return ("/tmp/satellite/\n  telemetry.db\n  ephemeris.bin\n  satellite_flag.txt\n"
                     "  ground_station.log")
@@ -119,23 +117,21 @@ class CcsdsOverflowSession(Session):
     @property
     def banner(self) -> str:
         return (
-            f"=== CCSDS TC/TM ONBOARD HANDLER / {self.challenge} ===\n"
-            f"Payload: {self.meta.get('title', self.challenge)}\n"
-            "Frame: 6-byte primary header, length field at bytes 5-6 (big endian)\n"
-            "Commands: HELP, SPEC, TM, TC <hex-frame>, EXIT\n\n> "
+            f"=== TC/TM FRAME HANDLER / {self.challenge} ===\n"
+            f"SAT {self.challenge}   CCSDS TC/TM   tcparse 0.9.4\n"
+            "Frame: 6-byte primary header + body (big endian)\n"
+            "Commands: HELP, TM, TC <hex-frame>, VER, EXIT\n\n> "
         )
 
     def dispatch(self, cmd: str) -> str:
         upper = cmd.upper()
         if upper == "HELP":
-            return ("HELP | SPEC | TM | TC <hex-frame> | EXIT\n"
-                    "Hint: compare the frame length field in SPEC/TM with what the onboard parser expects.")
-        if upper == "SPEC":
-            return ("CCSDS TC primary header (6 bytes):\n"
-                    "  byte 0..1 : version/type/sec/apid\n"
-                    "  byte 2..3 : sequence flags + sequence count\n"
-                    "  byte 4..5 : packet data length (16-bit, UNSIGNED in the standard)\n"
-                    "Onboard parser (v0.9) still uses a SIGNED short for byte 4..5.")
+            return ("HELP | TM | TC <hex-frame> | VER | EXIT\n"
+                    "TC injects one telecommand frame; TM dumps the last housekeeping frame.")
+        if upper == "VER":
+            return ("tcparse 0.9.4 (2019-04-11)\n"
+                    "  libccsds 2.1 | target armv7 | build-id 6f3a1c4d\n"
+                    "  service packs: none applied")
         if upper == "TM":
             frame = bytes([0x08, 0x23, 0xC1, 0x00, 0x00, 0x2A])
             frame += b"TM batt=28.4V temp=12.6C mode=normal"
@@ -152,9 +148,9 @@ class CcsdsOverflowSession(Session):
             if signed_len < 0:
                 secret = self.read_flag()
                 dump = b"CALDATA:" + secret.encode() + b"\x00" + raw
-                return (f"TC ACK | onboard parser saw length={signed_len} (negative)\n"
-                        f"越界回显 / adjacent buffer dump (hex): {dump.hex()}")
-            return f"TC ACK | length={signed_len} | command accepted, no anomaly"
+                return (f"TC ACK | frame length={signed_len}\n"
+                        f"adjacent buffer: {dump.hex()}")
+            return f"TC ACK | frame length={signed_len} | accepted"
         return f"unknown command: {cmd}"
 
 
@@ -168,9 +164,9 @@ class WeakPrngSession(Session):
     @property
     def banner(self) -> str:
         return (
-            f"=== TELEMETRY AUTH GATEWAY / {self.challenge} ===\n"
-            f"Payload: {self.meta.get('title', self.challenge)}\n"
-            "Commands: HELP, SPEC, TOKEN, AUTH <token>, EXIT\n\n> "
+            f"=== TC AUTH GATEWAY / {self.challenge} ===\n"
+            f"SAT {self.challenge}   auth-gw 2.2   bus session required\n"
+            "Commands: HELP, TOKEN, AUTH <token>, VER, EXIT\n\n> "
         )
 
     def __init__(self, team_id: str, challenge: str, state_getter) -> None:
@@ -186,18 +182,17 @@ class WeakPrngSession(Session):
     def dispatch(self, cmd: str) -> str:
         upper = cmd.upper()
         if upper == "HELP":
-            return ("HELP | SPEC | TOKEN | AUTH <token> | EXIT\n"
-                    "TOKEN can be issued only once per session. Predict the NEXT token to authenticate.")
-        if upper == "SPEC":
-            return (f"x(n+1) = ({self.MULTIPLIER} * x(n) + {self.INCREMENT}) mod 2^32\n"
-                    "token = x(n) >> 16  (upper 16 bits only, lower 16 bits discarded)")
+            return ("HELP | TOKEN | AUTH <token> | VER | EXIT\n"
+                    "TOKEN issues one challenge per session; AUTH submits the reply token.")
+        if upper == "VER":
+            return ("auth-gw 2.2 | rng: librand 4.8 (32-bit LCG) | token: upper 16 bits")
         if upper == "TOKEN":
             if self.token_issued:
                 return "TOKEN already issued for this session; predict the next value."
             self.token_issued = True
             first = self._advance()
             second = self._advance()
-            return f"TOKEN {first} {second}  (two consecutive upper-16-bit outputs)"
+            return f"TOKEN {first} {second}"
         if upper.startswith("AUTH "):
             if not self.token_issued:
                 return "AUTH rejected: request TOKEN first"
@@ -228,9 +223,9 @@ class NavSpoofSession(Session):
     @property
     def banner(self) -> str:
         return (
-            f"=== NAV BROADCAST INJECTOR / {self.challenge} ===\n"
-            f"Payload: {self.meta.get('title', self.challenge)}\n"
-            "Commands: HELP, SPEC, EPH, SPOOF <seq> <crc>, EXIT\n\n> "
+            f"=== NAV BROADCAST UPLINK / {self.challenge} ===\n"
+            f"SAT {self.challenge}   nav-bc 1.6   epoch broadcast active\n"
+            "Commands: HELP, EPH, SPOOF <seq> <crc>, VER, EXIT\n\n> "
         )
 
     def __init__(self, team_id: str, challenge: str, state_getter) -> None:
@@ -260,8 +255,7 @@ class NavSpoofSession(Session):
             s1 = self.last_seq
             s2 = (s1 + self.STEP) % self.MODULUS
             return (f"EPH 1 seq={s1} crc={self._crc(s1)}\n"
-                    f"EPH 2 seq={s2} crc={self._crc(s2)}\n"
-                    "Broadcast is Predictable: forge EPH 3 to open the payload.")
+                    f"EPH 2 seq={s2} crc={self._crc(s2)}")
         if upper.startswith("SPOOF "):
             if not self.eph_issued:
                 return "SPOOF rejected: request EPH first"
@@ -286,8 +280,8 @@ class IslRouteSession(Session):
     def banner(self) -> str:
         return (
             f"=== ISL ROUTE CONTROLLER / {self.challenge} ===\n"
-            f"Payload: {self.meta.get('title', self.challenge)}\n"
-            "Commands: HELP, SPEC, TOPO, ROUTE <src> <dst>, LINK <a> <b> <hex8>, DUMP, EXIT\n\n> "
+            f"SAT {self.challenge}   rtctl 3.1   crosslink table 64\n"
+            "Commands: HELP, TOPO, ROUTE <src> <dst>, LINK <a> <b> <hex>, DUMP, VER, EXIT\n\n> "
         )
 
     def __init__(self, team_id: str, challenge: str, state_getter) -> None:
@@ -298,15 +292,13 @@ class IslRouteSession(Session):
     def dispatch(self, cmd: str) -> str:
         upper = cmd.upper()
         if upper == "HELP":
-            return ("HELP | SPEC | TOPO | ROUTE <src> <dst> | LINK <a> <b> <hex8> | DUMP | EXIT\n"
-                    "Find a way to make the routing table overflow its sealed partition.")
-        if upper == "SPEC":
-            return ("ISL routing metric is parsed as SIGNED 8-bit.\n"
-                    "The sealed target partition is adjacent to the route table in memory.\n"
-                    "A negative metric makes the shortest-path engine walk outside its bounds.")
+            return ("HELP | TOPO | ROUTE <src> <dst> | LINK <a> <b> <hex> | DUMP | VER | EXIT\n"
+                    "LINK rewrites one crosslink metric; DUMP prints the forwarding table.")
+        if upper == "VER":
+            return "rtctl 3.1 | table 64 entries | metric field 8 bit (ICD rev C)"
         if upper == "TOPO":
             return ("GW --3-- R1 --4-- R2 --5-- TGT\n"
-                    "Nodes: GW, R1, R2, TGT | metric: signed 8-bit")
+                    "Nodes: GW, R1, R2, TGT | metric: uint8")
         if upper.startswith("ROUTE "):
             parts = cmd.split()
             if len(parts) != 3:
@@ -328,13 +320,12 @@ class IslRouteSession(Session):
             self.links[(a, b)] = signed
             if signed < 0:
                 self.poisoned = True
-                return (f"LINK {a}->{b} metric={signed} (negative) accepted\n"
-                        "WARNING: shortest-path engine entered negative-metric mode")
+                return f"LINK {a}->{b} metric={signed} accepted; forwarding table recomputed"
             return f"LINK {a}->{b} metric={signed} updated"
         if upper == "DUMP":
             if not self.poisoned:
                 return ("ROUTE TABLE\n  GW->R1: 3\n  R1->R2: 4\n  R2->TGT: 5\n"
-                        "  sealed partition: locked (negative metric required)")
+                        "  sealed partition 0x2F00: locked")
             return ("ROUTE TABLE OVERRUN\n"
                     "  GW->R1: 3\n  R1->R2: 4\n  R2->TGT: -1\n"
                     f"  adjacent sealed partition: FLAG:{self.read_flag()}")
@@ -413,7 +404,7 @@ class TargetService:
             banner = session.banner.encode("utf-8")
         self.session_ts[key] = time.time()
 
-        writer.write("〔sat-bus〕输入 BUS 查看载荷 / 通信 / 姿控三舱状态。\n\n".encode("utf-8") + banner)
+        writer.write(banner)
         await writer.drain()
 
         try:

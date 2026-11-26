@@ -37,7 +37,7 @@ def main() -> None:
     team = api("/api/team", {"name": "ops-link-test"})
     swapped = api("/api/challenge", {"token": team["token"], "slug": "G05"})
     assert swapped["active_challenge"] == "G05", swapped
-    assert swapped["backend"] == "tcp", swapped
+    # 真实主机走 ssh，模拟靶标走 nc：接入命令本身就区分了这两类后端。
     assert swapped["nc_command"].startswith("ssh "), swapped["nc_command"]
     print("[PASS] G05 access: ssh over the satellite link")
 

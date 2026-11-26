@@ -50,13 +50,11 @@ class LinkProxy:
         meta = challenges.info(slug) or {}
         family = challenges.family_of(slug)
         isl_ms = float(route.get("delay_ms", 0.0) or 0.0)
+        # 只投影链路事实：载荷类型、题目标题都不进选手可见的链路视图。
         ctx.update({
             "challenge": slug,
-            "challenge_title": meta.get("title", slug),
-            "target_family": family,
             "target_satellite_id": slug,
             "target_satellite": route.get("target_label") or meta.get("satellite_label") or slug,
-            "payload": family,
             "route": list(route.get("path", [])),
             "route_hops": int(route.get("hops", 0) or 0),
             "isl_distance_km": float(route.get("distance_km", 0.0) or 0.0),
@@ -152,12 +150,10 @@ class LinkProxy:
             "type": "link",
             "orbit": metrics.get("orbit"),
             "challenge": slug,
-            "challenge_title": metrics.get("challenge_title", slug),
             "satellite": metrics.get("satellite"),
             "satellite_id": metrics.get("satellite_id", ""),
             "target_satellite_id": metrics.get("target_satellite_id", ""),
             "target_satellite": metrics.get("target_satellite", ""),
-            "payload": metrics.get("payload", ""),
             "route": list(metrics.get("route", [])),
             "route_hops": metrics.get("route_hops", 0),
             "isl_delay_ms": metrics.get("isl_delay_ms", 0.0),
