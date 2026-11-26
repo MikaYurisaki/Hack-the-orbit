@@ -13,6 +13,7 @@ import json
 import random
 import time
 
+from . import bus as satbus
 from . import challenges, config
 
 
@@ -64,14 +65,46 @@ class LinkProxy:
         return ctx
 
     @staticmethod
+    def attach_attitude(ctx: dict, team_id: int, slug: str) -> dict:
+        """把该星姿控舱的状态并进链路视图。
+
+        指向误差不是界面上的一个数字，而是真的要进丢包与带宽计算：
+        增益按 exp(-2.77(θ/θ3dB)^2) 掉，等效丢包同步上升。
+        """
+        q = satbus.REGISTRY.quality(team_id, slug)
+        ctx = dict(ctx)
+        ctx.update({
+            "attitude_state": q["attitude_state"],
+            "pointing_error_deg": q["pointing_error_deg"],
+            "beam_width_deg": q["beam_width_deg"],
+            "link_margin_db": q["link_margin_db"],
+            "nominal_margin_db": q["nominal_margin_db"],
+            "antenna_gain_db": q["gain_db"],
+            "bandwidth_scale": q["bandwidth_scale"],
+            "attitude_extra_loss": q["extra_loss"],
+            "attitude_bandwidth_scale": q["bandwidth_scale"],
+            "wheel_rpm": q["wheel_rpm"],
+            "wheel_saturated": q["wheel_saturated"],
+            "safe_mode": q["safe_mode"],
+            "link_lost": q["link_lost"],
+        })
+        return ctx
+
+    @staticmethod
     def contact_gate(ctx: dict) -> tuple[bool, str]:
         """接触窗口闸门。
 
         接入星必须在地面站视野内，并且目标星到接入星的星间跳数在链路预算内。
         第二个条件让"目标飞得更远"这件事真正影响可达性，而不是只改动画颜色。
+        姿态失控则直接判定失联：天线指向已经偏出可用范围，任何窗口都没用。
         """
         if not config.CONTACT_GATE_ENABLED:
             return True, ""
+        if ctx.get("link_lost"):
+            return False, "attitude_lost"
+        # 余量被指向误差吃穿之后，链路根本建立不起来 —— 不是"慢"，是通不了。
+        if float(ctx.get("link_margin_db", 0.0) or 0.0) < -8.0:
+            return False, "attitude_degraded"
         if not ctx.get("visible"):
             return False, "no_contact"
         status = ctx.get("route_status", "")
@@ -103,9 +136,9 @@ class LinkProxy:
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, team_id: int) -> None:
         slug = self.challenge_getter(team_id) or "L01-01"
         if challenges.backend_of(slug) == "tcp":
-            await self._handle_raw(reader, writer, slug)
+            await self._handle_raw(reader, writer, slug, team_id)
             return
-        metrics = self._context(self.state_getter(), slug)
+        metrics = self.attach_attitude(self._context(self.state_getter(), slug), team_id, slug)
         resume = self._valid_checkpoint(team_id, slug)
         gate_ok, gate_reason = self.contact_gate(metrics)
         hello = {
@@ -136,6 +169,12 @@ class LinkProxy:
             "next_route_open_target": metrics.get("next_route_open_target"),
             "gate": gate_ok,
             "gate_reason": gate_reason,
+            "attitude_state": metrics.get("attitude_state", "NOMINAL"),
+            "pointing_error_deg": metrics.get("pointing_error_deg", 0.0),
+            "beam_width_deg": metrics.get("beam_width_deg", 3.0),
+            "link_margin_db": metrics.get("link_margin_db", 0.0),
+            "wheel_rpm": metrics.get("wheel_rpm", 0.0),
+            "safe_mode": metrics.get("safe_mode", True),
         }
         try:
             writer.write(json.dumps(hello).encode() + b"\n")
@@ -145,9 +184,17 @@ class LinkProxy:
                               "当前构型下不可达")
                 elif gate_reason == "no_contact":
                     reason = "接入星已落到地平线下（LOS）"
+                elif gate_reason == "attitude_lost":
+                    reason = (f"目标星姿态失控（指向偏离 {metrics.get('pointing_error_deg', 0):.0f}°），"
+                              "天线主瓣已完全偏离地面站，星地链路中断")
+                elif gate_reason == "attitude_degraded":
+                    reason = (f"目标星天线指向偏差 {metrics.get('pointing_error_deg', 0):.1f}°，"
+                              f"链路余量 {metrics.get('link_margin_db', 0):.1f} dB，链路无法建立")
                 else:
                     reason = "目标星当前没有可用的星间路由"
-                if gate_reason == "no_contact":
+                if gate_reason in ("attitude_lost", "attitude_degraded"):
+                    window = "姿态不可控，等待星务安全模式复位或地面干预"
+                elif gate_reason == "no_contact":
                     aos = metrics.get("next_aos")
                     window = (f"下一次 AOS {aos[11:19]} UTC"
                               if isinstance(aos, str) and len(aos) >= 19
@@ -184,14 +231,15 @@ class LinkProxy:
                 while True:
                     await asyncio.sleep(0.3)
                     cur = self.state_getter()
-                    ok, _ = self.contact_gate(self._context(cur, slug))
+                    ok, _ = self.contact_gate(
+                        self.attach_attitude(self._context(cur, slug), team_id, slug))
                     if (not ok
                             or cur.get("handover_seq", 0) != initial_seq
                             or cur.get("orbit") != initial_orbit):
                         return cur
 
-            up = asyncio.create_task(self._pump(reader, target_writer, slug))
-            down = asyncio.create_task(self._pump(target_reader, writer, slug))
+            up = asyncio.create_task(self._pump(reader, target_writer, slug, team_id))
+            down = asyncio.create_task(self._pump(target_reader, writer, slug, team_id))
             watch = asyncio.create_task(watch_link())
             done, pending = await asyncio.wait(
                 {up, down, watch}, return_when=asyncio.FIRST_COMPLETED
@@ -203,7 +251,8 @@ class LinkProxy:
                     task.exception()
 
             cur_state = self.state_getter()
-            gate_now, gate_why = self.contact_gate(self._context(cur_state, slug))
+            gate_now, gate_why = self.contact_gate(
+                self.attach_attitude(self._context(cur_state, slug), team_id, slug))
             moved = (cur_state.get("handover_seq", 0) != initial_seq
                      or cur_state.get("orbit") != initial_orbit
                      or not gate_now)
@@ -255,37 +304,48 @@ class LinkProxy:
         src: asyncio.StreamReader,
         dst: asyncio.StreamWriter,
         slug: str,
+        team_id: int,
         announce: bool = True,
         bandwidth: int | None = None,
     ) -> None:
         """单方向转发：每个数据块都按当下轨道几何注入丢包、带宽与时延。
 
+        姿态耦合就在这里兑现：指向误差 -> 主瓣增益下降 -> 额外丢包上升、
+        可用带宽下降。玩家把姿控写坏之后，自己的 shell 会先变卡，然后断。
         announce=False 用于真实主机：平台不往字节流里塞自己的提示文本，
         否则 ssh 客户端会把它们当协议数据，直接报错断开。
         """
-        limit = float(bandwidth or config.BANDWIDTH_BYTES_PER_SEC)
+        base_limit = float(bandwidth or config.BANDWIDTH_BYTES_PER_SEC)
+        limit = base_limit
         tokens = limit
         last = time.monotonic()
         while True:
             data = await src.read(config.CHUNK_SIZE)
             if not data:
                 return
-            cur = self._context(self.state_getter(), slug)
+            cur = self.attach_attitude(self._context(self.state_getter(), slug), team_id, slug)
             ok, why = self.contact_gate(cur)
             if not ok:
                 if announce:
                     try:
-                        dst.write(f"\n[LINK LOST] {why}\n".encode())
+                        detail = ("姿态失控，天线指向偏出可用范围" if why == "attitude_lost"
+                                  else why)
+                        dst.write(f"\n[LINK LOST] {detail}\n".encode())
                         await dst.drain()
                     except Exception:
                         pass
                 return
-            # 星地段误码叠加每段 ISL 的转发丢包，跳数越多越容易丢。
+            # 星地段误码叠加每段 ISL 的转发丢包，跳数越多越容易丢；
+            # 指向误差再叠一层与增益成反比的额外丢包。
             hops = int(cur.get("route_hops", 0) or 0)
             per_hop = self._isl_loss(cur)
             loss = 1.0 - (1.0 - cur["loss_probability"]) * ((1.0 - per_hop) ** hops)
+            extra = float(cur.get("attitude_extra_loss", 0.0) or 0.0)
+            loss = 1.0 - (1.0 - loss) * (1.0 - extra)
             if random.random() < loss:
                 continue
+            # 天线增益掉多少，可用带宽就掉多少（同一条链路预算）。
+            limit = max(200.0, base_limit * float(cur.get("attitude_bandwidth_scale", 1.0) or 1.0))
             now = time.monotonic()
             tokens = min(limit, tokens + (now - last) * limit)
             last = now
@@ -306,6 +366,7 @@ class LinkProxy:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
         slug: str,
+        team_id: int,
     ) -> None:
         """真实主机靶机：整条连接做裸字节透传。
 
@@ -313,7 +374,7 @@ class LinkProxy:
         原生 OpenSSH，攻击者感知不到平台的存在。链路仿真照旧注入，所以
         "打字有明显的往返延迟"本身就是这条链路真实存在的证据。
         """
-        metrics = self._context(self.state_getter(), slug)
+        metrics = self.attach_attitude(self._context(self.state_getter(), slug), team_id, slug)
         gate_ok, _ = self.contact_gate(metrics)
         target_writer: asyncio.StreamWriter | None = None
         try:
@@ -331,10 +392,10 @@ class LinkProxy:
                 return
             bandwidth = config.RAW_BANDWIDTH_BYTES_PER_SEC
             up = asyncio.create_task(
-                self._pump(reader, target_writer, slug, announce=False, bandwidth=bandwidth)
+                self._pump(reader, target_writer, slug, team_id, announce=False, bandwidth=bandwidth)
             )
             down = asyncio.create_task(
-                self._pump(target_reader, writer, slug, announce=False, bandwidth=bandwidth)
+                self._pump(target_reader, writer, slug, team_id, announce=False, bandwidth=bandwidth)
             )
             done, pending = await asyncio.wait(
                 {up, down}, return_when=asyncio.FIRST_COMPLETED

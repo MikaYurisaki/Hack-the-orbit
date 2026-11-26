@@ -13,6 +13,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import bus as satbus
 from . import challenges, config
 
 
@@ -392,7 +393,7 @@ class TargetService:
             banner = session.banner.encode("utf-8")
         self.session_ts[key] = time.time()
 
-        writer.write(banner)
+        writer.write("〔sat-bus〕输入 BUS 查看载荷 / 通信 / 姿控三舱状态。\n\n".encode("utf-8") + banner)
         await writer.drain()
 
         try:
@@ -407,7 +408,15 @@ class TargetService:
                     continue
                 if cmd.upper() == "EXIT":
                     break
-                reply = session.dispatch(cmd)
+                # 星上总线命令优先：三舱横向移动都走这一条通道。
+                # 每次命令都取一次最新链路视图，邻居表才不会停留在建连那一刻。
+                reply = satbus.handle_command(
+                    team_id, challenge, cmd, self.state_getter(team_id, challenge))
+                if reply is None:
+                    reply = session.dispatch(cmd)
+                # 拿到 flag 即视为载荷舱被接管，顺带泄漏通信舱凭据。
+                if "SATCTF{" in reply:
+                    reply += satbus.REGISTRY.mark_payload(team_id, challenge)
                 writer.write(reply.encode("utf-8") + b"\n> ")
                 await writer.drain()
         finally:

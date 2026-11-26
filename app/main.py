@@ -23,6 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import bus as satbus
 from . import challenges, config
 from .challenges import DEFAULT_BY_FAMILY, ORDERED, REGISTRY, resolve
 from .link_proxy import LinkProxy
@@ -94,6 +95,16 @@ CREATE TABLE IF NOT EXISTS discovery (
   sat_id TEXT NOT NULL,
   first_seen TEXT NOT NULL,
   PRIMARY KEY (team_id, sat_id)
+);
+-- 三舱推进阶段：payload 拿 flag、comms 横向登录、adcs 横向登录。
+-- 这三段合起来才是"从载荷一路打到姿控"的完整攻击链，所以单独计分。
+CREATE TABLE IF NOT EXISTS bus_progress (
+  team_id INTEGER NOT NULL,
+  sat_id TEXT NOT NULL,
+  stage TEXT NOT NULL,
+  points INTEGER NOT NULL DEFAULT 0,
+  ts TEXT NOT NULL,
+  PRIMARY KEY (team_id, sat_id, stage)
 );
 """
 
@@ -358,6 +369,9 @@ def current_snapshot() -> dict:
 async def tick() -> None:
     while True:
         refresh_state()
+        # 姿态动力学比轨道慢一个量级：真实卫星从控制发散到轮子饱和要几分钟，
+        # 这里保留同样的"慢慢偏出去"的节奏，否则玩家还没看清链路就断了。
+        satbus.REGISTRY.tick(0.5 * config.SIM_SPEED * 0.25)
         await asyncio.sleep(0.5)
 
 
@@ -378,6 +392,7 @@ async def lifespan(app: FastAPI):
     refresh_state()
     update_events()
 
+    satbus.REGISTRY.bind_stage_hook(award_bus_stage)
     PROXY = LinkProxy(lambda: STATE["current"], challenge_getter)
     TARGETS = TargetService(target_state)
     await TARGETS.start_all()
@@ -478,7 +493,27 @@ def progress_row(team_id: int, slug: str):
 def total_score(team_id: int) -> int:
     assert DB is not None
     row = DB.execute("SELECT COALESCE(SUM(score),0) AS s FROM progress WHERE team_id=?", (team_id,)).fetchone()
-    return int(row["s"])
+    bus_row = DB.execute(
+        "SELECT COALESCE(SUM(points),0) AS s FROM bus_progress WHERE team_id=?", (team_id,)
+    ).fetchone()
+    return int(row["s"]) + int(bus_row["s"])
+
+
+def award_bus_stage(team_id: int, sat_id: str, stage: str, points: int) -> None:
+    """三舱阶段计分。重复上报不会重复加分（主键去重）。"""
+    if DB is None:
+        return
+    try:
+        DB.execute(
+            "INSERT OR IGNORE INTO bus_progress(team_id,sat_id,stage,points,ts)"
+            " VALUES(?,?,?,?,?)",
+            (int(team_id), sat_id, stage, int(points), now_iso()),
+        )
+        DB.execute("UPDATE teams SET score=? WHERE id=?", (total_score(int(team_id)), int(team_id)))
+        DB.commit()
+        add_event("bus_stage", f"team#{team_id} {sat_id} {stage} +{points}")
+    except sqlite3.Error:
+        pass
 
 
 def nc_command(port: int) -> str:
@@ -522,6 +557,7 @@ def _link_payload(base: dict, token: str | None = None, scope: str = "") -> dict
             item = REGISTRY.get(slug)
             orbit = item["orbit"] if item else ACTIVE_ORBIT
             base = LinkProxy._context(STATE["all"].get(orbit) or base, slug)
+            base = LinkProxy.attach_attitude(base, team["id"], slug)
             payload = {**base, **STATE["events"].get(orbit, {})}
             seen = record_discovery(team["id"])
             payload["discovered_ids"] = sorted(seen)
@@ -546,15 +582,66 @@ async def link(token: str | None = None, scope: str = ""):
 async def universe(token: str | None = None, scope: str = ""):
     """三轨道混合星座快照：一次给出全部卫星、全部 ISL 与直连统计。"""
     data = universe_snapshot(ORBITS)
-    if scope == "visible" and token and DB is not None:
-        team = team_by_token(token)
-        if team is not None:
-            seen = discovered_ids(team["id"])
+    team = team_by_token(token) if (token and DB is not None) else None
+    if team is not None:
+        seen = discovered_ids(team["id"])
+        if scope == "visible":
             data["nodes"] = [n for n in data["nodes"] if n["id"] in seen]
             ids = {n["id"] for n in data["nodes"]}
             data["edges"] = [e for e in data["edges"] if e["a"] in ids and e["b"] in ids]
             data["filtered"] = True
+        # 姿态是每队独立的：同一颗星，被你打坏之后在你的图上就是失控的。
+        for node in data["nodes"]:
+            node["attitude"] = satbus.REGISTRY.quality(team["id"], node["id"])
     return data
+
+
+@app.get("/api/bus")
+async def bus_status(token: str, sat: str | None = None):
+    """三舱攻击链状态：载荷 / 通信 / 姿控各自是否被接管，以及姿态遥测。"""
+    assert DB is not None
+    team = team_by_token(token)
+    if team is None:
+        return JSONResponse(status_code=401, content={"error": "invalid token"})
+    slug = sat or challenge_getter(team["id"])
+    if slug not in REGISTRY:
+        return JSONResponse(status_code=400, content={"error": "unknown_satellite"})
+    module = satbus.REGISTRY.get(team["id"], slug).summary()
+    rows = DB.execute(
+        "SELECT sat_id,stage,points,ts FROM bus_progress WHERE team_id=? ORDER BY ts",
+        (team["id"],),
+    ).fetchall()
+    item = REGISTRY[slug]
+    return {
+        "satellite": slug,
+        "title": item["title"],
+        "family": item["family"],
+        "family_label": item["family_label"],
+        "module": module,
+        "chain": [
+            {"stage": "payload", "label": "载荷舱", "done": module["payload_owned"],
+             "points": 0, "hint": "用该类载荷的漏洞拿到 flag"},
+            {"stage": "comms", "label": "通信舱", "done": module["stages"]["comms"],
+             "points": satbus.STAGE_POINTS["comms"], "hint": "载荷内存泄漏的总线凭据"},
+            {"stage": "adcs", "label": "姿控舱", "done": module["stages"]["adcs"],
+             "points": satbus.STAGE_POINTS["adcs"], "hint": "通信舱诊断里的姿控口令"},
+        ],
+        "stages": [dict(r) for r in rows],
+        "bonus": sum(int(r["points"]) for r in rows),
+    }
+
+
+@app.post("/api/bus/reset")
+async def bus_reset(body: ResetIn):
+    """地面干预：把本队当前卫星的姿控舱复位。"""
+    assert DB is not None
+    team = team_by_token(body.token)
+    if team is None:
+        return JSONResponse(status_code=401, content={"error": "invalid token"})
+    slug = challenge_getter(team["id"])
+    satbus.REGISTRY.reset(team["id"], slug)
+    add_event("bus_reset", f"team#{team['id']} reset ADCS on {slug}")
+    return {"ok": True, "module": satbus.REGISTRY.get(team["id"], slug).summary()}
 
 
 @app.post("/api/probe")
@@ -776,6 +863,7 @@ async def submit(body: SubmitIn):
             (score, team["id"], item["id"]),
         )
         DB.execute("UPDATE teams SET score=? WHERE id=?", (total_score(team["id"]), team["id"]))
+        satbus.REGISTRY.mark_payload(team["id"], slug)
         add_event("solve", f"team#{team['id']} solved {slug}")
         message = f"correct, +{score} points ({slug})"
     elif correct:
@@ -882,7 +970,8 @@ async def teacher_export():
     writer = csv.writer(buf)
     writer.writerow([
         "team_id", "team_name", "challenge", "title", "orbit", "family", "solved", "score",
-        "hint_used", "submissions", "correct_submissions", "team_total", "created_at",
+        "hint_used", "submissions", "correct_submissions",
+        "comms_owned", "adcs_owned", "bus_bonus", "team_total", "created_at",
     ])
     for team in DB.execute("SELECT * FROM teams ORDER BY id").fetchall():
         total = total_score(team["id"])
@@ -893,12 +982,21 @@ async def teacher_export():
                 "FROM submissions WHERE team_id=? AND challenge_id=?",
                 (team["id"], item["id"]),
             ).fetchone()
+            bus_rows = {
+                r["stage"]: r["points"] for r in DB.execute(
+                    "SELECT stage,points FROM bus_progress WHERE team_id=? AND sat_id=?",
+                    (team["id"], item["slug"]),
+                ).fetchall()
+            }
             writer.writerow([
                 team["id"], team["name"], item["slug"], item["title"], item["orbit"], item["family"],
                 int(bool(progress and progress["solved"])),
                 progress["score"] if progress else 0,
                 progress["hint_used"] if progress else 0,
-                stats["n"], stats["c"], total, team["created_at"],
+                stats["n"], stats["c"],
+                int("comms" in bus_rows), int("adcs" in bus_rows),
+                sum(int(v) for v in bus_rows.values()),
+                total, team["created_at"],
             ])
     return Response(
         content="\ufeff" + buf.getvalue(),

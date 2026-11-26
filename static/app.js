@@ -11,6 +11,8 @@ let allOrbits = {};
 let track = [];
 let topology = null;
 let discoveredIds = new Set();
+let busStatus = null;
+let linkAttitude = null;
 let probeRoute = [];
 let probeLinks = [];
 let universe = null;
@@ -34,6 +36,27 @@ let flight = null;
 let pointerDown = null;
 
 const $ = (id) => document.getElementById(id);
+
+/* 队伍信息落 sessionStorage：刷新页面不该把学生踢回建队页 */
+function saveTeam(data, cmd) {
+  try {
+    sessionStorage.setItem("orbit-team", JSON.stringify({
+      id: data.id, name: data.name, token: data.token,
+      proxy_port: data.proxy_port, active_challenge: data.active_challenge,
+      score: data.score || 0, cmd: cmd || "",
+    }));
+  } catch (e) { /* 隐私模式下忽略 */ }
+}
+
+function loadSavedTeam() {
+  try {
+    return JSON.parse(sessionStorage.getItem("orbit-team") || "null");
+  } catch (e) { return null; }
+}
+
+function clearSavedTeam() {
+  try { sessionStorage.removeItem("orbit-team"); } catch (e) { /* ignore */ }
+}
 const canvas = $("globe");
 
 function log(msg) {
@@ -499,10 +522,14 @@ function renderBridgeScene(view) {
     const dimmed = !!sel && !onPath && !isSel;
     const col = new THREE.Color(s.color || "#63f0a8");
     const direct = !!s.visible;
+    const att = attitudeOf(id);
     if (isSel) col.setHex(0xffb454);
     else if (onPath) col.lerp(new THREE.Color(0xffc46b), 0.62);
     else if (direct) col.lerp(new THREE.Color(0x9fffe0), 0.6);
     else if (isAccess && !sel) col.lerp(new THREE.Color(0xa9ffd6), 0.5);
+    // 姿态失控的星在图上就是红的：这不是装饰，是它真的把天线偏出去了。
+    if (att === "TUMBLE") col.setHex(0xff6a4a);
+    if (att === "LOST") col.setHex(0x8f1f2b);
     if (dimmed) col.multiplyScalar(0.34);
     sp.material.color.copy(col);
     sp.material.opacity = dimmed ? 0.55 : 1;
@@ -740,6 +767,7 @@ function effectiveMetrics() {
     ? allOrbits[baseOrbit]
     : metrics;
   if (!base || !base.challenge_routes) return { ...metrics, challenge: slug };
+  const att = (linkAttitude && linkAttitude.satellite === slug) ? linkAttitude.fields : null;
   const route = base.challenge_routes[slug] || {};
   const delay = Number(base.delay_one_way_ms || 0);
   const isl = Number(route.delay_ms || 0);
@@ -758,6 +786,7 @@ function effectiveMetrics() {
     isl_distance_km: route.distance_km || 0,
     isl_delay_ms: isl,
     total_one_way_ms: Number((delay + isl).toFixed(3)),
+    ...(att || {}),
   };
 }
 
@@ -909,10 +938,15 @@ function renderSelectedCard() {
   setMetric("sc-power", `${p.voltage} V`);
   setMetric("sc-temp", `${p.temp > 0 ? "+" : ""}${p.temp} °C`);
   setMetric("sc-doppler", t ? `${Math.round(Number(t.doppler_hz || 0))} Hz` : "--");
+  const att = nodeAttitude(selectedSlug);
+  const attState = att ? att.attitude_state : "NOMINAL";
+  setMetric("sc-attitude", attState);
+  setMetric("sc-point", att ? `${Number(att.pointing_error_deg || 0).toFixed(1)}°` : "0.0°");
+  setMetric("sc-margin", att ? `${Number(att.link_margin_db || 0).toFixed(1)} dB` : "--");
   const badge = $("sc-state");
   if (badge) {
-    badge.textContent = "NOMINAL";
-    badge.className = "sat-badge";
+    badge.textContent = attState;
+    badge.className = "sat-badge" + (attState === "LOST" ? " down" : attState === "TUMBLE" ? " warn" : "");
   }
 }
 
@@ -926,23 +960,32 @@ function updateIntel() {
   }
   const tel = selectedSlug ? satTelemetry(selectedSlug) : null;
   const plat = selectedSlug ? satPlatform(selectedSlug) : null;
+  const att = selectedSlug ? nodeAttitude(selectedSlug) : null;
+  const attState = att ? att.attitude_state : "NOMINAL";
+  const attPoint = att ? Number(att.pointing_error_deg || 0) : 0;
+  const attMargin = att ? Number(att.link_margin_db || 0) : 0;
   setMetric("bi-sub", tel ? `${tel.label} · 遥测链路` : "点击星图上的卫星");
-  setMetric("bi-title", tel
-    ? `STATUS NOMINAL · 电源 ${plat ? plat.voltage : "--"} V · 载荷温度 ${plat ? plat.temp : "--"} °C`
-    : "--");
+  setMetric("bi-title", !tel ? "--" : attState === "NOMINAL"
+    ? `NOMINAL · ${plat ? plat.voltage : "--"}V · ${plat ? plat.temp : "--"}°C`
+    : `ATTITUDE ${attState} · 指向 ${attPoint.toFixed(1)}° · 余量 ${attMargin.toFixed(1)} dB`);
   setMetric("bi-brief", plat
-    ? `ALT ${plat.alt ? Math.round(plat.alt) : "--"} km · INC ${plat.inclination ? plat.inclination.toFixed(1) : "--"}° · ${plat.source}`
+    ? `ALT ${plat.alt ? Math.round(plat.alt) : "--"} km · INC ${Number.isFinite(plat.inclination) ? plat.inclination.toFixed(1) : "--"}°`
     : "--");
   const state = $("bi-state");
   if (state) {
-    state.textContent = !selectedSlug ? "未锁定" : "遥测在线";
-    state.className = selectedSlug ? "on" : "";
+    state.textContent = !selectedSlug ? "未锁定"
+      : attState === "NOMINAL" ? "遥测在线" : `姿态 ${attState}`;
+    state.className = selectedSlug ? (attState === "NOMINAL" ? "on" : "warn") : "";
   }
   const btn = $("btn-engage");
   if (btn) {
-    btn.disabled = !selectedSlug;
-    btn.classList.toggle("is-off", !selectedSlug);
-    btn.textContent = selectedSlug ? `建立链路 ${selectedSlug} →` : "建立链路 →";
+    const blocked = !selectedSlug || attState === "LOST" || attMargin < -8;
+    btn.disabled = blocked;
+    btn.classList.toggle("is-off", blocked);
+    btn.textContent = !selectedSlug ? "建立链路 →"
+      : (attState === "LOST" || attMargin < -8)
+        ? `${selectedSlug} 链路不可用`
+        : `建立链路 ${selectedSlug} →`;
   }
   const engageHint = $("screen-engage");
   if (engageHint) {
@@ -977,9 +1020,11 @@ async function setChallengeTo(slug) {
   team.active_challenge = data.active_challenge;
   activeOrbit = data.orbit;
   $("nc-command").textContent = data.nc_command;
+  saveTeam({ ...team, active_challenge: data.active_challenge }, data.nc_command);
   updateChallengeDesc(data.active_challenge);
   await loadOrbitData();
   await refreshState();
+  await refreshBus();
   pickSatellite(data.target_satellite_id || slug);
 }
 
@@ -1661,6 +1706,17 @@ function animate() {
 
 /* ---------------- 态势 UI ---------------- */
 
+function linkStatusOf(view) {
+  const att = view.attitude_state || "NOMINAL";
+  const margin = Number(view.link_margin_db ?? 0);
+  if (att === "LOST" || margin < -8) return { text: "LINK LOST", cls: "down" };
+  if (att === "TUMBLE" || att === "DRIFT" || margin < 0) {
+    return { text: "LINK DEGRADED", cls: "down" };
+  }
+  if (!view.visible) return { text: "LINK DOWN", cls: "down" };
+  return { text: "LINK UP", cls: "up" };
+}
+
 function updateLinkUI() {
   const view = effectiveMetrics();
   const visible = !!view.visible;
@@ -1668,8 +1724,9 @@ function updateLinkUI() {
   const knownRoute = probeRoute.length ? probeRoute
     : (discoveredIds.has(view.target_satellite_id) ? (view.route || []) : []);
   const badge = $("link-badge");
-  badge.textContent = visible ? "LINK UP" : "LINK DOWN";
-  badge.className = "badge " + (visible ? "up" : "down");
+  const status0 = linkStatusOf(view);
+  badge.textContent = status0.text;
+  badge.className = "badge " + status0.cls;
   setMetric("m-orbit", view.orbit_label || view.orbit || "--");
   setMetric("m-sat", view.satellite || "--");
   setMetric("m-sat-id", view.satellite_id || view.orbit || "--");
@@ -1712,8 +1769,9 @@ function updateLinkUI() {
   const routeBlocked = visible && selectedSlug === view.target_satellite_id && status !== "ok";
   const lock = $("h-link");
   if (lock) {
-    lock.textContent = routeBlocked ? "NO ROUTE" : (visible ? "LINK UP" : "LINK DOWN");
-    lock.className = visible && !routeBlocked ? "" : "down";
+    const st = routeBlocked ? { text: "NO ROUTE", cls: "down" } : linkStatusOf(view);
+    lock.textContent = st.text;
+    lock.className = st.cls === "up" ? "" : "down";
   }
   const sel = $("challenge-select");
   if (!team && !defaultChallengeSynced && view.challenge && sel && sel.options.length) {
@@ -1726,7 +1784,7 @@ function updateLinkUI() {
   setMetric("bridge-sat", view.satellite_id || "--");
   setMetric("bridge-hop", knownRoute.length ? String(Math.max(0, knownRoute.length - 1)) : "--");
   setMetric("bridge-owlt", `${Number(view.delay_one_way_ms || 0).toFixed(1)} ms`);
-  setMetric("bridge-link", routeBlocked ? "NO ROUTE" : (visible ? "UP" : "DOWN"));
+  setMetric("bridge-link", routeBlocked ? "NO ROUTE" : linkStatusOf(view).text.replace("LINK ", ""));
   setMetric("bridge-orbit", String(view.orbit || activeOrbit).toUpperCase());
   setMetric("a-target-sub", view.target_satellite_id || "--");
   const covKm = view.coverage && view.coverage.radius_km ? Math.round(view.coverage.radius_km) : "--";
@@ -1757,7 +1815,15 @@ function updateContactHud(view) {
   const secs = forecastMatches ? view.next_route_open_s : NaN;
   let text = "CONTACT --";
   let cls = "up";
-  if (!inViewRaw || !view.visible) {
+  const attState = view.attitude_state || "NOMINAL";
+  if (attState === "LOST") {
+    // 姿态失控优先级最高：这时候等窗口没有意义，链路已经偏出去了。
+    text = `ATTITUDE LOST · 指向 ${Number(view.pointing_error_deg || 0).toFixed(0)}°`;
+    cls = "down";
+  } else if (attState === "TUMBLE" || (view.link_margin_db ?? 0) < 0) {
+    text = `ATTITUDE ${attState} · 余量 ${Number(view.link_margin_db || 0).toFixed(1)} dB`;
+    cls = "down";
+  } else if (!inViewRaw || !view.visible) {
     // 没有卫星过顶时，真正该显示的是下一次 AOS，而不是题目目标的路由状态。
     text = `NO CONTACT · 下次 AOS ${fmtDelta(view.next_aos, view.ts)}`;
     cls = "down";
@@ -1768,7 +1834,8 @@ function updateContactHud(view) {
       : "NO ROUTE · 等待目标进入可达拓扑";
     cls = "down";
   } else {
-    text = `CONTACT ${fmtDelta(view.next_los, view.ts)}`;
+    const los = fmtDelta(view.next_los, view.ts);
+    text = los === "--" ? "CONTACT" : `CONTACT ${los}`;
   }
   setMetric("contact-window", text);
   const el = $("contact-window");
@@ -1945,6 +2012,101 @@ async function refreshUniverse() {
   } catch (e) { /* 星历刷新失败保留上一帧 */ }
 }
 
+
+/* ===== 星上三舱 ===== */
+
+function nodeAttitude(id) {
+  const nodes = (universe && universe.nodes) || (topology && topology.nodes) || [];
+  const node = nodes.find((n) => n.id === id);
+  return (node && node.attitude) || null;
+}
+
+function attitudeOf(id) {
+  const att = nodeAttitude(id);
+  if (att && att.attitude_state) return att.attitude_state;
+  if (busStatus && busStatus.satellite === id) return busStatus.module.attitude_state;
+  const view = effectiveMetrics();
+  if (view && view.target_satellite_id === id && view.attitude_state) return view.attitude_state;
+  return null;
+}
+
+function renderBus() {
+  const chain = $("bus-chain");
+  if (!chain) return;
+  const module = (busStatus && busStatus.module) || null;
+  const done = module ? module.stages : {};
+  chain.querySelectorAll(".chain-node").forEach((node) => {
+    const stage = node.dataset.stage;
+    const ok = !!done[stage];
+    node.classList.toggle("done", ok);
+    node.classList.toggle("broken", stage === "adcs" && !!module
+      && (module.attitude_state === "TUMBLE" || module.attitude_state === "LOST"));
+  });
+  const state = module ? module.attitude_state : "--";
+  const point = module ? `${Number(module.pointing_error_deg || 0).toFixed(1)}°` : "--";
+  const margin = module ? `${Number(module.link_margin_db || 0).toFixed(1)} dB` : "--";
+  const wheel = module ? `${Math.round(Number(module.wheel_rpm || 0))} rpm` : "--";
+  setMetric("bus-state", state);
+  setMetric("bus-point", point);
+  setMetric("bus-margin", margin);
+  setMetric("bus-wheel", wheel);
+  const stateEl = $("bus-state");
+  if (stateEl) {
+    stateEl.className = state === "LOST" ? "bad"
+      : (state === "TUMBLE" || state === "DRIFT") ? "warn" : "";
+  }
+  const marginEl = $("bus-margin");
+  if (marginEl && module) marginEl.className = module.link_margin_db < 0 ? "bad" : "";
+  const hint = $("bus-hint");
+  if (hint && module) {
+    if (module.attitude_state === "LOST") {
+      hint.textContent = `卫星已失联：指向偏离 ${point}，天线主瓣完全离开地面站。只能等星务安全模式复位或地面干预。`;
+    } else if (module.attitude_state === "TUMBLE") {
+      hint.textContent = `姿控回路发散：指向偏离 ${point}，链路余量 ${margin}。再偏下去这条链路就断了。`;
+    } else if (!done.payload) {
+      hint.textContent = "打穿载荷舱后，星上总线会泄漏下一段凭据；一路横向到姿控，卫星才会真的偏。";
+    } else if (!done.comms) {
+      hint.textContent = "载荷内存里已经出现总线凭据：BUS LOGIN comms <凭据> 进入通信舱。";
+    } else if (!done.adcs) {
+      hint.textContent = "通信舱诊断接口会下发姿控口令：BUS COMMS DIAG，然后 BUS LOGIN adcs <口令>。";
+    } else {
+      hint.textContent = "三舱已打通：BUS ADCS PARAM kp 1e6 之类超出稳定域的常数会让卫星开始翻滚。";
+    }
+  }
+}
+
+async function refreshBus() {
+  if (!team) {
+    busStatus = null;
+    renderBus();
+    return;
+  }
+  const slug = (team && team.active_challenge) || selectedSlug;
+  try {
+    busStatus = await api(`/api/bus?token=${encodeURIComponent(team.token)}`
+      + (slug ? `&sat=${encodeURIComponent(slug)}` : ""));
+    renderBus();
+    // WebSocket 推的是全局轨道快照，没有本队姿态。姿态单独存一份并在
+    // effectiveMetrics() 里合并，否则每秒一次的推送会把它冲掉。
+    if (busStatus && busStatus.module) {
+      const m = busStatus.module;
+      linkAttitude = {
+        satellite: slug,
+        fields: {
+          attitude_state: m.attitude_state,
+          pointing_error_deg: m.pointing_error_deg,
+          link_margin_db: m.link_margin_db,
+          bandwidth_scale: m.bandwidth_scale,
+          antenna_gain_db: m.gain_db,
+        },
+      };
+      updateLinkUI();
+      renderSelectedCard();
+      updateIntel();
+    }
+  } catch (e) { /* 队伍还没建好时忽略 */ }
+}
+
 function updateDirectPanel() {
   const u = universe;
   const set = (id, val) => setMetric(id, val);
@@ -2031,7 +2193,7 @@ function updateAccessNote(c) {
     el.textContent = `真实主机 · ${access.user || "root"}@ · 时延由轨道几何决定，输入会明显滞后`;
     el.classList.add("is-live");
   } else {
-    el.textContent = "";
+    el.textContent = "连上后输入 BUS：载荷 → 通信 → 姿控，三舱要一路横向走过去。";
     el.classList.remove("is-live");
   }
 }
@@ -2059,8 +2221,10 @@ async function createTeam() {
     team = data;
     $("team-token").value = data.token;
     $("nc-command").textContent = data.nc_command;
+    saveTeam(data, data.nc_command);
     updateChallengeDesc(data.active_challenge);
     log(`TEAM ${data.name}#${data.id} · PORT ${data.proxy_port}`);
+    await refreshBus();
     await loadOrbitData();
     await refreshState();
     const wanted = pendingSlug || selectedSlug;
@@ -2146,6 +2310,7 @@ async function refreshState() {
     setMetric("m-hints", String(t.hint_used));
     updateChallengeDesc(t.active_challenge);
     solvedSlugs = new Set((data.challenges || []).filter((c) => c.solved).map((c) => c.slug));
+    refreshBus();
 
     const box = $("challenge-progress");
     box.innerHTML = "";
@@ -2176,7 +2341,15 @@ async function refreshState() {
     renderSelectedCard();
     updateIntel();
     updateBridgeStats();
-  } catch (e) { /* ignore transient */ }
+  } catch (e) {
+    // token 失效（服务端重置过库）就清掉本地登录态，回到建队页。
+    if (String(e.message).includes("invalid token")) {
+      team = null;
+      clearSavedTeam();
+      $("team-token").value = "";
+      log("队伍凭据已失效，请重新建队。");
+    }
+  }
 }
 
 async function loadTeacherSummary() {
@@ -2287,9 +2460,27 @@ api("/api/challenges").then((list) => {
   updateBridgeStats();
 }).catch(() => {});
 const bootReady = loadOrbitData(true).catch(() => {});
+
+/* 恢复上一次的队伍：刷新、切视图都不该丢掉 token */
+const savedTeam = loadSavedTeam();
+if (savedTeam) {
+  team = savedTeam;
+  $("team-token").value = savedTeam.token;
+  if (savedTeam.name) $("team-name").value = savedTeam.name;
+  if (savedTeam.cmd) $("nc-command").textContent = savedTeam.cmd;
+  updateChallengeDesc(savedTeam.active_challenge);
+  bootReady.then(async () => {
+    await loadOrbitData();
+    await refreshState();
+    await refreshBus();
+    if (savedTeam.active_challenge) pickSatellite(savedTeam.active_challenge);
+  });
+}
+
 connectWS();
 loadTeacherSummary();
 setInterval(refreshState, 8000);
+setInterval(refreshBus, 5000);
 setInterval(refreshUniverse, 10000);
 setInterval(loadTeacherSummary, 15000);
 setInterval(() => api(`/api/track?orbit=${activeOrbit}`).then((d) => {

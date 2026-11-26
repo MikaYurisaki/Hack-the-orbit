@@ -91,6 +91,8 @@
           <div><span>载荷温度</span><b id="sc-temp">--</b></div>
           <div><span>多普勒</span><b id="sc-doppler">--</b></div>
           <div><span>姿态控制</span><b id="sc-attitude">NOMINAL</b></div>
+          <div><span>指向误差</span><b id="sc-point">0.0°</b></div>
+          <div><span>链路余量</span><b id="sc-margin">--</b></div>
         </div>
         <button class="btn-capture" id="sc-capture">建立链路 →</button>
       </div>
@@ -296,6 +298,27 @@
       <section class="panel step-panel">
         <div class="step-no">03</div>
         <div class="step-body">
+          <h3>星上三舱 <small>SATELLITE BUS</small></h3>
+          <div class="chain" id="bus-chain">
+            <div class="chain-node" data-stage="payload"><i></i><b>载荷舱</b><span>PAYLOAD</span></div>
+            <div class="chain-line"></div>
+            <div class="chain-node" data-stage="comms"><i></i><b>通信舱</b><span>COMMS</span></div>
+            <div class="chain-line"></div>
+            <div class="chain-node" data-stage="adcs"><i></i><b>姿控舱</b><span>ADCS</span></div>
+          </div>
+          <div class="hint-line" id="bus-hint">打穿载荷舱后，星上总线会泄漏下一段凭据；一路横向到姿控，卫星才会真的偏。</div>
+          <div class="chain-tel">
+            <div><span>姿态</span><b id="bus-state">--</b></div>
+            <div><span>指向误差</span><b id="bus-point">--</b></div>
+            <div><span>链路余量</span><b id="bus-margin">--</b></div>
+            <div><span>反作用轮</span><b id="bus-wheel">--</b></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel step-panel">
+        <div class="step-no">04</div>
+        <div class="step-body">
           <h3>接入 <small>UPLINK</small></h3>
           <div class="code-block">
             <div class="code-bar"><span>TERMINAL</span><button id="btn-copy-cmd" class="copy-btn">复制</button></div>
@@ -306,7 +329,7 @@
       </section>
 
       <section class="panel step-panel submit-panel">
-        <div class="step-no">04</div>
+        <div class="step-no">05</div>
         <div class="step-body">
           <h3>提交 <small>SUBMIT</small></h3>
           <div class="submit-row">
