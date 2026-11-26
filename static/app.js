@@ -11,6 +11,7 @@ let allOrbits = {};
 let track = [];
 let topology = null;
 let discoveredIds = new Set();
+let probeRoute = [];
 let challenges = [];
 let challengeBySlug = {};
 let solvedSlugs = new Set();
@@ -246,12 +247,19 @@ function bridgeSatList(view) {
       payload_label: n.payload_label, family: n.family, sat_ecef_km: n.ecef_km,
     }));
   }
-  // 地面站视野有限：只画已侦察到的星，外加当前接入星、选中星和路由上的星。
-  if (team && discoveredIds.size) {
-    const keep = new Set([...discoveredIds, view.satellite_id, selectedSlug, ...(view.route || [])]);
-    list = list.filter((s) => keep.has(s.id));
-  }
-  return list;
+  return filterKnownSats(list, view);
+}
+
+/* 视野外的卫星一律不画，除非探针沿 ISL 回传过它的身份。 */
+function filterKnownSats(list, view) {
+  const keep = new Set([
+    ...discoveredIds,
+    ...(Array.isArray(view.satellites) ? view.satellites.filter((s) => s.visible).map((s) => s.id) : []),
+    view.satellite_id,
+    ...(discoveredIds.has(selectedSlug) ? [selectedSlug] : []),
+    ...probeRoute,
+  ]);
+  return list.filter((s) => keep.has(s.id || s.satellite_id || s.label));
 }
 
 function getBridgeSprite(id, color) {
@@ -346,6 +354,7 @@ function rebuildBridgeISLEdges() {
 function bridgeRoute(view) {
   const src = view.satellite_id;
   const dst = selectedSlug;
+  if (probeRoute.length && probeRoute.includes(src) && probeRoute.includes(dst)) return probeRoute;
   if (!src || !dst || !bridgePositions.has(src) || !bridgePositions.has(dst)) return [];
   if (src === dst) return [src];
   const maxKm = (topology && topology.max_range_km) || 6800;
@@ -391,7 +400,7 @@ function bridgeRoute(view) {
 }
 
 function bridgeRouteCached(view) {
-  const key = `${view.satellite_id}|${selectedSlug}|${(topology && topology.orbit) || ""}`;
+  const key = `${view.satellite_id}|${selectedSlug}|${probeRoute.join(",")}|${(topology && topology.orbit) || ""}`;
   const now = performance.now();
   if (bridgeRouteCache.key === key && now - bridgeRouteCache.at < 400) return bridgeRouteCache.path;
   bridgeRouteCache = { key, path: bridgeRoute(view), at: now };
@@ -664,6 +673,7 @@ function effectiveMetrics() {
     payload_label: item ? item.family_label : "",
     target_satellite_id: slug,
     target_satellite: route.target_label || (item ? item.satellite_label : slug),
+    route_status: route.status || (route.path && route.path.length ? "ok" : "no_path"),
     route: route.path || [],
     route_hops: route.hops || 0,
     isl_distance_km: route.distance_km || 0,
@@ -683,6 +693,27 @@ function satTelemetry(slug) {
   const view = effectiveMetrics();
   const list = Array.isArray(view.satellites) ? view.satellites : [];
   return list.find((s) => s.id === slug) || null;
+}
+
+/* 常规星地链路就能读到的平台数据。不是题面，也不暴露载荷漏洞。 */
+function satPlatform(slug) {
+  const t = satTelemetry(slug);
+  let ecef = t && t.sat_ecef_km;
+  if (!ecef) {
+    const node = satelliteNode(slug);
+    ecef = node && node.ecef_km;
+  }
+  const alt = ecef ? Math.hypot(ecef[0], ecef[1], ecef[2]) - EARTH_RADIUS_KM : null;
+  let h = 2166136261;
+  for (const ch of String(slug || "")) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
+  const view = effectiveMetrics();
+  return {
+    alt,
+    inclination: Number(view.inclination_deg || 0),
+    voltage: (27.1 + (h % 28) / 10).toFixed(1),
+    temp: -14 + ((h >>> 5) % 41),
+    source: view.data_source || "星历外推",
+  };
 }
 
 function satScenePosition(slug) {
@@ -731,6 +762,29 @@ function startFlight(slug) {
   };
 }
 
+/* 点一颗看得见的星 = 发一包探测帧；回包把沿途 ISL 节点的身份带回来。 */
+async function probeSatellite(slug) {
+  probeRoute = [];
+  if (!team || !slug) return;
+  try {
+    const result = await api("/api/probe", {
+      method: "POST",
+      body: JSON.stringify({ token: team.token, satellite: slug }),
+    });
+    probeRoute = Array.isArray(result.path) && result.path.length ? result.path : [slug];
+    const before = discoveredIds.size;
+    discoveredIds = new Set(result.discovered_ids || [...discoveredIds, slug]);
+    const fresh = Math.max(0, discoveredIds.size - before);
+    log(fresh
+      ? `探针回传：新发现 ${fresh} 颗星 · ${probeRoute.join(" › ")}`
+      : `探针回传：链路 ${probeRoute.join(" › ")} · 无新增星`);
+    renderSelectedCard();
+    updateIntel();
+  } catch (e) {
+    log(`探针失败：${e.message}`);
+  }
+}
+
 function pickSatellite(slug, options = {}) {
   if (!slug) return;
   selectedSlug = slug;
@@ -741,6 +795,7 @@ function pickSatellite(slug, options = {}) {
 
 function clearSelection() {
   selectedSlug = null;
+  probeRoute = [];
   renderSelectedCard();
   updateIntel();
   // 特写状态下关闭卡片 = 退回全景
@@ -756,20 +811,25 @@ function renderSelectedCard() {
     return;
   }
   const t = satTelemetry(selectedSlug);
-  const solved = solvedSlugs.has(selectedSlug);
+  const p = satPlatform(selectedSlug);
   card.hidden = false;
   setMetric("sc-id", selectedSlug);
-  setMetric("sc-name", c ? c.title.replace(`${selectedSlug} · `, "") : "未知载荷");
+  setMetric("sc-name", (t && t.label) || selectedSlug);
   setMetric("sc-orbit", c ? String(c.orbit).toUpperCase() : "--");
-  setMetric("sc-family", c ? c.family_label : "--");
-  setMetric("sc-brief", c ? c.summary : "该卫星没有挂载靶场载荷。");
-  setMetric("sc-score", "100");
+  setMetric("sc-source", String(p.source).includes("TLE") ? "TLE / SGP4" : "解析星历");
+  setMetric("sc-brief", "遥测帧同步正常 · 平台状态标称");
   setMetric("sc-elev", t ? `${Number(t.elevation_deg || 0).toFixed(1)}°` : "--");
   setMetric("sc-delay", t ? `${Number(t.delay_one_way_ms || 0).toFixed(1)} ms` : "--");
+  setMetric("sc-range", t ? `${Math.round(Number(t.range_km || 0))} km` : "--");
+  setMetric("sc-alt", p.alt ? `${Math.round(p.alt)} km` : "--");
+  setMetric("sc-inc", p.inclination ? `${Number(p.inclination).toFixed(1)}°` : "--");
+  setMetric("sc-power", `${p.voltage} V`);
+  setMetric("sc-temp", `${p.temp > 0 ? "+" : ""}${p.temp} °C`);
+  setMetric("sc-doppler", t ? `${Math.round(Number(t.doppler_hz || 0))} Hz` : "--");
   const badge = $("sc-state");
   if (badge) {
-    badge.textContent = solved ? "已夺取" : "未夺取";
-    badge.className = "sat-badge" + (solved ? " solved" : "");
+    badge.textContent = "NOMINAL";
+    badge.className = "sat-badge";
   }
 }
 
@@ -781,36 +841,41 @@ function updateIntel() {
     idEl.textContent = selectedSlug || "--";
     idEl.className = "intel-id" + (selectedSlug ? "" : " dim");
   }
-  setMetric("bi-sub", selectedSlug
-    ? `${String(c ? c.orbit : "").toUpperCase()} 星座 · ${c ? c.satellite_label : "卫星"}`
-    : "点击星图上的卫星");
-  setMetric("bi-title", c ? c.title.replace(`${selectedSlug} · `, "") : "--");
-  setMetric("bi-brief", c ? c.summary : "--");
-  setMetric("bi-score", c ? (solved ? "已夺取" : "100") : "--");
-  setMetric("bi-family", c ? c.family_label : "--");
+  const tel = selectedSlug ? satTelemetry(selectedSlug) : null;
+  const plat = selectedSlug ? satPlatform(selectedSlug) : null;
+  setMetric("bi-sub", tel ? `${tel.label} · 遥测链路` : "点击星图上的卫星");
+  setMetric("bi-title", tel
+    ? `STATUS NOMINAL · 电源 ${plat ? plat.voltage : "--"} V · 载荷温度 ${plat ? plat.temp : "--"} °C`
+    : "--");
+  setMetric("bi-brief", plat
+    ? `ALT ${plat.alt ? Math.round(plat.alt) : "--"} km · INC ${plat.inclination ? plat.inclination.toFixed(1) : "--"}° · ${plat.source}`
+    : "--");
   const state = $("bi-state");
   if (state) {
-    state.textContent = !selectedSlug ? "未锁定" : solved ? "已夺取" : "已锁定";
+    state.textContent = !selectedSlug ? "未锁定" : "遥测在线";
     state.className = selectedSlug ? "on" : "";
   }
   const btn = $("btn-engage");
   if (btn) {
     btn.disabled = !selectedSlug;
     btn.classList.toggle("is-off", !selectedSlug);
-    btn.textContent = selectedSlug ? `前往夺取 ${selectedSlug} →` : "前往夺取 →";
+    btn.textContent = selectedSlug ? `建立链路 ${selectedSlug} →` : "建立链路 →";
   }
   const engageHint = $("screen-engage");
   if (engageHint) {
     engageHint.textContent = selectedSlug ? "再点一颗可改选" : "点击卫星锁定目标";
   }
   const view = effectiveMetrics();
-  setMetric("screen-target", `TARGET ${selectedSlug || view.target_satellite_id || "--"}`);
+  setMetric("screen-target", selectedSlug || (discoveredIds.has(view.target_satellite_id)
+    ? view.target_satellite_id : "--"));
 
-  const tel = selectedSlug ? satTelemetry(selectedSlug) : null;
   setMetric("bi-elev", tel ? `${Number(tel.elevation_deg || 0).toFixed(1)}°` : "--");
   setMetric("bi-delay", tel ? `${Number(tel.delay_one_way_ms || 0).toFixed(1)} ms` : "--");
-  const routeTxt = (view.route || []).join(" › ");
-  setMetric("bi-route", routeTxt ? `${routeTxt} · ${view.route_hops || 0} 跳 / ${Number(view.isl_delay_ms || 0).toFixed(1)} ms` : "--");
+  setMetric("bi-alt", plat && plat.alt ? `${Math.round(plat.alt)} km` : "--");
+  setMetric("bi-power", plat ? `${plat.voltage} V` : "--");
+  const route = probeRoute;
+  const routeTxt = route.join(" › ");
+  setMetric("bi-route", routeTxt ? `${routeTxt} · ${Math.max(0, route.length - 1)} 跳` : "--");
   setMetric("bridge-selected", selectedSlug || "未选中");
   setMetric("bridge-orbit-track", c
     ? `${String(c.orbit).toUpperCase()} · ${c.satellite_label}` : "--");
@@ -821,6 +886,7 @@ function updateIntel() {
 async function setChallengeTo(slug) {
   if (!team || !slug) return;
   if (team.active_challenge === slug) return;
+  probeRoute = [];
   const data = await api("/api/challenge", {
     method: "POST", body: JSON.stringify({ token: team.token, slug }),
   });
@@ -986,6 +1052,59 @@ const gsMarker = new THREE.Mesh(
 gsMarker.position.copy(gsNormal.clone().multiplyScalar(1.045));
 gsMarker.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), gsNormal);
 scene.add(gsMarker);
+
+/* 地面站直接通信覆盖圈：由仰角门限和轨道高度算出的地心角。
+   圈内是单跳可见星；圈外只能经 ISL 中继，且默认不显示。 */
+const footprintGeo = new THREE.BufferGeometry();
+const footprintRing = new THREE.LineLoop(footprintGeo, new THREE.LineBasicMaterial({
+  color: 0x57e2ff, transparent: true, opacity: 0.82,
+  blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false,
+}));
+footprintRing.renderOrder = 6;
+scene.add(footprintRing);
+const footprintSpokes = new THREE.LineSegments(
+  new THREE.BufferGeometry(),
+  new THREE.LineBasicMaterial({ color: 0x57e2ff, transparent: true, opacity: 0.3,
+    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false })
+);
+footprintSpokes.renderOrder = 5;
+scene.add(footprintSpokes);
+let footprintAngle = -1;
+let footprintLabel = null;
+
+function setCoverage(coverage) {
+  if (!coverage || !coverage.central_angle_deg) return;
+  const angle = Number(coverage.central_angle_deg);
+  if (angle === footprintAngle) return;
+  footprintAngle = angle;
+  const lam = angle * Math.PI / 180;
+  const center = gsNormal.clone().normalize();
+  const e1 = new THREE.Vector3(0, 1, 0).cross(center).normalize();
+  const e2 = center.clone().cross(e1).normalize();
+  const ring = [];
+  const spokes = [];
+  const N = 128;
+  for (let i = 0; i < N; i++) {
+    const a = (i / N) * Math.PI * 2;
+    const dir = e1.clone().multiplyScalar(Math.cos(a)).addScaledVector(e2, Math.sin(a));
+    const p = center.clone().multiplyScalar(Math.cos(lam) * 1.006)
+      .addScaledVector(dir, Math.sin(lam) * 1.006);
+    ring.push(p);
+    if (i % 16 === 0) {
+      spokes.push(center.clone().multiplyScalar(1.012), p);
+    }
+  }
+  footprintGeo.setFromPoints(ring);
+  footprintSpokes.geometry.dispose();
+  footprintSpokes.geometry = new THREE.BufferGeometry().setFromPoints(spokes);
+  if (!footprintLabel) {
+    footprintLabel = makeLabel("GS FOOTPRINT", "#57e2ff");
+    scene.add(footprintLabel);
+  }
+  footprintLabel.position.copy(center.clone().multiplyScalar(1.03)
+    .addScaledVector(e2, Math.sin(lam) * 0.72));
+  footprintLabel.visible = false; // HUD 已有半径数字，球上只保留一圈轮廓
+}
 
 function makeLabel(text, color = "#e8eef8") {
   const c = document.createElement("canvas");
@@ -1239,10 +1358,7 @@ function renderWelcomeScene(view) {
         payload_label: view.payload_label || view.payload || "",
         sat_ecef_km: view.sat_ecef_km,
       }];
-  if (team && discoveredIds.size) {
-    const keep = new Set([...discoveredIds, accessId, targetId, selectedSlug, ...route]);
-    list = list.filter((s) => keep.has(s.id || accessId));
-  }
+  list = filterKnownSats(list, view);
   const positions = {};
   for (const sat of list) {
     if (!sat.sat_ecef_km) continue;
@@ -1372,6 +1488,9 @@ function animate() {
 function updateLinkUI() {
   const view = effectiveMetrics();
   const visible = !!view.visible;
+  // 目标星航线属于"未知情报"，只有探针回传过才显示在仪表上。
+  const knownRoute = probeRoute.length ? probeRoute
+    : (discoveredIds.has(view.target_satellite_id) ? (view.route || []) : []);
   const badge = $("link-badge");
   badge.textContent = visible ? "LINK UP" : "LINK DOWN";
   badge.className = "badge " + (visible ? "up" : "down");
@@ -1379,13 +1498,13 @@ function updateLinkUI() {
   setMetric("m-sat", view.satellite || "--");
   setMetric("m-sat-id", view.satellite_id || view.orbit || "--");
   setMetric("m-ho-seq", String(view.handover_seq || 0));
-  setMetric("m-target-sat", view.target_satellite
+  setMetric("m-target-sat", discoveredIds.has(view.target_satellite_id) && view.target_satellite
     ? `${view.target_satellite} (${view.target_satellite_id})` : "--");
-  setMetric("m-hops", String(view.route_hops ?? 0));
-  setMetric("m-isl-km", `${Math.round(view.isl_distance_km || 0)} km`);
-  setMetric("m-isl-delay", `${Number(view.isl_delay_ms || 0).toFixed(2)} ms`);
-  setMetric("m-total-delay", `${Number(view.total_one_way_ms || view.delay_one_way_ms || 0).toFixed(2)} ms`);
-  setMetric("m-route", (view.route || []).length ? view.route.join(" → ") : "--");
+  setMetric("m-hops", knownRoute.length ? String(Math.max(0, knownRoute.length - 1)) : "--");
+  setMetric("m-isl-km", knownRoute.length ? `${Math.round(view.isl_distance_km || 0)} km` : "--");
+  setMetric("m-isl-delay", knownRoute.length ? `${Number(view.isl_delay_ms || 0).toFixed(2)} ms` : "--");
+  setMetric("m-total-delay", `${Number(view.delay_one_way_ms || 0).toFixed(2)} ms`);
+  setMetric("m-route", knownRoute.length ? knownRoute.join(" → ") : "--");
   setMetric("m-challenge", view.challenge
     ? `${view.challenge} · ${view.payload_label || view.target_family || ""}` : "--");
   setMetric("m-next-sat", view.next_satellite
@@ -1410,14 +1529,15 @@ function updateLinkUI() {
     ? `${view.target_satellite} · ${orbitTitle(view.orbit)}` : "--");
   setMetric("h-family", view.payload_label || FAMILY_NAMES[view.target_family] || view.target_family || "--");
   setMetric("h-orbit", orbitTitle(view.orbit));
-  setMetric("h-hop", `${view.route_hops || 0} hops`);
-  setMetric("h-route", (view.route || []).length ? view.route.join(" → ") : "--");
+  setMetric("h-hop", knownRoute.length ? `${Math.max(0, knownRoute.length - 1)} hops` : "--");
+  setMetric("h-route", knownRoute.length ? knownRoute.join(" → ") : "--");
   setMetric("h-delay", `${Number(view.total_one_way_ms || view.delay_one_way_ms || 0).toFixed(2)} ms`);
   const status = view.route_status || "ok";
+  const routeBlocked = visible && selectedSlug === view.target_satellite_id && status !== "ok";
   const lock = $("h-link");
   if (lock) {
-    lock.textContent = status !== "ok" ? "NO ROUTE" : (visible ? "LINK UP" : "LINK DOWN");
-    lock.className = visible && status === "ok" ? "" : "down";
+    lock.textContent = routeBlocked ? "NO ROUTE" : (visible ? "LINK UP" : "LINK DOWN");
+    lock.className = visible && !routeBlocked ? "" : "down";
   }
   const sel = $("challenge-select");
   if (!team && !defaultChallengeSynced && view.challenge && sel && sel.options.length) {
@@ -1428,13 +1548,14 @@ function updateLinkUI() {
 
   // 指挥中心仪表
   setMetric("bridge-sat", view.satellite_id || "--");
-  setMetric("bridge-hop", String(view.route_hops || 0));
-  setMetric("bridge-owlt", `${Number(view.total_one_way_ms || view.delay_one_way_ms || 0).toFixed(1)} ms`);
-  setMetric("bridge-link", status !== "ok" ? "NO ROUTE" : (visible ? "UP" : "DOWN"));
+  setMetric("bridge-hop", knownRoute.length ? String(Math.max(0, knownRoute.length - 1)) : "--");
+  setMetric("bridge-owlt", `${Number(view.delay_one_way_ms || 0).toFixed(1)} ms`);
+  setMetric("bridge-link", routeBlocked ? "NO ROUTE" : (visible ? "UP" : "DOWN"));
   setMetric("bridge-orbit", String(view.orbit || activeOrbit).toUpperCase());
   setMetric("a-target-sub", view.target_satellite_id || "--");
-  setMetric("screen-count", `${discoveredIds.size || ((topology && topology.nodes) || []).length || "--"} 已侦知`);
-  setMetric("screen-route", (view.route || []).join(" › ") || "--");
+  const covKm = view.coverage && view.coverage.radius_km ? Math.round(view.coverage.radius_km) : "--";
+  setMetric("screen-count", `${discoveredIds.size || ((topology && topology.nodes) || []).length || "--"} 已侦知 · R${covKm}km`);
+  setMetric("screen-route", knownRoute.join(" › ") || "--");
 
   renderConstellation(view);
   drawOrbitCompare();
@@ -1448,19 +1569,24 @@ function fmtSeconds(n) {
 
 /* 接触窗口：目标星不在跳数预算内时，HUD 直接把"打不了"说清楚 */
 function updateContactHud(view) {
+  const inViewRaw = Array.isArray(view.satellites)
+    ? view.satellites.filter((s) => s.visible).length
+    : Number(view.visible_count || 0);
   const status = view.route_status || "ok";
   const target = view.target_satellite_id || view.challenge || "";
   const forecastMatches = view.next_route_open_target && view.next_route_open_target === target;
   const secs = forecastMatches ? view.next_route_open_s : NaN;
   let text = "CONTACT --";
   let cls = "up";
-  if (status === "too_many_hops" || status === "no_path") {
+  if (!inViewRaw || !view.visible) {
+    // 没有卫星过顶时，真正该显示的是下一次 AOS，而不是题目目标的路由状态。
+    text = `NO CONTACT · 下次 AOS ${fmtDelta(view.next_aos, view.ts)}`;
+    cls = "down";
+  } else if (selectedSlug === target
+             && (status === "too_many_hops" || status === "no_path")) {
     text = Number.isFinite(secs)
       ? `NO ROUTE · 下次可达 T-${fmtSeconds(secs)}`
       : "NO ROUTE · 等待目标进入可达拓扑";
-    cls = "down";
-  } else if (!view.visible) {
-    text = `LOS · 下次 AOS ${fmtDelta(view.next_aos, view.ts)}`;
     cls = "down";
   } else {
     text = `CONTACT ${fmtDelta(view.next_los, view.ts)}`;
@@ -1468,10 +1594,8 @@ function updateContactHud(view) {
   setMetric("contact-window", text);
   const el = $("contact-window");
   if (el) el.className = `contact-window ${cls}`;
-  const inView = Array.isArray(view.satellites)
-    ? view.satellites.filter((s) => s.visible).length
-    : Number(view.visible_count || 0);
-  setMetric("contact-hint", `◎ 视野内 ${inView} 星 · 已侦知 ${discoveredIds.size} 星 · 点击球体锁定目标`);
+  const cov = view.coverage || {};
+  setMetric("contact-hint", `◎ 覆盖半径 ${cov.radius_km || "--"} km · 视野内 ${inViewRaw} 星 · 已侦知 ${discoveredIds.size} 星`);
 }
 
 const FAMILY_NAMES = {
@@ -1635,6 +1759,7 @@ async function loadOrbitData(initial = false) {
   delete link.type;
   if (Array.isArray(link.discovered_ids)) discoveredIds = new Set(link.discovered_ids);
   metrics = link;
+  setCoverage(link.coverage || (topology && topology.coverage));
   updateLinkUI();
   pendingFrame = activeOrbit;
   const view = effectiveMetrics();
@@ -1647,6 +1772,7 @@ async function loadOrbitData(initial = false) {
 
 async function switchOrbit(orbit) {
   try {
+    probeRoute = [];
     const data = await api("/api/orbit", { method: "POST", body: JSON.stringify({ orbit }) });
     activeOrbit = data.active;
     await loadOrbitData();
@@ -1877,6 +2003,7 @@ canvas.addEventListener("pointerup", (e) => {
   const rect = canvas.getBoundingClientRect();
   const hit = hitSatellite(e.clientX - rect.left, e.clientY - rect.top, inBridge ? bridgeHits : satScreen);
   if (hit) {
+    probeSatellite(hit);
     pickSatellite(hit, { fly: !inBridge });
   } else if (inBridge && selectedSlug) {
     clearSelection();

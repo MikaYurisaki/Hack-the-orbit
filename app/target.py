@@ -187,8 +187,12 @@ class WeakPrngSession(Session):
                 supplied = int(cmd[5:].strip())
             except ValueError:
                 return "AUTH rejected: token must be an integer"
-            expected = self._advance()
+            # 失败的认证不应推进 LCG 状态：否则一次错误猜测就会改变
+            # 后续合法 token，跨星恢复后的状态迁移也无法稳定验证。
+            expected = ((self.MULTIPLIER * self.state + self.INCREMENT)
+                        % self.MODULUS) >> 16
             if supplied == expected:
+                self._advance()
                 return f"AUTH OK | FLAG: {self.read_flag()}"
             return f"AUTH failed ({self.attempts}/5)"
         return f"unknown command: {cmd}"

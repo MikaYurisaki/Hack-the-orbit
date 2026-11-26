@@ -62,20 +62,26 @@
         <button class="sat-card-close" id="sc-close" aria-label="关闭">✕</button>
         <div class="sat-card-top">
           <span class="sat-id" id="sc-id">--</span>
-          <span class="sat-badge" id="sc-state">未夺取</span>
+          <span class="sat-badge" id="sc-state">NOMINAL</span>
         </div>
         <div class="sat-name" id="sc-name">--</div>
         <div class="sat-tags">
           <span id="sc-orbit">LEO</span>
-          <span id="sc-family">--</span>
+          <span id="sc-source">TLE</span>
         </div>
-        <div class="sat-brief" id="sc-brief">--</div>
+        <div class="sat-brief" id="sc-brief">遥测帧同步正常 · 平台状态标称</div>
         <div class="sat-kv">
-          <div><span>分值</span><b id="sc-score">100</b></div>
           <div><span>仰角</span><b id="sc-elev">--</b></div>
           <div><span>单程时延</span><b id="sc-delay">--</b></div>
+          <div><span>斜距</span><b id="sc-range">--</b></div>
+          <div><span>轨道高度</span><b id="sc-alt">--</b></div>
+          <div><span>轨道倾角</span><b id="sc-inc">--</b></div>
+          <div><span>母线电压</span><b id="sc-power">--</b></div>
+          <div><span>载荷温度</span><b id="sc-temp">--</b></div>
+          <div><span>多普勒</span><b id="sc-doppler">--</b></div>
+          <div><span>姿态控制</span><b id="sc-attitude">NOMINAL</b></div>
         </div>
-        <button class="btn-capture" id="sc-capture">前往夺取 →</button>
+        <button class="btn-capture" id="sc-capture">建立链路 →</button>
       </div>
     </div>
   </div>
@@ -147,24 +153,24 @@
         <div class="intel-id" id="bi-sat">--</div>
         <div class="intel-sub" id="bi-sub">点击星图上的卫星</div>
         <div class="intel-block">
-          <span class="intel-k">题目</span>
+          <span class="intel-k">遥测帧</span>
           <p id="bi-title">--</p>
         </div>
         <div class="intel-block">
-          <span class="intel-k">要求</span>
+          <span class="intel-k">轨道根数</span>
           <p id="bi-brief">--</p>
         </div>
         <div class="intel-grid">
-          <div><span>分值</span><b id="bi-score">--</b></div>
-          <div><span>载荷</span><b id="bi-family">--</b></div>
           <div><span>仰角</span><b id="bi-elev">--</b></div>
           <div><span>时延</span><b id="bi-delay">--</b></div>
+          <div><span>轨道高度</span><b id="bi-alt">--</b></div>
+          <div><span>母线电压</span><b id="bi-power">--</b></div>
         </div>
         <div class="intel-route">
           <span class="intel-k">当前链路</span>
           <b id="bi-route">--</b>
         </div>
-        <button class="btn-capture" id="btn-engage" disabled>前往夺取 →</button>
+        <button class="btn-capture" id="btn-engage" disabled>建立链路 →</button>
       </aside>
     </div>
 

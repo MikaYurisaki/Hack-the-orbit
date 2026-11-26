@@ -252,9 +252,10 @@ def discovered_ids(team_id: int) -> set[str]:
 
 
 def record_discovery(team_id: int) -> set[str]:
-    """把此刻进入地面站视野的卫星写入该队侦察表。
+    """只把此刻进入地面站视野的卫星写入该队侦察表。
 
-    选题同时视为已知：题面已经告知要打哪一颗星，隐藏它没有意义。
+    目标星绝不因为"被选题"而自动暴露：它必须真的飞过地面站，或者由
+    探针沿星间链路逐跳回传身份，才会出现在这支队伍的星图上。
     """
     assert DB is not None
     found: set[str] = set()
@@ -262,9 +263,6 @@ def record_discovery(team_id: int) -> set[str]:
         for sat in snapshot.get("satellites") or []:
             if sat.get("visible"):
                 found.add(sat["id"])
-    item = REGISTRY.get(challenge_getter(team_id)) or {}
-    if item.get("satellite_id"):
-        found.add(item["satellite_id"])
     if not found:
         return discovered_ids(team_id)
     before = DB.total_changes
@@ -278,6 +276,20 @@ def record_discovery(team_id: int) -> set[str]:
     except sqlite3.Error:
         pass
     return discovered_ids(team_id)
+
+
+def record_probe(team_id: int, ids: set[str]) -> set[str]:
+    """把探针沿 ISL 回传的卫星身份写入该队侦察表。"""
+    assert DB is not None
+    known = discovered_ids(team_id)
+    fresh = ids - known
+    if fresh:
+        DB.executemany(
+            "INSERT OR IGNORE INTO discovery(team_id,sat_id,first_seen) VALUES(?,?,?)",
+            [(team_id, sid, now_iso()) for sid in sorted(fresh)],
+        )
+        DB.commit()
+    return known | fresh
 
 
 def target_state(team_id: str | int, slug: str) -> dict:
@@ -438,6 +450,11 @@ class ChallengeIn(BaseModel):
     slug: str
 
 
+class ProbeIn(BaseModel):
+    token: str
+    satellite: str
+
+
 def team_by_token(token: str):
     assert DB is not None
     return DB.execute("SELECT * FROM teams WHERE token=?", (token,)).fetchone()
@@ -521,6 +538,32 @@ async def link(token: str | None = None, scope: str = ""):
     return _link_payload(STATE["current"], token, scope)
 
 
+@app.post("/api/probe")
+async def probe(body: ProbeIn):
+    """向一颗已知卫星发探测包，沿星间链路回传路径与邻居身份。"""
+    assert DB is not None
+    team = team_by_token(body.token)
+    if team is None:
+        return JSONResponse(status_code=401, content={"error": "invalid token"})
+    orbit = next((k for k, e in ORBITS.items() if body.satellite in e.spec_by_id), None)
+    if orbit is None:
+        return JSONResponse(status_code=400, content={"error": "unknown_satellite"})
+    snapshot = STATE["all"].get(orbit, {})
+    known = discovered_ids(team["id"])
+    visible = {s["id"] for s in snapshot.get("satellites", []) if s.get("visible")}
+    if body.satellite not in known and body.satellite not in visible:
+        return JSONResponse(status_code=403, content={"error": "satellite_not_known"})
+
+    result = ORBITS[orbit].probe(body.satellite)
+    if not result.get("ok"):
+        return JSONResponse(status_code=400, content=result)
+    ids = set(result["path"]) | set(result["neighbors"]) | visible
+    ids.add(result["source_id"])
+    result["discovered_ids"] = sorted(record_probe(team["id"], ids))
+    result["orbit"] = orbit
+    return result
+
+
 @app.get("/api/orbits")
 async def orbits():
     result = {}
@@ -554,14 +597,13 @@ async def topology(orbit: str = "leo", token: str | None = None, scope: str = ""
     engine = ORBITS.get(orbit)
     if engine is None:
         return JSONResponse(status_code=400, content={"error": "unknown orbit"})
-    data = engine.topology()
+    data = {**engine.topology(),
+            "coverage": engine.coverage(),
+            "inclination_deg": engine.inclination_deg()}
     if scope == "visible" and token and DB is not None:
         team = team_by_token(token)
         if team is not None:
             seen = discovered_ids(team["id"])
-            item = REGISTRY.get(challenge_getter(team["id"])) or {}
-            if item.get("satellite_id"):
-                seen.add(item["satellite_id"])
             data["nodes"] = [n for n in data["nodes"] if n["id"] in seen]
             ids = {n["id"] for n in data["nodes"]}
             data["edges"] = [e for e in data["edges"] if e["a"] in ids and e["b"] in ids]
@@ -619,10 +661,17 @@ async def create_team(body: TeamIn):
     name = body.name.strip() or "anonymous"
     token = secrets.token_urlsafe(16)
     port = alloc_proxy_port()
+    # 默认锁定地面站当前看得见的一颗星；若恰好全在视界外，则挑一颗
+    # ISL 路由可达的星，避免开局就显示"NO ROUTE"这种无意义的红字。
+    snapshot = STATE["all"].get(config.DEFAULT_ORBIT, {})
+    visible_ids = [s["id"] for s in snapshot.get("satellites", []) if s.get("visible")]
+    routes = snapshot.get("challenge_routes") or {}
+    reachable = [sid for sid, r in routes.items() if r.get("status") == "ok"]
+    initial = (visible_ids or reachable or ["L01-01"])[0]
     cur = DB.execute(
         "INSERT INTO teams(name,token,port,created_at,flag_hash,active_challenge)"
         " VALUES(?,?,?,?,?,?)",
-        (name, token, port, now_iso(), "", "L01-01"),
+        (name, token, port, now_iso(), "", initial),
     )
     DB.commit()
     team_id = cur.lastrowid
@@ -637,8 +686,8 @@ async def create_team(body: TeamIn):
     add_event("team_created", f"{name}#{team_id}")
     return {
         "id": team_id, "name": name, "token": token, "proxy_port": port,
-        "nc_command": nc_command(port), "active_challenge": "L01-01",
-        "target_satellite_id": "L01-01", "orbit": "leo",
+        "nc_command": nc_command(port), "active_challenge": initial,
+        "target_satellite_id": initial, "orbit": config.DEFAULT_ORBIT,
     }
 
 

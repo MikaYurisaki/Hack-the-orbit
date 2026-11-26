@@ -140,6 +140,9 @@ class LinkMetrics:
     visible_count: int = 0
     target_visible: bool = False
     target_elevation_deg: float = -90.0
+    # 地面站覆盖区：由轨道高度与最低仰角几何解出，前端据此画出可见范围。
+    coverage: dict = field(default_factory=dict)
+    inclination_deg: float = 0.0
 
     def as_dict(self) -> dict:
         d = asdict(self)
@@ -429,6 +432,81 @@ class ConstellationEngine:
     def sim_now(self) -> datetime:
         return self.members[0].sim_now()
 
+    def inclination_deg(self) -> float:
+        member = self.members[0]
+        if member.mode == "sgp4" and member.satrec is not None:
+            return round(math.degrees(member.satrec.inclo), 2)
+        return round(float(self.definition.get("inclination_deg", 0.0)), 2)
+
+    def coverage(self) -> dict:
+        """地面站单跳覆盖区。
+
+        仰角门限 ε、轨道半径 Rs 与地心角 λ 的关系：
+            tan ε = (cos λ - Re/Rs) / sin λ
+        由此得到覆盖圈地心角、地表半径和最大斜距。超出这个圈，地面站
+        与卫星之间没有直接视线，只能经星间链路中继。
+        """
+        member = self.members[0]
+        r, _, _ = member._state(self.sim_now())
+        alt = max(120.0, math.sqrt(sum(c * c for c in r)) - config.EARTH_RADIUS_KM)
+        rs = config.EARTH_RADIUS_KM + alt
+        ratio = config.EARTH_RADIUS_KM / rs
+        eps = math.radians(member.min_elev)
+        lo, hi = 1e-6, math.pi / 2 - 1e-4
+        f = lambda x: math.cos(x) - ratio - math.tan(eps) * math.sin(x)
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            if f(lo) * f(mid) <= 0:
+                hi = mid
+            else:
+                lo = mid
+        lam = (lo + hi) / 2
+        slant = math.sqrt(rs * rs + config.EARTH_RADIUS_KM ** 2
+                          - 2 * rs * config.EARTH_RADIUS_KM * math.cos(lam))
+        return {
+            "min_elev_deg": round(member.min_elev, 2),
+            "alt_km": round(alt, 1),
+            "central_angle_deg": round(math.degrees(lam), 2),
+            "radius_km": round(config.EARTH_RADIUS_KM * lam, 1),
+            "max_slant_km": round(slant, 1),
+            "gs_lat_deg": config.GS_LAT_DEG,
+            "gs_lon_deg": config.GS_LON_DEG,
+        }
+
+    def probe(self, sat_id: str) -> dict:
+        """向一颗已知卫星发探测包，回传它所在 ISL 路径与上一跳邻居。
+
+        只有地面站视野内、或已被此前探针发现的卫星可作为探测目标。
+        路径上的每一跳都会回传各自的身份，于是"原本看不见的卫星"
+        沿链路逐颗出现——这就是本靶场的网络侦察机制。
+        """
+        if sat_id not in self.spec_by_id:
+            return {"ok": False, "error": "unknown_satellite", "path": [], "neighbors": []}
+        now = self.sim_now()
+        records = self._snapshot(now)
+        src = self.current_id or records[0]["satellite_id"]
+        pos = {r["satellite_id"]: tuple(r["sat_ecef_km"]) for r in records}
+        graph = self._graph(pos)
+        dist, prev = self._dijkstra(graph, src)
+        info = self._route_info(sat_id, pos, dist, prev, src)
+        path = list(info.get("path") or [])
+        neighbors = [v for v, _, _, _ in graph.get(sat_id, [])]
+        visible = bool(next((r["visible"] for r in records
+                             if r["satellite_id"] == sat_id), False))
+        # 视界外的已发现星：不再重算从地面站来的整条路径，只暴露它的邻居表。
+        if not visible and sat_id != src:
+            path = [sat_id]
+        return {
+            "ok": True,
+            "satellite_id": sat_id,
+            "source_id": src,
+            "visible": visible,
+            "path": path,
+            "neighbors": sorted(neighbors),
+            "hops": max(0, len(path) - 1),
+            "delay_ms": float(info.get("delay_ms", 0.0)),
+        }
+
     def set_target(self, slug: str) -> None:
         if slug in self.spec_by_id:
             self.active_challenge = slug
@@ -683,6 +761,8 @@ class ConstellationEngine:
             "target_elevation_deg": max(
                 (float(r["elevation_deg"]) for r in records
                  if r["satellite_id"] == active_spec["id"]), default=-90.0),
+            "coverage": self.coverage(),
+            "inclination_deg": self.inclination_deg(),
         })
         return LinkMetrics(**payload)
 

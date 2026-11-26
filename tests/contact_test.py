@@ -94,8 +94,22 @@ def main() -> None:
     all_sats = link.get("satellites") or []
     seen_sats = scoped.get("satellites") or []
     assert len(seen_sats) < len(all_sats), (len(seen_sats), len(all_sats))
-    assert scoped.get("discovered_ids"), "discovery table must record contacts"
     print(f"[PASS]侦察视野 {len(seen_sats)}/{len(all_sats)} 颗星")
+
+    # 选题绝不能自动暴露目标星；只有过顶可见或探针回传才进入侦察表。
+    assert team["active_challenge"] not in (scoped.get("discovered_ids") or []) or any(
+        s.get("id") == team["active_challenge"] and s.get("visible") for s in seen_sats)
+    # GEO 对西安恒定可见，用它验证探针沿 ISL 回传邻居身份。
+    api("/api/challenge", {"token": token, "slug": "G01"})
+    time.sleep(0.6)
+    geo = api(f"/api/link?token={qs}")
+    geo_visible = [s["id"] for s in geo.get("satellites", []) if s.get("visible")]
+    assert geo_visible, "GEO must have at least one visible satellite"
+    result = api("/api/probe", {"token": token, "satellite": geo_visible[0]})
+    assert result.get("ok") is True, result
+    assert set(result["path"]) <= set(result["discovered_ids"]), result
+    assert set(result["neighbors"]) <= set(result["discovered_ids"]), result
+    print(f"[PASS]探针 {geo_visible[0]} → {result['path']} / 邻居 {result['neighbors']}")
 
     api("/api/challenge", {"token": token, "slug": blocked[0]})
     time.sleep(1.2)

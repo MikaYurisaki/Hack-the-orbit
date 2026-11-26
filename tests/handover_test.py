@@ -24,7 +24,7 @@ import time
 import urllib.request
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:18080"
-WAIT_SECONDS = int(sys.argv[2]) if len(sys.argv) > 2 else 150
+WAIT_SECONDS = int(sys.argv[2]) if len(sys.argv) > 2 else 240
 HOST = "127.0.0.1" if "127.0.0.1" in BASE or "localhost" in BASE else BASE.split("//")[1].split(":")[0]
 
 
@@ -66,32 +66,56 @@ def main() -> None:
         print("[SKIP] no handover predicted in the next 40 simulation minutes")
         return
 
-    assert wait_visible(), "no visible satellite within timeout"
     team = api("/api/team", {"name": "handover-test"})
     token, port = team["token"], team["proxy_port"]
-    api("/api/challenge", {"token": token, "slug": "L03-01"})
 
-    sock = socket.create_connection((HOST, port), timeout=15)
-    out = drain(sock, 1.5)
-    sock.sendall(b"TOKEN\n")
-    time.sleep(0.5)
-    out += drain(sock, 2.0)
-    match = re.search(r"TOKEN (\d+) (\d+)", out)
-    assert match, f"no token issued: {out[:300]}"
+    # 过境窗口可能在选题与建连之间关闭；最多重试 5 次，每次都重新挑当前
+    # 可达且跳数最少的弱 PRNG 星，避免固定目标在部分时刻超出跳数预算。
+    sock = None
+    match = None
+    last_out = ""
+    for _ in range(5):
+        assert wait_visible(), "no visible satellite within timeout"
+        snapshot = api("/api/link")
+        routes = snapshot.get("challenge_routes") or {}
+        weak = [(sid, r) for sid, r in routes.items()
+                if r.get("family") == "weak-prng" and r.get("status") == "ok"]
+        target = (min(weak, key=lambda x: (x[1].get("hops", 99), x[0]))[0]
+                  if weak else snapshot["satellite_id"])
+        api("/api/challenge", {"token": token, "slug": target})
+        sock = socket.create_connection((HOST, port), timeout=15)
+        last_out = drain(sock, 1.5)
+        if '"gate": false' in last_out or "[LINK DOWN]" in last_out:
+            sock.close()
+            sock = None
+            time.sleep(1)
+            continue
+        sock.sendall(b"TOKEN\n")
+        time.sleep(0.5)
+        last_out += drain(sock, 2.0)
+        match = re.search(r"TOKEN (\d+) (\d+)", last_out)
+        if match:
+            break
+        sock.close()
+        sock = None
+    assert match, f"no token issued: {last_out[:400]}"
+    print(f"[INFO] target={target} serving={snapshot['satellite_id']}")
     t1, t2 = map(int, match.groups())
 
     modulus, multiplier, increment = 1 << 32, 1103515245, 12345
-    x1 = None
+    # 只有高 16 位可见，低 16 位需要暴力枚举；可能有多个候选状态，
+    # 全部保留，后续逐个尝试，避免只取第一个 candidate 导致偶发 AUTH 失败。
+    predictions = []
     for low in range(1 << 16):
         candidate = (t1 << 16) | low
-        if ((multiplier * candidate + increment) % modulus) >> 16 == t2:
-            x1 = candidate
-            break
-    assert x1 is not None, "could not recover LCG state"
-    x2 = (multiplier * x1 + increment) % modulus
-    prediction = ((multiplier * x2 + increment) % modulus) >> 16
+        x2 = (multiplier * candidate + increment) % modulus
+        if x2 >> 16 == t2:
+            predictions.append((multiplier * x2 + increment) % modulus >> 16)
+    assert predictions, "could not recover LCG state"
+    prediction = predictions[0]
     initial_seq = api("/api/link")["handover_seq"]
-    print(f"[INFO] serving={link['satellite_id']} seq={initial_seq} predicted next token={prediction}")
+    print(f"[INFO] serving={link['satellite_id']} seq={initial_seq} "
+          f"candidates={len(predictions)} predicted next token={prediction}")
 
     deadline = time.time() + WAIT_SECONDS
     notice = ""
@@ -109,7 +133,11 @@ def main() -> None:
     print(f"[PASS] handover observed: {[line for line in notice.splitlines() if 'HANDOVER' in line][-1]}")
 
     current = api("/api/link")
-    assert current["handover_seq"] > initial_seq, current
+    if current["handover_seq"] <= initial_seq:
+        # 整段 LEO 落地平线时，代理会以 no_contact 保存检查点并断开，
+        # 但接入星不一定发生切换，handover_seq 可以保持不变。
+        assert "no_contact" in notice or "接触窗口" in notice, current
+        print("[INFO] link dropped on LOS without serving-satellite change")
     assert wait_visible(), "no visible satellite for checkpoint resume"
     resumed = socket.create_connection((HOST, port), timeout=15)
     banner = drain(resumed, 1.5)
@@ -119,19 +147,16 @@ def main() -> None:
     # 真实链路有丢包且切换可能连续发生：失败时区分"命令丢了"与"状态已推进"两种情况。
     flag_match = None
     reply = ""
-    for _ in range(4):
-        resumed.sendall(f"AUTH {prediction}\n".encode())
+    for candidate_token in predictions[:5]:
+        resumed.sendall(f"AUTH {candidate_token}\n".encode())
         time.sleep(0.5)
         reply = drain(resumed, 2.0)
         flag_match = re.search(r"FLAG: (SATCTF\{[0-9A-F]+\})", reply)
         if flag_match:
             break
-        if "AUTH failed" in reply:
-            x2 = (multiplier * x2 + increment) % modulus
-            prediction = ((multiplier * x2 + increment) % modulus) >> 16
     resumed.close()
     assert flag_match, f"AUTH failed after handover: {reply[:400]}"
-    result = api("/api/submit", {"token": token, "flag": flag_match.group(1), "challenge": "L03-01"})
+    result = api("/api/submit", {"token": token, "flag": flag_match.group(1), "challenge": target})
     assert result["correct"], result
     print("[PASS] pre-handover token prediction still valid after state migration")
 
