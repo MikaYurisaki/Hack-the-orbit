@@ -25,7 +25,26 @@ FALLBACK_TLE = """ISS (ZARYA)
 
 CELESTRAK_URL = "https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE"
 
+# 雷达搜索区的低仰角门限：比直连门限低 20°，用来预告即将进入直连窗口的卫星。
+RADAR_MIN_ELEV_DEG = -10.0
+
 _TLE_CACHE: tuple[str, str, bool] | None = None
+
+
+def _coverage_angle(rs_km: float, min_elev_deg: float) -> float:
+    """解 tan ε = (cos λ - Re/Rs) / sin λ，返回地心角 λ（弧度）。"""
+    ratio = config.EARTH_RADIUS_KM / rs_km
+    eps = math.radians(min_elev_deg)
+    lo, hi = 1e-6, math.pi / 2 - 1e-4
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        f = math.cos(mid) - ratio - math.tan(eps) * math.sin(mid)
+        f_lo = math.cos(lo) - ratio - math.tan(eps) * math.sin(lo)
+        if f_lo * f <= 0:
+            hi = mid
+        else:
+            lo = mid
+    return (lo + hi) / 2
 
 
 def load_tle(timeout: float = 5.0) -> tuple[str, str, bool]:
@@ -414,6 +433,25 @@ def _cross_orbit_links(positions: dict[str, tuple[float, float, float]],
     return out
 
 
+def _echo_aos(engine: "ConstellationEngine", idx: int | None,
+              now: datetime, elev: float) -> float | None:
+    """雷达回波星还有多久进直连窗口：按 30 秒后的仰角变化率外推。"""
+    if idx is None:
+        return None
+    member = engine.members[idx]
+    try:
+        later = member.metrics(now + timedelta(seconds=30.0))
+    except Exception:
+        return None
+    rate = (float(later.elevation_deg) - elev) / 30.0
+    if rate <= 1e-4:
+        return None
+    secs = (member.min_elev - elev) / rate
+    if secs <= 0 or secs > 3600:
+        return None
+    return round(secs, 1)
+
+
 def universe_snapshot(engines: dict[str, "ConstellationEngine"],
                       when: datetime | None = None) -> dict:
     """一次传播三轨道全部卫星，输出统一的混合星座快照。"""
@@ -428,24 +466,29 @@ def universe_snapshot(engines: dict[str, "ConstellationEngine"],
     for key, engine in engines.items():
         records = engine._snapshot(now)
         visible_by_orbit[key] = 0
+        idx_by_id = {spec["id"]: i for i, spec in enumerate(engine.specs)}
         for r in records:
             sid = r["satellite_id"]
             visible = bool(r["visible"])
+            elev = float(r["elevation_deg"])
             if visible:
                 visible_by_orbit[key] += 1
             node = {
                 "id": sid, "label": r["label"], "orbit": key,
                 "color": r["color"], "family": r["family"],
                 "payload": r["family"], "payload_label": r["payload_label"],
-                "elevation_deg": float(r["elevation_deg"]),
+                "elevation_deg": elev,
                 "visible": visible,
                 "direct": visible,
+                "radar": visible or elev >= RADAR_MIN_ELEV_DEG,
                 "range_km": float(r["range_km"]),
                 "delay_one_way_ms": float(r["delay_one_way_ms"]),
                 "doppler_hz": float(r["doppler_hz"]),
                 "ecef_km": list(r["sat_ecef_km"]),
                 "challenge": sid,
             }
+            if node["radar"] and not visible:
+                node["aos_in_sec"] = _echo_aos(engine, idx_by_id.get(sid), now, elev)
             nodes.append(node)
             positions[sid] = tuple(r["sat_ecef_km"])
         coverages[key] = engine.coverage()
@@ -456,6 +499,7 @@ def universe_snapshot(engines: dict[str, "ConstellationEngine"],
                           "max_range_km": engine.isl_max_range})
     edges.extend(_cross_orbit_links(positions, {k: e.specs for k, e in engines.items()}))
     direct = sorted(n["id"] for n in nodes if n["direct"])
+    echoes = sorted(n["id"] for n in nodes if n.get("radar") and not n["direct"])
     return {
         "ts": now.isoformat(),
         "nodes": nodes,
@@ -463,6 +507,8 @@ def universe_snapshot(engines: dict[str, "ConstellationEngine"],
         "coverages": coverages,
         "direct_ids": direct,
         "direct_count": len(direct),
+        "echo_ids": echoes,
+        "echo_count": len(echoes),
         "visible_by_orbit": visible_by_orbit,
         "satellites_by_orbit": {k: len(e.specs) for k, e in engines.items()},
     }
@@ -621,36 +667,31 @@ class ConstellationEngine:
         return round(float(self.definition.get("inclination_deg", 0.0)), 2)
 
     def coverage(self) -> dict:
-        """地面站单跳覆盖区。
+        """地面站的两层视野：直连覆盖区与雷达搜索区。
 
         仰角门限 ε、轨道半径 Rs 与地心角 λ 的关系：
             tan ε = (cos λ - Re/Rs) / sin λ
-        由此得到覆盖圈地心角、地表半径和最大斜距。超出这个圈，地面站
-        与卫星之间没有直接视线，只能经星间链路中继。
+        直连区取 min_elev（通常 10°），圈内可建链；雷达区取 -10°，
+        即雷达地平线以下的低仰角回波——能看到目标、预告 AOS，但打不通。
+        两个圈之间就是"即将进入直连窗口"的预警带。
         """
         member = self.members[0]
         r, _, _ = member._state(self.sim_now())
         alt = max(120.0, math.sqrt(sum(c * c for c in r)) - config.EARTH_RADIUS_KM)
         rs = config.EARTH_RADIUS_KM + alt
-        ratio = config.EARTH_RADIUS_KM / rs
-        eps = math.radians(member.min_elev)
-        lo, hi = 1e-6, math.pi / 2 - 1e-4
-        f = lambda x: math.cos(x) - ratio - math.tan(eps) * math.sin(x)
-        for _ in range(60):
-            mid = (lo + hi) / 2
-            if f(lo) * f(mid) <= 0:
-                hi = mid
-            else:
-                lo = mid
-        lam = (lo + hi) / 2
-        slant = math.sqrt(rs * rs + config.EARTH_RADIUS_KM ** 2
+        lam = _coverage_angle(rs, member.min_elev)
+        slope = math.sqrt(rs * rs + config.EARTH_RADIUS_KM ** 2
                           - 2 * rs * config.EARTH_RADIUS_KM * math.cos(lam))
+        radar_lam = _coverage_angle(rs, RADAR_MIN_ELEV_DEG)
         return {
             "min_elev_deg": round(member.min_elev, 2),
             "alt_km": round(alt, 1),
             "central_angle_deg": round(math.degrees(lam), 2),
             "radius_km": round(config.EARTH_RADIUS_KM * lam, 1),
-            "max_slant_km": round(slant, 1),
+            "max_slant_km": round(slope, 1),
+            "radar_min_elev_deg": RADAR_MIN_ELEV_DEG,
+            "radar_central_angle_deg": round(math.degrees(radar_lam), 2),
+            "radar_radius_km": round(config.EARTH_RADIUS_KM * radar_lam, 1),
             "gs_lat_deg": config.GS_LAT_DEG,
             "gs_lon_deg": config.GS_LON_DEG,
         }

@@ -39,17 +39,10 @@
     <div class="landing-copy">
       <div class="eyebrow">GROUND SEGMENT · XI'AN</div>
       <h1 class="glitch" data-text="HACK THE ORBIT">HACK THE<em>ORBIT</em></h1>
-      <p class="landing-tag">卫星会飞走。窗口只有几分钟。</p>
       <button id="btn-enter-bridge" class="cta-button">
         <span class="cta-label">进入指挥中心</span>
         <span class="cta-sub">ORBITAL COMMAND</span>
       </button>
-      <div class="landing-hint" id="contact-hint">◎ 等待地面站接入窗口</div>
-      <div class="landing-legend">
-        <span><i class="lg on"></i>可见 / 接入</span>
-        <span><i class="lg ho"></i>选中目标</span>
-        <span><i class="lg off"></i>被地球遮挡</span>
-      </div>
     </div>
     <div class="landing-globe">
       <div class="landing-globe-host" id="globe-host">
@@ -65,7 +58,8 @@
             <div><span class="dp-dot meo"></span>MEO<b id="dp-meo">--</b></div>
             <div><span class="dp-dot geo"></span>GEO<b id="dp-geo">--</b></div>
           </div>
-          <div class="dp-foot" id="dp-ids">等待星历同步</div>
+          <div class="dp-foot" id="dp-ids">--</div>
+          <div class="dp-foot" id="dp-echo">--</div>
         </div>
       </div>
 
@@ -80,7 +74,7 @@
           <span id="sc-orbit">LEO</span>
           <span id="sc-source">TLE</span>
         </div>
-        <div class="sat-brief" id="sc-brief">遥测帧同步正常 · 平台状态标称</div>
+        <div class="sat-brief" id="sc-brief">TM LOCK · NOMINAL</div>
         <div class="sat-kv">
           <div><span>仰角</span><b id="sc-elev">--</b></div>
           <div><span>单程时延</span><b id="sc-delay">--</b></div>
@@ -154,7 +148,7 @@
         </div>
         <div class="screen-hud bottom">
           <span id="screen-target">TARGET --</span>
-          <span class="engage" id="screen-engage">点击卫星锁定目标</span>
+          <span class="engage" id="screen-engage">NO TARGET</span>
           <span id="screen-route">--</span>
         </div>
       </div>
@@ -165,7 +159,7 @@
           <b id="bi-state">未锁定</b>
         </div>
         <div class="intel-id" id="bi-sat">--</div>
-        <div class="intel-sub" id="bi-sub">点击星图上的卫星</div>
+        <div class="intel-sub" id="bi-sub">--</div>
         <div class="intel-block">
           <span class="intel-k">遥测帧</span>
           <p id="bi-title">--</p>
@@ -254,6 +248,11 @@
       <small id="h-orbit">--</small>
     </div>
     <div class="lock-cell">
+      <span class="lock-k">ACCESS / 接入星</span>
+      <b id="h-access">--</b>
+      <small id="h-access-sub">ground link</small>
+    </div>
+    <div class="lock-cell">
       <span class="lock-k">ROUTE</span>
       <b id="h-hop">--</b>
       <small id="h-route">--</small>
@@ -273,32 +272,28 @@
   <div class="attack-grid">
     <div class="attack-main">
       <section class="panel step-panel">
-        <div class="step-no">01</div>
         <div class="step-body">
-          <h3>身份 <small>IDENTIFY</small></h3>
+          <h3>身份</h3>
           <div class="row">
             <input id="team-name" placeholder="队伍代号">
             <button id="btn-create" class="btn-primary">创建</button>
           </div>
-          <div class="hint-line"><span id="m-team">--</span> · <span id="m-score">0</span> 分 · 提示 <span id="m-hints">0</span></div>
+          <div class="hint-line"><span id="m-team">--</span> · <span id="m-score">0</span> 分</div>
         </div>
       </section>
 
       <section class="panel step-panel">
-        <div class="step-no">02</div>
         <div class="step-body">
-          <h3>目标 <small>SELECT</small></h3>
+          <h3>目标</h3>
           <select id="challenge-select"></select>
           <button id="btn-set-challenge" class="btn-outline" style="margin-top:10px">↻ 切换目标星</button>
-          <div id="challenge-desc" class="mission-desc">创建队伍后可选题。</div>
           <div id="challenge-target" class="hint-line">--</div>
         </div>
       </section>
 
       <section class="panel step-panel">
-        <div class="step-no">03</div>
         <div class="step-body">
-          <h3>星上三舱 <small>SATELLITE BUS</small></h3>
+          <h3>星上总线</h3>
           <div class="chain" id="bus-chain">
             <div class="chain-node" data-stage="payload"><i></i><b>载荷舱</b><span>PAYLOAD</span></div>
             <div class="chain-line"></div>
@@ -306,7 +301,6 @@
             <div class="chain-line"></div>
             <div class="chain-node" data-stage="adcs"><i></i><b>姿控舱</b><span>ADCS</span></div>
           </div>
-          <div class="hint-line" id="bus-hint">打穿载荷舱后，星上总线会泄漏下一段凭据；一路横向到姿控，卫星才会真的偏。</div>
           <div class="chain-tel">
             <div><span>姿态</span><b id="bus-state">--</b></div>
             <div><span>指向误差</span><b id="bus-point">--</b></div>
@@ -317,21 +311,18 @@
       </section>
 
       <section class="panel step-panel">
-        <div class="step-no">04</div>
         <div class="step-body">
-          <h3>接入 <small>UPLINK</small></h3>
+          <h3>上行</h3>
           <div class="code-block">
             <div class="code-bar"><span>TERMINAL</span><button id="btn-copy-cmd" class="copy-btn">复制</button></div>
             <code id="nc-command">先创建队伍</code>
           </div>
-          <div id="access-note" class="hint-line"></div>
         </div>
       </section>
 
       <section class="panel step-panel submit-panel">
-        <div class="step-no">05</div>
         <div class="step-body">
-          <h3>提交 <small>SUBMIT</small></h3>
+          <h3>提交</h3>
           <div class="submit-row">
             <input id="flag-input" placeholder="SATCTF{...}" autocomplete="off">
             <button id="btn-submit" class="btn-danger">提交</button>
