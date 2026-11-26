@@ -1,0 +1,11 @@
+#!/bin/sh
+# busdiag —— 星上总线诊断（root 才能读凭据目录与处置日志）
+FIELD="${1:-all}"
+if [ "$FIELD" = "all" ]; then
+    echo "== bus log =="
+    cat /var/satbus/log/bus.log
+    echo "== credentials =="
+    ls -l /var/satbus/creds 2>/dev/null || echo "(permission denied)"
+else
+    grep -i -- "$FIELD" /var/satbus/log/bus.log
+fi

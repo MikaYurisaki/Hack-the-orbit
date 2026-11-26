@@ -14,13 +14,16 @@ import random
 import time
 
 from . import bus as satbus
-from . import challenges, config
+from . import challenges, config, satnet
 
 
 class LinkProxy:
-    def __init__(self, state_getter, challenge_getter=None):
+    def __init__(self, state_getter, challenge_getter=None, upstream_resolver=None):
         self.state_getter = state_getter
         self.challenge_getter = challenge_getter or (lambda team_id: "L01-01")
+        # 由 main 注入：把 (队伍, 卫星) 解析成一台星上容器的地址。
+        # 返回 None 表示该星仍由 Python 协议引擎承接。
+        self.upstream_resolver = upstream_resolver
         self.servers: dict[int, asyncio.AbstractServer] = {}
         self.checkpoints: dict[str, dict] = {}
 
@@ -135,8 +138,12 @@ class LinkProxy:
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, team_id: int) -> None:
         slug = self.challenge_getter(team_id) or "L01-01"
-        if challenges.backend_of(slug) == "tcp":
-            await self._handle_raw(reader, writer, slug, team_id)
+        family = challenges.family_of(slug)
+        # 两条裸透传通道：真实主机（G05）与星上容器（sat-os）。
+        # 容器里跑的是完整 OS，平台不往里塞自己的提示文本。
+        if challenges.backend_of(slug) == "tcp" or satnet.SATNET.covers(family):
+            await self._handle_raw(reader, writer, slug, team_id,
+                                   container=satnet.SATNET.covers(family))
             return
         metrics = self.attach_attitude(self._context(self.state_getter(), slug), team_id, slug)
         resume = self._valid_checkpoint(team_id, slug)
@@ -367,6 +374,7 @@ class LinkProxy:
         writer: asyncio.StreamWriter,
         slug: str,
         team_id: int,
+        container: bool = False,
     ) -> None:
         """真实主机靶机：整条连接做裸字节透传。
 
@@ -381,7 +389,19 @@ class LinkProxy:
             # 接触窗口外直接重置连接：和真实链路一致，客户端不会收到平台提示。
             if not gate_ok:
                 return
-            host, port = challenges.target_of(slug)
+            if container:
+                metrics_now = self.attach_attitude(
+                    self._context(self.state_getter(), slug), team_id, slug)
+                target = await self.upstream_resolver(
+                    team_id, slug, challenges.family_of(slug),
+                    metrics_now.get("orbit") or "leo")
+                if not target:
+                    writer.write(b"[TARGET OFFLINE] satellite payload container unavailable\n")
+                    await writer.drain()
+                    return
+                host, port = target
+            else:
+                host, port = challenges.target_of(slug)
             try:
                 target_reader, target_writer = await asyncio.wait_for(
                     asyncio.open_connection(host, port), timeout=5.0
@@ -390,12 +410,16 @@ class LinkProxy:
                 writer.write(f"[TARGET OFFLINE] {host}:{port} ({exc})\n".encode())
                 await writer.drain()
                 return
-            bandwidth = config.RAW_BANDWIDTH_BYTES_PER_SEC
+            bandwidth = (config.BANDWIDTH_BYTES_PER_SEC if container
+                         else config.RAW_BANDWIDTH_BYTES_PER_SEC)
+            # 容器里的 TT&C 是行式协议，平台可以照常宣告链路事件；
+            # 真实主机的 ssh 客户端不行，会把提示文本当成协议数据。
+            announce = container
             up = asyncio.create_task(
-                self._pump(reader, target_writer, slug, team_id, announce=False, bandwidth=bandwidth)
+                self._pump(reader, target_writer, slug, team_id, announce=announce, bandwidth=bandwidth)
             )
             down = asyncio.create_task(
-                self._pump(target_reader, writer, slug, team_id, announce=False, bandwidth=bandwidth)
+                self._pump(target_reader, writer, slug, team_id, announce=announce, bandwidth=bandwidth)
             )
             done, pending = await asyncio.wait(
                 {up, down}, return_when=asyncio.FIRST_COMPLETED

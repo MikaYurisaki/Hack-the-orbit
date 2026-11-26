@@ -18,13 +18,13 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import bus as satbus
-from . import challenges, config
+from . import challenges, config, satnet
 from .challenges import DEFAULT_BY_FAMILY, ORDERED, REGISTRY, resolve
 from .link_proxy import LinkProxy
 from .orbit import ConstellationEngine, universe_probe, universe_snapshot
@@ -360,6 +360,33 @@ def update_events() -> None:
     }
 
 
+async def resolve_upstream(team_id: int, slug: str, family: str, orbit: str):
+    """把本队本星解析成一台 sat-os 容器的地址。
+
+    凭据在这里注入：flag、通信舱/姿控舱口令、会话 token。容器本身不联网，
+    唯一入口是链路代理，所以这些值只会出现在这一颗星上。
+    """
+    assert DB is not None
+    if not satnet.SATNET.covers(family):
+        return None
+    row = DB.execute("SELECT token FROM teams WHERE id=?", (team_id,)).fetchone()
+    if not row:
+        return None
+    path = flag_path(team_id, slug)
+    try:
+        flag = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return None
+    bus = satbus.REGISTRY.get(team_id, slug)
+    env = {
+        "RANGE_TOKEN": row["token"],
+        "RANGE_FLAG": flag,
+        "RANGE_COMMS_KEY": bus.comms_token,
+        "RANGE_ADCS_KEY": bus.adcs_token,
+    }
+    return await satnet.SATNET.ensure(team_id, slug, env, family, orbit or "leo")
+
+
 def current_snapshot() -> dict:
     """高频轨道快照 + 低频接触窗口预测。代理和首屏都读这个合并视图。"""
     base = STATE["all"].get(ACTIVE_ORBIT, {})
@@ -373,6 +400,23 @@ async def tick() -> None:
         # 这里保留同样的"慢慢偏出去"的节奏，否则玩家还没看清链路就断了。
         satbus.REGISTRY.tick(0.5 * config.SIM_SPEED * 0.25)
         await asyncio.sleep(0.5)
+
+
+async def _warm_container(team_id: int, slug: str, family: str, orbit: str) -> None:
+    try:
+        await resolve_upstream(team_id, slug, family, orbit)
+    except Exception:
+        pass
+
+
+async def satos_reaper() -> None:
+    """闲置容器回收。演示时同一时刻只有一两个容器活着。"""
+    while True:
+        await asyncio.sleep(300)
+        try:
+            await satnet.SATNET.reap()
+        except Exception:
+            pass
 
 
 async def refresh_events() -> None:
@@ -393,7 +437,7 @@ async def lifespan(app: FastAPI):
     update_events()
 
     satbus.REGISTRY.bind_stage_hook(award_bus_stage)
-    PROXY = LinkProxy(lambda: STATE["current"], challenge_getter)
+    PROXY = LinkProxy(lambda: STATE["current"], challenge_getter, resolve_upstream)
     TARGETS = TargetService(target_state)
     await TARGETS.start_all()
 
@@ -406,12 +450,14 @@ async def lifespan(app: FastAPI):
 
     tick_task = asyncio.create_task(tick())
     events_task = asyncio.create_task(refresh_events())
+    reaper_task = asyncio.create_task(satos_reaper())
     add_event("boot", "multi-orbit per-satellite challenge range started")
     try:
         yield
     finally:
         tick_task.cancel()
         events_task.cancel()
+        reaper_task.cancel()
         if PROXY:
             await PROXY.stop_all()
         if TARGETS:
@@ -546,6 +592,7 @@ async def health():
         "satellite": STATE["current"].get("satellite"),
         "disk_free_mb": free_mb,
         "storage_ok": free_mb > 200,
+        "satos": await satnet.SATNET.stats(),
     }
 
 
@@ -596,6 +643,64 @@ async def universe(token: str | None = None, scope: str = ""):
     return data
 
 
+_INTERNAL_ACTIONS = {
+    ("payload", "compromise"): lambda p: "BUS",
+    ("comms", "auth"): lambda p: f"BUS LOGIN comms {p}",
+    ("comms", "status"): lambda p: "BUS COMMS STATUS",
+    ("comms", "neighbors"): lambda p: "BUS COMMS NEIGHBORS",
+    ("comms", "keys"): lambda p: "BUS COMMS KEYS",
+    ("comms", "diag"): lambda p: "BUS COMMS DIAG",
+    ("adcs", "auth"): lambda p: f"BUS LOGIN adcs {p}",
+    ("adcs", "status"): lambda p: "BUS ADCS STATUS",
+    ("adcs", "wheel"): lambda p: "BUS ADCS WHEEL",
+    ("adcs", "param"): lambda p: "BUS ADCS PARAM " + p.replace("=", " ", 1),
+}
+
+
+@app.post("/internal/bus")
+async def internal_bus(request: Request):
+    """星上 satctl 的总线入口。
+
+    只接受容器网段与回环：容器不能出网，这个接口也不会出现在公网路径上。
+    凭据在请求体里，服务端仍按 token + 卫星校验一次，容器被攻破也换不了星。
+    """
+    assert DB is not None
+    client = request.client.host if request.client else ""
+    if not (client.startswith("127.") or client.startswith("172.32.")):
+        return JSONResponse(status_code=403, content={"error": "internal only"})
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": "bad_json"})
+    token = str(body.get("token") or "")
+    sat = str(body.get("sat") or "")
+    module = str(body.get("module") or "").lower()
+    action = str(body.get("action") or "").lower()
+    param = str(body.get("param") or "")
+    row = DB.execute("SELECT * FROM teams WHERE token=?", (token,)).fetchone()
+    if row is None:
+        return Response("总线拒绝：会话无效或已过期。\n", media_type="text/plain; charset=utf-8")
+    if sat not in REGISTRY:
+        return Response("总线拒绝：未知卫星。\n", media_type="text/plain; charset=utf-8")
+    build = _INTERNAL_ACTIONS.get((module, action))
+    if build is None:
+        return Response(f"总线拒绝：未知操作 {module}/{action}。\n",
+                        media_type="text/plain; charset=utf-8")
+    team_id = row["id"]
+    if (module, action) == ("payload", "compromise"):
+        reply = satbus.REGISTRY.mark_payload(team_id, sat)
+        add_event("payload", f"team {team_id} took the payload bus on {sat}")
+        return Response(reply, media_type="text/plain; charset=utf-8")
+    cmd = build(param)
+    ctx = {}
+    try:
+        ctx = LinkProxy._context(STATE["all"].get(ACTIVE_ORBIT) or {}, sat)
+    except Exception:
+        ctx = {}
+    reply = satbus.handle_command(team_id, sat, cmd, ctx) or ""
+    return Response(reply.rstrip() + "\n", media_type="text/plain; charset=utf-8")
+
+
 @app.get("/api/bus")
 async def bus_status(token: str, sat: str | None = None):
     """三舱攻击链状态：载荷 / 通信 / 姿控各自是否被接管，以及姿态遥测。"""
@@ -620,11 +725,11 @@ async def bus_status(token: str, sat: str | None = None):
         "module": module,
         "chain": [
             {"stage": "payload", "label": "载荷舱", "done": module["payload_owned"],
-             "points": 0, "hint": "用该类载荷的漏洞拿到 flag"},
+             "points": 0},
             {"stage": "comms", "label": "通信舱", "done": module["stages"]["comms"],
-             "points": satbus.STAGE_POINTS["comms"], "hint": "载荷内存泄漏的总线凭据"},
+             "points": satbus.STAGE_POINTS["comms"]},
             {"stage": "adcs", "label": "姿控舱", "done": module["stages"]["adcs"],
-             "points": satbus.STAGE_POINTS["adcs"], "hint": "通信舱诊断里的姿控口令"},
+             "points": satbus.STAGE_POINTS["adcs"]},
         ],
         "stages": [dict(r) for r in rows],
         "bonus": sum(int(r["points"]) for r in rows),
@@ -824,6 +929,9 @@ async def select_challenge(body: ChallengeIn):
         for c in ORDERED:
             TARGETS.invalidate(team["id"], c["slug"])
     add_event("challenge_switch", f"team#{team['id']} {old_slug} -> {slug} ({item['orbit']})")
+    # 预拉起星上容器：选题时就开始冷启动，选手点"建立链路"时它已经在跑。
+    if satnet.SATNET.covers(item["family"]):
+        asyncio.create_task(_warm_container(team["id"], slug, item["family"], item["orbit"]))
     return {
         "active_challenge": slug,
         "challenge_title": item["title"],

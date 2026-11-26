@@ -1,0 +1,11 @@
+#!/bin/sh
+# tmdiag —— 载荷遥测字段查询（厂商工具，随载荷固件交付）
+# 用法: tmdiag <field> | tmdiag all
+FIELD="${1:-}"
+if [ -z "$FIELD" ]; then
+    echo "usage: tmdiag <field|all>"
+elif [ "$FIELD" = "all" ]; then
+    grep -E '^(TM|HK|NAV)' /opt/payload/data/telemetry.db
+else
+    grep -i -- "$FIELD" /opt/payload/data/telemetry.db
+fi

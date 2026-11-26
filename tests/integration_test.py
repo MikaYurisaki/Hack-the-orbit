@@ -202,6 +202,9 @@ def main() -> None:
     print(f"[PASS] per-satellite target mapping across orbits: {targets}")
 
     # 五类载荷均可通过真实链路代理取回本星独立 flag 并判分。
+    # ground-station 族已迁到星上容器（sat-os），走的是 TT&C + 真 shell 的
+    # 完全不同的入口，那条链由 tests/satos_test.py 覆盖。
+    satos = api("/api/health").get("satos") or {}
     cases = [
         ("G02", "geo", solve_ground, "ground-station"),
         ("G03", "geo", solve_ccsds, "ccsds-overflow"),
@@ -209,6 +212,9 @@ def main() -> None:
         ("G01", "geo", solve_nav, "nav-spoof"),
         ("M01-03", "meo", solve_isl, "isl-route"),
     ]
+    if satos.get("enabled"):
+        cases = [c for c in cases if c[3] != "ground-station"]
+        print("[SKIP] ground-station 由 tests/satos_test.py 覆盖（容器入口）")
     flags = {}
     for slug, orbit, solver, family in cases:
         select(token, slug)
@@ -220,12 +226,13 @@ def main() -> None:
         flags[slug] = flag
         print(f"[PASS] {slug} {family}: flag through proxy + judging")
 
-    cross = submit(token, flags["G02"], "G03")
+    cross = submit(token, flags["G04"], "G03")
     assert cross["correct"] is False, "flag must be bound to one satellite challenge"
     print("[PASS] flags are isolated per satellite")
 
     st = api("/api/state?token=" + token)
-    assert st["team"]["score"] == 500, st["team"]
+    expect = 100 * len(flags)
+    assert st["team"]["score"] == expect, st["team"]
     assert all(c["solved"] for c in st["challenges"] if c["slug"] in flags), st["challenges"]
     print("[PASS] per-satellite progress and total score")
 

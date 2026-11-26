@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import secrets
 import time
 from datetime import datetime, timezone
@@ -15,6 +16,25 @@ from pathlib import Path
 
 from . import bus as satbus
 from . import challenges, config
+
+
+def leaks_flag(text: str) -> bool:
+    """回显里是否出现了本题 flag。
+
+    越界回显这类载荷返回的是 hex dump，明文 flag 藏在 dump 里；
+    只按字符串匹配会漏掉，导致"拿到了 flag 但总线没泄漏凭据"。
+    """
+    if "SATCTF{" in text:
+        return True
+    for chunk in re.findall(r"[0-9a-fA-F]{16,}", text):
+        if len(chunk) % 2:
+            chunk = chunk[:-1]
+        try:
+            if "SATCTF{" in bytes.fromhex(chunk).decode("utf-8", "ignore"):
+                return True
+        except ValueError:
+            continue
+    return False
 
 
 def flag_path(team_id: str | int, challenge: str) -> Path:
@@ -415,7 +435,7 @@ class TargetService:
                 if reply is None:
                     reply = session.dispatch(cmd)
                 # 拿到 flag 即视为载荷舱被接管，顺带泄漏通信舱凭据。
-                if "SATCTF{" in reply:
+                if leaks_flag(reply):
                     reply += satbus.REGISTRY.mark_payload(team_id, challenge)
                 writer.write(reply.encode("utf-8") + b"\n> ")
                 await writer.drain()
