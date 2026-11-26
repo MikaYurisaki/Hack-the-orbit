@@ -605,7 +605,8 @@ def _link_payload(base: dict, token: str | None = None, scope: str = "") -> dict
             payload["discovered_ids"] = sorted(seen)
             if scope == "visible":
                 payload["satellites"] = [
-                    s for s in payload.get("satellites", []) if s.get("id") in seen
+                    s for s in payload.get("satellites", [])
+                    if s.get("id") in seen or s.get("visible")
                 ]
                 payload["challenge_routes"] = {
                     k: v for k, v in (payload.get("challenge_routes") or {}).items()
@@ -628,7 +629,12 @@ async def universe(token: str | None = None, scope: str = ""):
     if team is not None:
         seen = discovered_ids(team["id"])
         if scope == "visible":
-            data["nodes"] = [n for n in data["nodes"] if n["id"] in seen]
+            # 只画"此刻在地面站眼里存在"的星：已侦察出来的，加上当前直连或雷达能照到的。
+            # 雷达照到的还没身份，属于待探测目标；雷达圈外的完全不渲染。
+            data["nodes"] = [
+                n for n in data["nodes"]
+                if n["id"] in seen or n.get("direct") or n.get("radar")
+            ]
             ids = {n["id"] for n in data["nodes"]}
             data["edges"] = [e for e in data["edges"] if e["a"] in ids and e["b"] in ids]
             data["filtered"] = True

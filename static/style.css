@@ -714,3 +714,25 @@ button { cursor: pointer; border: 1px solid transparent; }
 .sat-badge.warn { color: var(--amber); border-color: rgba(255, 180, 84, .55); background: rgba(255, 180, 84, .08); }
 .sat-badge.down { color: var(--red); border-color: rgba(255, 90, 118, .55); background: rgba(255, 90, 118, .08); }
 .intel-state.warn { color: var(--amber); border-color: rgba(255, 180, 84, .5); }
+
+/* ================= 全局提示条 ================= */
+.toast {
+  position: fixed; left: 50%; bottom: 92px; z-index: 1200;
+  transform: translate(-50%, 12px);
+  max-width: min(720px, 86vw);
+  padding: 11px 20px 11px 18px;
+  font-family: var(--font-cn); font-size: 14.5px; letter-spacing: .01em;
+  color: #eaf9ff;
+  background: linear-gradient(150deg, rgba(11, 26, 40, .97), rgba(4, 11, 20, .98));
+  border: 1px solid rgba(87, 226, 255, .32);
+  border-left: 3px solid var(--cyan);
+  box-shadow: 0 14px 44px rgba(0, 0, 0, .6), inset 0 0 26px rgba(87, 226, 255, .07);
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%);
+  opacity: 0; pointer-events: none;
+  transition: opacity .18s ease, transform .18s ease;
+}
+.toast.on { opacity: 1; transform: translate(-50%, 0); }
+.toast[hidden] { display: none; }
+.toast.warn { border-color: rgba(255, 180, 84, .45); border-left-color: var(--amber); color: #ffeacd; }
+.toast.bad { border-color: rgba(255, 90, 118, .5); border-left-color: var(--red); color: #ffdde3; }
+.toast.ok { border-color: rgba(99, 240, 168, .45); border-left-color: var(--green); color: #dcffef; }

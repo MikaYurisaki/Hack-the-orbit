@@ -35,6 +35,9 @@ let satScreen = [];
 let bridgeHits = [];
 let flight = null;
 let pointerDown = null;
+// 已在本次会话里自动探测过的星，避免定时刷新反复发探测包
+const autoProbed = new Set();
+let toastTimer = 0;
 
 const $ = (id) => document.getElementById(id);
 
@@ -74,8 +77,53 @@ async function api(path, options = {}) {
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    // 服务端重置过库 / 换过库时，浏览器里的旧 token 会一直 401。
+    // 这类"僵尸登录态"必须当场清掉，否则界面上什么都不对，却没有任何提示。
+    if (res.status === 401 && !String(path).startsWith("/api/team")) handleAuthLost();
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
   return data;
+}
+
+/* 屏幕提示：所有"点不动"的操作都要有一条看得见的回执，不能只写进终端日志 */
+function toast(msg, kind = "info") {
+  log(msg);
+  const el = $("toast");
+  if (!el) return;
+  el.textContent = msg;
+  el.className = `toast ${kind}`;
+  el.hidden = false;
+  // 先移除再添加，连续调用时动画能重放
+  requestAnimationFrame(() => el.classList.add("on"));
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.classList.remove("on");
+    toastTimer = setTimeout(() => { el.hidden = true; }, 220);
+  }, 4200);
+}
+
+/* 队伍凭据失效：清空本地会话、回到建队页，并明确告诉用户发生了什么 */
+function handleAuthLost() {
+  if (!team) return;
+  team = null;
+  clearSavedTeam();
+  const tokenInput = $("team-token");
+  if (tokenInput) tokenInput.value = "";
+  discoveredIds = new Set();
+  solvedSlugs = new Set();
+  probeRoute = [];
+  probeLinks = [];
+  autoProbed.clear();
+  renderChallengeOptions();
+  renderSelectedCard();
+  updateIntel();
+  updateBridgeStats();
+  updateLinkUI();
+  if (document.body.dataset.view === "attack") setView("welcome");
+  toast("队伍凭据已失效（服务端重置过题库），请重新建队", "bad");
+  const name = $("team-name");
+  if (name) name.focus();
 }
 
 function fmtTime(iso) {
@@ -104,7 +152,7 @@ function setView(name) {
   if (name === "attack" && !selectedSlug) {
     name = "bridge";
     if (document.body.dataset.view !== "bridge") {
-      log("未锁定目标：先在指挥中心识别并点选一颗卫星");
+      toast("未锁定目标：先在指挥中心识别并点选一颗卫星", "warn");
     }
   }
   const prev = document.body.dataset.view;
@@ -739,7 +787,8 @@ function setNixie(id, value, digits) {
 function renderBridgeSlots() {
   const box = $("bridge-slots");
   if (!box) return;
-  const nodes = (topology && topology.nodes) || [];
+  // 占领点阵只统计"本队已侦察出来"的星，未识别的目标不占格子
+  const nodes = ((topology && topology.nodes) || []).filter((n) => discoveredIds.has(n.id));
   const view = effectiveMetrics();
   const key = nodes.map((n) => n.id).join(",") + "|" + [...solvedSlugs].join(",") + "|" + (view.target_satellite_id || "");
   if (box.dataset.key === key) return;
@@ -771,6 +820,8 @@ function updateBridgeStats() {
     chip.className = "status-chip" + (team ? " on" : "");
   }
   renderBridgeSlots();
+  // 识别状态变了，直连面板的编号列表也要跟着变（不然会一直显示"未识别目标"）
+  updateDirectPanel();
 }
 
 function orbitColor(key) {
@@ -899,10 +950,14 @@ function startFlight(slug) {
 }
 
 /* 点一颗看得见的星 = 发一包探测帧；回包把沿途 ISL 节点的身份带回来。 */
-async function probeSatellite(slug) {
+async function probeSatellite(slug, options = {}) {
   probeRoute = [];
   probeLinks = [];
-  if (!team || !slug) return;
+  if (!slug) return false;
+  if (!team) {
+    if (!options.quiet) toast("先建立队伍身份，才能向卫星发探测包", "warn");
+    return false;
+  }
   try {
     const result = await api("/api/probe", {
       method: "POST",
@@ -917,11 +972,33 @@ async function probeSatellite(slug) {
     log(fresh
       ? `探针回传：新识别 ${fresh} 颗星 · ${probeRoute.join(" › ")}${mesh}`
       : `探针回传：链路 ${probeRoute.join(" › ")}${mesh}`);
+    if (fresh && !options.quiet) toast(`探针回传：新识别 ${fresh} 颗卫星`, "ok");
     renderChallengeOptions();
     renderSelectedCard();
     updateIntel();
+    updateBridgeStats();
+    return true;
   } catch (e) {
-    log(`探针失败：${e.message}`);
+    const msg = String(e.message || "");
+    if (msg.includes("satellite_not_contactable")) {
+      if (!options.quiet) toast(`${slug} 在覆盖圈外，当前发不出探测包`, "warn");
+    } else if (!msg.includes("invalid token")) {
+      if (!options.quiet) toast(`探测失败：${msg}`, "bad");
+    }
+    return false;
+  }
+}
+
+/* 直连窗口里的星本来就该被识别：定时刷新时补探测，避免出现
+   "遥测在线却显示未识别"这种自相矛盾的状态。 */
+async function autoProbeVisible() {
+  if (!team || !universe) return;
+  const nodes = Array.isArray(universe.nodes) ? universe.nodes : [];
+  const pending = nodes.filter((n) => n.direct
+    && !discoveredIds.has(n.id) && !autoProbed.has(n.id));
+  for (const n of pending.slice(0, 4)) {
+    autoProbed.add(n.id);
+    await probeSatellite(n.id, { quiet: true });
   }
 }
 
@@ -953,41 +1030,51 @@ function renderSelectedCard() {
   }
   const t = satTelemetry(selectedSlug);
   const p = satPlatform(selectedSlug);
+  const known = isKnownSat(selectedSlug);
+  const echo = echoInfo(selectedSlug);
   card.hidden = false;
   setMetric("sc-id", selectedSlug);
-  setMetric("sc-name", (t && t.label) || selectedSlug);
+  // 没探到身份之前，这颗星对地面站只是一个反射体：不给平台名，也不给平台遥测。
+  setMetric("sc-name", known ? ((t && t.label) || selectedSlug) : "UNKNOWN PLATFORM");
   setMetric("sc-orbit", c ? String(c.orbit).toUpperCase() : "--");
-  setMetric("sc-source", String(p.source).includes("TLE") ? "TLE / SGP4" : "解析星历");
-  const echo = echoInfo(selectedSlug);
-  setMetric("sc-brief", echo
-    ? `RADAR ECHO · AOS ${echo.aos_in_sec ? "T-" + fmtSeconds(echo.aos_in_sec) : "--"}`
-    : "TM LOCK · NOMINAL");
+  setMetric("sc-source", !known ? "--"
+    : String(p.source).includes("TLE") ? "TLE / SGP4" : "解析星历");
+  setMetric("sc-brief", !known
+    ? (echo
+      ? `RADAR ECHO · 未识别 · AOS T-${echo.aos_in_sec ? fmtSeconds(echo.aos_in_sec) : "--"}`
+      : "NO IDENTITY · 待探测")
+    : echo
+      ? `RADAR ECHO · AOS T-${echo.aos_in_sec ? fmtSeconds(echo.aos_in_sec) : "--"}`
+      : "TM LOCK · NOMINAL");
   setMetric("sc-elev", t ? `${Number(t.elevation_deg || 0).toFixed(1)}°` : "--");
   setMetric("sc-delay", t ? `${Number(t.delay_one_way_ms || 0).toFixed(1)} ms` : "--");
   setMetric("sc-range", t ? `${Math.round(Number(t.range_km || 0))} km` : "--");
   setMetric("sc-alt", p.alt ? `${Math.round(p.alt)} km` : "--");
   setMetric("sc-inc", p.inclination ? `${Number(p.inclination).toFixed(1)}°` : "--");
-  setMetric("sc-power", `${p.voltage} V`);
-  setMetric("sc-temp", `${p.temp > 0 ? "+" : ""}${p.temp} °C`);
+  setMetric("sc-power", known ? `${p.voltage} V` : "--");
+  setMetric("sc-temp", known ? `${p.temp > 0 ? "+" : ""}${p.temp} °C` : "--");
   setMetric("sc-doppler", t ? `${Math.round(Number(t.doppler_hz || 0))} Hz` : "--");
   const att = nodeAttitude(selectedSlug);
   const attState = att ? att.attitude_state : "NOMINAL";
-  setMetric("sc-attitude", attState);
-  setMetric("sc-point", att ? `${Number(att.pointing_error_deg || 0).toFixed(1)}°` : "0.0°");
-  setMetric("sc-margin", att ? `${Number(att.link_margin_db || 0).toFixed(1)} dB` : "--");
+  setMetric("sc-attitude", known ? attState : "--");
+  setMetric("sc-point", known ? (att ? `${Number(att.pointing_error_deg || 0).toFixed(1)}°` : "0.0°") : "--");
+  setMetric("sc-margin", known ? (att ? `${Number(att.link_margin_db || 0).toFixed(1)} dB` : "--") : "--");
   const badge = $("sc-state");
   if (badge) {
-    badge.textContent = echo ? "ECHO" : attState;
-    badge.className = "sat-badge" + (echo ? " warn"
+    badge.textContent = !known ? "UNKNOWN" : echo ? "ECHO" : attState;
+    badge.className = "sat-badge" + (!known || echo ? " warn"
       : attState === "LOST" ? " down" : attState === "TUMBLE" ? " warn" : "");
   }
   const capture = $("sc-capture");
   if (capture) {
     const belowHorizon = !(t && t.visible);
-    capture.disabled = !!echo || belowHorizon;
+    // 按钮不要"看起来能点、点了没反应"：每种状态都给出可执行的动作或明确原因。
+    capture.disabled = !!known && (!!echo || belowHorizon);
     capture.classList.toggle("is-off", capture.disabled);
-    capture.textContent = echo ? "无上行链路"
-      : belowHorizon ? "未过顶 · 无上行" : "建立链路 →";
+    capture.textContent = !team ? "先建立身份 →"
+      : !known ? "发探测包 →"
+        : echo ? `雷达回波 · AOS T-${echo.aos_in_sec ? fmtSeconds(echo.aos_in_sec) : "--"}`
+          : belowHorizon ? "未过顶 · 无上行" : "建立链路 →";
   }
 }
 
@@ -1006,40 +1093,44 @@ function updateIntel() {
   const attPoint = att ? Number(att.pointing_error_deg || 0) : 0;
   const attMargin = att ? Number(att.link_margin_db || 0) : 0;
   const echo = selectedSlug ? echoInfo(selectedSlug) : null;
-  setMetric("bi-sub", tel ? `${tel.label} · TM` : "--");
-  setMetric("bi-title", !tel ? "--" : attState === "NOMINAL"
-    ? `NOMINAL · ${plat ? plat.voltage : "--"}V · ${plat ? plat.temp : "--"}°C`
-    : `ATTITUDE ${attState} · 指向 ${attPoint.toFixed(1)}° · 余量 ${attMargin.toFixed(1)} dB`);
-  setMetric("bi-brief", plat
-    ? `ALT ${plat.alt ? Math.round(plat.alt) : "--"} km · INC ${Number.isFinite(plat.inclination) ? plat.inclination.toFixed(1) : "--"}°`
-    : "--");
+  const knownSel = selectedSlug ? isKnownSat(selectedSlug) : false;
+  setMetric("bi-sub", !tel ? "--" : knownSel ? `${tel.label} · TM` : "未识别目标");
+  setMetric("bi-title", !tel || !knownSel ? "--"
+    : attState === "NOMINAL"
+      ? `NOMINAL · ${plat ? plat.voltage : "--"}V · ${plat ? plat.temp : "--"}°C`
+      : `ATTITUDE ${attState} · 指向 ${attPoint.toFixed(1)}° · 余量 ${attMargin.toFixed(1)} dB`);
+  setMetric("bi-brief", !knownSel ? (echo ? "RADAR ECHO · 无平台遥测" : "--")
+    : plat
+      ? `ALT ${plat.alt ? Math.round(plat.alt) : "--"} km · INC ${Number.isFinite(plat.inclination) ? plat.inclination.toFixed(1) : "--"}°`
+      : "--");
   const state = $("bi-state");
   if (state) {
     state.textContent = !selectedSlug ? "未锁定"
-      : echo ? "雷达回波"
+      : !knownSel ? (echo ? "雷达回波" : "未识别")
         : attState === "NOMINAL" ? "遥测在线" : `姿态 ${attState}`;
-    state.className = selectedSlug ? (attState === "NOMINAL" && !echo ? "on" : "warn") : "";
+    state.className = selectedSlug ? (attState === "NOMINAL" && !echo && knownSel ? "on" : "warn") : "";
   }
   const btn = $("btn-engage");
   const m = effectiveMetrics();
   const noContact = !m.visible;
   const status = m.route_status || "ok";
   const noRoute = status === "no_path" || status === "too_many_hops" || status === "no_route";
-  const known = selectedSlug ? isKnownSat(selectedSlug) : false;
+  const known = knownSel;
   // 选中的星可能不在当前接入轨道上：那就用它自己的可见性判断能不能建链，
   // 真正切换轨道由服务端在锁定目标时完成。
   const selIsActive = !!selectedSlug && selectedSlug === m.target_satellite_id;
   const selVisible = selIsActive ? !noContact : !!(tel && tel.visible);
   if (btn) {
-    const blocked = !selectedSlug || !known || !!echo;
+    const blocked = !selectedSlug || (known && !!echo);
     const uplinkOk = selVisible && !noRoute && attState !== "LOST" && attMargin >= -8;
     btn.disabled = blocked;
     btn.classList.toggle("is-off", blocked);
     btn.textContent = !selectedSlug ? "选择目标星 →"
-      : !known ? `${selectedSlug} 未识别`
-        : echo ? `${selectedSlug} 在雷达回波区`
-          : uplinkOk ? `建立链路 ${selectedSlug} →`
-            : `查看目标 ${selectedSlug} →`;
+      : !team ? "先建立身份 →"
+        : !known ? `发探测包 ${selectedSlug} →`
+          : echo ? `${selectedSlug} 在雷达回波区`
+            : uplinkOk ? `建立链路 ${selectedSlug} →`
+              : `查看目标 ${selectedSlug} →`;
   }
   const engageHint = $("screen-engage");
   if (engageHint) {
@@ -1052,19 +1143,20 @@ function updateIntel() {
   setMetric("bi-elev", tel ? `${Number(tel.elevation_deg || 0).toFixed(1)}°` : "--");
   setMetric("bi-delay", tel ? `${Number(tel.delay_one_way_ms || 0).toFixed(1)} ms` : "--");
   setMetric("bi-alt", plat && plat.alt ? `${Math.round(plat.alt)} km` : "--");
-  setMetric("bi-power", plat ? `${plat.voltage} V` : "--");
+  setMetric("bi-power", known && plat ? `${plat.voltage} V` : "--");
   // 当前链路只对"本队锁定的目标星"成立；选中别的星时只显示它自己的探测回传。
   const isActive = !!selectedSlug && selectedSlug === view.target_satellite_id;
   const route = isActive
     ? (probeRoute.length ? probeRoute : (view.route || []))
     : (probeRoute.length > 1 ? probeRoute : []);
   const routeTxt = route.join(" › ");
-  setMetric("bi-route", routeTxt ? `${routeTxt} · ${Math.max(0, route.length - 1)} 跳` : "--");
+  setMetric("bi-route", routeTxt ? `${routeTxt} · ${Math.max(0, route.length - 1)} 跳`
+    : known ? "未建立回传" : "未建立回传 · 先探测");
   setMetric("bridge-selected", selectedSlug || "未选中");
   setMetric("bridge-orbit-track", c
     ? `${String(c.orbit).toUpperCase()} · ${c.satellite_label || ""}`.trim() : "--");
   setMetric("bridge-payload", !selectedSlug ? "--"
-    : !isKnownSat(selectedSlug) ? "未识别"
+    : !known ? "未识别"
       : echo ? "雷达回波" : "已识别");
 }
 
@@ -1099,31 +1191,38 @@ async function setChallengeTo(slug) {
 
 async function engageSelected() {
   const slug = selectedSlug;
-  if (!slug) return log("先在指挥中心点选一颗卫星");
+  if (!slug) return toast("先在星图上点选一颗卫星", "warn");
+  if (!team) {
+    setView("welcome");
+    toast("先建立队伍身份：输入队名建队后就能对星发探测包", "warn");
+    const name = $("team-name");
+    if (name) name.focus();
+    return;
+  }
+  // 没识别过就先补一包探测帧：这个按钮永远不做"点了没反应"的死按钮。
   if (!isKnownSat(slug)) {
-    return log(`${slug} 尚未识别：先在星图上点它，发一包探测`);
+    const ok = await probeSatellite(slug);
+    if (!ok) {
+      return toast(`${slug} 没有回传：它还在覆盖圈外，等过顶再试`, "warn");
+    }
+    if (!isKnownSat(slug)) {
+      return toast(`${slug} 探测无回传，先换一颗可见星`, "warn");
+    }
   }
   const echo = echoInfo(slug);
   if (echo) {
-    return log(`${slug} 只有雷达回波，还没进直连窗口`
-      + (Number.isFinite(echo.aos_in_sec) ? `（AOS T-${fmtSeconds(echo.aos_in_sec)}）` : ""));
+    return toast(`${slug} 只有雷达回波，还没进直连窗口`
+      + (Number.isFinite(echo.aos_in_sec) ? `（AOS T-${fmtSeconds(echo.aos_in_sec)}）` : ""), "warn");
   }
   const sel = $("challenge-select");
   if (sel && sel.options.length && !sel.disabled) sel.value = slug;
   updateChallengeDesc(slug);
-  if (!team) {
-    pendingSlug = slug;
-    setView("attack");
-    log(`已锁定 ${slug}，先建立身份再自动切换目标`);
-    $("team-name").focus();
-    return;
-  }
   setView("attack");
   try {
     await setChallengeTo(slug);
-    log(`TARGET ${slug} 已锁定`);
+    toast(`TARGET ${slug} 已锁定`, "ok");
   } catch (e) {
-    log(`切换目标星失败：${e.message}`);
+    toast(`切换目标星失败：${e.message}`, "bad");
   }
 }
 
@@ -2193,6 +2292,7 @@ async function loadTopology(orbit = "all") {
   lastTopologyOrbit = orbit;
   updateISLLines();
   updateBridgeStats();
+  if (orbit === "all") autoProbeVisible();
   const links = (t.edges || []).filter((e) => e.available).length;
   log(`拓扑 ${orbit}：${t.nodes.length} 颗星 / ${(t.edges || []).length} 条 ISL（${links} 条可用）`);
 }
@@ -2209,6 +2309,7 @@ async function refreshUniverse() {
     }
     setCoverages(u.coverages);
     updateDirectPanel();
+    autoProbeVisible();
   } catch (e) { /* 星历刷新失败保留上一帧 */ }
 }
 
@@ -2322,7 +2423,11 @@ function updateDirectPanel() {
   set("dp-meo", `${by.meo ?? "--"}/${u?.satellites_by_orbit?.meo ?? 5}`);
   set("dp-geo", `${by.geo ?? "--"}/${u?.satellites_by_orbit?.geo ?? 5}`);
   const ids = (u && u.direct_ids) || [];
-  set("dp-ids", ids.length ? `直连 · ${ids.join(" ")}` : "窗口外 · 等待过顶");
+  // 直连但还没侦察过的星不报编号：编号本身就是情报的一部分。
+  const knownIds = ids.filter((id) => discoveredIds.has(id));
+  set("dp-ids", !ids.length ? "窗口外 · 等待过顶"
+    : knownIds.length ? `直连 · ${knownIds.join(" ")}`
+      : `直连 ${ids.length} 个未识别目标 · 发探测包`);
   const echoes = (u && u.nodes ? u.nodes : []).filter((n) => n.radar && !n.direct);
   const nextAos = echoes
     .map((n) => n.aos_in_sec)
@@ -2440,20 +2545,25 @@ async function createTeam() {
     const name = $("team-name").value.trim() || "student";
     const data = await api("/api/team", { method: "POST", body: JSON.stringify({ name }) });
     team = data;
+    discoveredIds = new Set();
+    solvedSlugs = new Set();
+    autoProbed.clear();
     $("team-token").value = data.token;
     applyUplinkCommand(data.nc_command);
     saveTeam(data, data.nc_command);
     updateChallengeDesc(data.active_challenge);
     log(`TEAM ${data.name}#${data.id} · PORT ${data.proxy_port}`);
+    toast(`队伍 ${data.name} 已接入 · 先在星图上点一颗星发探测包`, "ok");
     await refreshBus();
     await loadOrbitData();
     await refreshState();
-    const wanted = pendingSlug || selectedSlug;
+    const wanted = pendingSlug || selectedSlug || data.target_satellite_id || data.active_challenge;
     pendingSlug = null;
     if (wanted && wanted !== data.active_challenge) {
-      try { await setChallengeTo(wanted); } catch (e) { log(`锁定失败：${e.message}`); }
-    } else if (selectedSlug) {
-      pickSatellite(selectedSlug);
+      try { await setChallengeTo(wanted); } catch (e) { toast(`锁定失败：${e.message}`, "bad"); }
+    } else if (wanted) {
+      // 建完队先把当前目标星选中并把卡片摆出来，别让人对着空地图找入口
+      pickSatellite(wanted);
     } else {
       updateBridgeStats();
     }
@@ -2461,13 +2571,13 @@ async function createTeam() {
 }
 
 async function setChallenge() {
-  if (!team) return log("请先创建队伍");
+  if (!team) return toast("请先创建队伍", "warn");
   const slug = $("challenge-select").value;
-  if (!slug) return log("还没有识别出可锁定的卫星");
+  if (!slug) return toast("还没有识别出可锁定的卫星", "warn");
   try {
     await setChallengeTo(slug);
-    log(`TARGET ${slug} 已锁定`);
-  } catch (e) { log(`切换目标星失败：${e.message}`); }
+    toast(`TARGET ${slug} 已锁定`, "ok");
+  } catch (e) { toast(`切换目标星失败：${e.message}`, "bad"); }
 }
 
 async function submitFlag() {
@@ -2561,13 +2671,8 @@ async function refreshState() {
     updateIntel();
     updateBridgeStats();
   } catch (e) {
-    // token 失效（服务端重置过库）就清掉本地登录态，回到建队页。
-    if (String(e.message).includes("invalid token")) {
-      team = null;
-      clearSavedTeam();
-      $("team-token").value = "";
-      log("队伍凭据已失效，请重新建队。");
-    }
+    // token 失效（服务端重置过库）已经由 api() 统一处理并提示，这里只兜底。
+    if (String(e.message).includes("invalid token")) handleAuthLost();
   }
 }
 
@@ -2590,7 +2695,7 @@ $("btn-enter-bridge").addEventListener("click", () => setView("bridge"));
 $("btn-back-bridge").addEventListener("click", () => setView("bridge"));
 $("btn-engage").addEventListener("click", engageSelected);
 $("sc-capture").addEventListener("click", () => {
-  if (!selectedSlug) return;
+  if (!selectedSlug) return toast("先在星图上点选一颗卫星", "warn");
   engageSelected();
 });
 $("sc-close").addEventListener("click", () => clearSelection());
@@ -2617,8 +2722,16 @@ canvas.addEventListener("pointerup", (e) => {
   const rect = canvas.getBoundingClientRect();
   const hit = hitSatellite(e.clientX - rect.left, e.clientY - rect.top, inBridge ? bridgeHits : satScreen);
   if (hit) {
-    if (!echoInfo(hit)) probeSatellite(hit);
     pickSatellite(hit, { fly: !inBridge });
+    // 雷达回波星发不出探测包；已经识别过的星也不用再探一次。
+    const echo = echoInfo(hit);
+    if (echo) {
+      if (!isKnownSat(hit)) {
+        toast(`${hit} 只有雷达回波 · AOS T-${echo.aos_in_sec ? fmtSeconds(echo.aos_in_sec) : "--"}`, "warn");
+      }
+    } else {
+      probeSatellite(hit, { quiet: isKnownSat(hit) });
+    }
   } else if (inBridge && selectedSlug) {
     clearSelection();
   }
