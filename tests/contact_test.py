@@ -54,6 +54,28 @@ def probe(port: int) -> str:
         sock.close()
 
 
+def probe_until(port: int, pattern: str, timeout: float = 30.0) -> str:
+    """容器冷启动要几秒；按内容等，别按固定时长等。"""
+    sock = socket.create_connection((HOST, port), timeout=15)
+    buf = ""
+    end = time.time() + timeout
+    sock.settimeout(0.5)
+    try:
+        while time.time() < end:
+            try:
+                chunk = sock.recv(4096)
+            except socket.timeout:
+                continue
+            if not chunk:
+                break
+            buf += chunk.decode("utf-8", "ignore")
+            if pattern in buf:
+                break
+    finally:
+        sock.close()
+    return buf
+
+
 def unit_gate() -> None:
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if root not in sys.path:
@@ -142,12 +164,19 @@ def main() -> None:
     time.sleep(1.2)
     geo = api(f"/api/link?token={qs}")
     assert geo.get("visible") is True, geo
-    out = probe(port)
+    out = probe_until(port, "TT&C GATEWAY", 30.0)
     assert out.strip(), "no hello received"
-    hello = json.loads(out.splitlines()[0])
-    assert hello.get("gate") is True, hello
-    assert hello.get("route_status") == "ok", hello
-    print(f"[PASS] G01 connected: gate={hello['gate']} route={hello['route_status']}")
+    body = out.lstrip()
+    if body.startswith("{") or '"type": "link"' in out:
+        # 协议引擎后端：首行是链路 JSON，带闸门判定结果。
+        hello = json.loads(out.splitlines()[0])
+        assert hello.get("gate") is True, hello
+        assert hello.get("route_status") == "ok", hello
+        print(f"[PASS] G01 connected: gate={hello['gate']} route={hello['route_status']}")
+    else:
+        # 星上容器后端：首行是 TT&C 网关的 banner，闸门已经决定有没有这条字节流。
+        assert "TT&C GATEWAY" in out, out[:200]
+        print("[PASS] G01 connected: container TT&C gateway reached through the link")
 
 
 if __name__ == "__main__":

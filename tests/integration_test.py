@@ -259,39 +259,43 @@ def main() -> None:
         fam = FAMILY_OF.get(slug)
         if fam in solvers and fam not in migrated and fam not in picked:
             picked[fam] = slug
-    flags = {}
-    for family, slug in picked.items():
-        orbit = "geo" if slug.startswith("G") else ("meo" if slug.startswith("M") else "leo")
-        select(token, slug)
-        wait_target(token, slug, orbit)
-        flag = solvers[family](port)
-        assert flag, f"challenge {slug} ({family}) flag not received through link proxy"
-        result = submit(token, flag, slug)
-        assert result["correct"], (slug, result)
-        flags[slug] = flag
-        print(f"[PASS] {slug} {family}: flag through proxy + judging")
-    # 剩下的引擎族随迁移进度减少；只要"选中的都打通了"即可，不能写死数量。
-    assert len(flags) == len(picked) and flags, f"engine families not all exploited: {flags}"
+    if picked:
+        flags = {}
+        for family, slug in picked.items():
+            orbit = "geo" if slug.startswith("G") else ("meo" if slug.startswith("M") else "leo")
+            select(token, slug)
+            wait_target(token, slug, orbit)
+            flag = solvers[family](port)
+            assert flag, f"challenge {slug} ({family}) flag not received through link proxy"
+            result = submit(token, flag, slug)
+            assert result["correct"], (slug, result)
+            flags[slug] = flag
+            print(f"[PASS] {slug} {family}: flag through proxy + judging")
+        # 剩下的引擎族随迁移进度减少；只要"选中的都打通了"即可，不能写死数量。
+        assert len(flags) == len(picked) and flags, f"engine families not all exploited: {flags}"
 
-    cross_slug, cross_flag = next(iter(flags.items()))
-    other = next((c["slug"] for c in all_challenges if c["slug"] != cross_slug), None)
-    if other:
-        assert submit(token, cross_flag, other)["correct"] is False, "flag must be bound to one satellite"
-        print("[PASS] flags are isolated per satellite")
+        cross_slug, cross_flag = next(iter(flags.items()))
+        other = next((c["slug"] for c in all_challenges if c["slug"] != cross_slug), None)
+        if other:
+            assert submit(token, cross_flag, other)["correct"] is False, "flag must be bound to one satellite"
+            print("[PASS] flags are isolated per satellite")
 
-    st = api("/api/state?token=" + quote(token))
-    expect = 100 * len(flags)
-    assert st["team"]["score"] == expect, st["team"]
-    assert all(c["solved"] for c in st["challenges"] if c["slug"] in flags), st["challenges"]
-    # 进度表只包含已识别卫星，不能把整张题库发给选手。
-    assert set(c["slug"] for c in st["challenges"]) <= set(st["discovered_ids"]), st["challenges"]
-    print("[PASS] per-satellite progress, known-only list and total score")
+        st = api("/api/state?token=" + quote(token))
+        expect = 100 * len(flags)
+        assert st["team"]["score"] == expect, st["team"]
+        assert all(c["solved"] for c in st["challenges"] if c["slug"] in flags), st["challenges"]
+        # 进度表只包含已识别卫星，不能把整张题库发给选手。
+        assert set(c["slug"] for c in st["challenges"]) <= set(st["discovered_ids"]), st["challenges"]
+        print("[PASS] per-satellite progress, known-only list and total score")
 
-    reset_slug = cross_slug
-    reset = api("/api/reset", {"token": token, "challenge": reset_slug})
-    assert reset["ok"], reset
-    assert submit(token, flags[reset_slug], reset_slug)["correct"] is False
-    print("[PASS] old flag invalidation after reset")
+        reset_slug = cross_slug
+        reset = api("/api/reset", {"token": token, "challenge": reset_slug})
+        assert reset["ok"], reset
+        assert submit(token, flags[reset_slug], reset_slug)["correct"] is False
+        print("[PASS] old flag invalidation after reset")
+    else:
+        # 所有载荷族都已迁到容器：引擎路径由本地（无 docker）与 satos_test 覆盖。
+        print("[SKIP] 没有仍在协议引擎上的载荷族，容器链路见 satos_test")
 
     # LEO 星座与 ISL 网格。
     api("/api/orbit", {"orbit": "leo"})

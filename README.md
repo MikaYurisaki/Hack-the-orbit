@@ -45,7 +45,9 @@ URL 支持 `?sat=M01-03` 直接锁定某颗星，方便上课时投屏到指定�
   4. 导航电文弱校验与序列预测（NAV）
   5. 星间路由度量符号注入（ISL）
 - **真实主机靶机（G05 / OPS）**：GEO 中继星下挂的不是模拟器，而是一台跑着 sshd 的 Debian 容器。链路代理对这类后端做**裸字节透传**——不写 hello、不写握手行，客户端看到的就是原生 OpenSSH；时延与丢包照旧按轨道几何注入，所以打字有明显往返延迟。容器只在 `--internal` 网络里、不做端口映射，公网无法直连，**唯一入口是卫星链路**。渗透链是真实的三步：弱口令登录 → `sudo -l` 发现免密运维工具 → 参数拼接拿到 root → 读 `/root/ops_master.key`。
-- **星上操作系统靶机（sat-os）**：`ground-station`、`ccsds-overflow`、`weak-prng` 三族的十二颗星不再是协议模拟器，而是**一台真实的 Debian 容器**（同一个镜像，按 `SAT_FAMILY` 拉起不同的星上进程）。链路代理把字节流透传到容器里的 **TT&C 业务网关**（不是 shell 提示符），选手选业务码之后才进载荷或诊断通道；进去以后的 `ls`、`ps`、`sudo -l`、`/proc` 全部作用在容器的真实文件系统上。载荷通道的 `EXEC` 是真 `system()`，封存载荷在 `/opt/payload/sealed`（root 0600），总线凭据在 `/var/satbus/creds`（root 0700 目录）——**必须先提权**。提权点来自厂商留下的 `sudo` 免密条目：`satctl diag` 的参数直接拼进 shell。`satctl` 再把命令发回平台的 `/internal/bus`，所以三舱状态、姿态动力学、计分仍然只有服务端一个真相源。容器 `--read-only` + tmpfs、只能访问宿主机总线接口、不能出网，一队一星一台、闲置回收。
+- **星上操作系统靶机（sat-os）**：**20 颗星全部不再是协议模拟器**，而是一台真实的 Debian 容器（同一个镜像，按 `SAT_FAMILY` 拉起不同的星上进程）——`ground-station` 是厂商的 TM/DIAG 控制台，`ccsds-overflow` 是 `tcparse` 帧处理器，`weak-prng` 是 `auth-gw` 认证网关，`nav-spoof` 是导航上行，`isl-route` 是路由控制台。链路代理把字节流透传到容器里的 **TT&C 业务网关**（不是 shell 提示符），选手选业务码之后才进载荷或诊断通道；进去以后的 `ls`、`ps`、`sudo -l`、`/proc` 全部作用在容器的真实文件系统上。`ground-station` 星的载荷通道里 `EXEC` 是真 `system()`；封存载荷在 `/opt/payload/sealed`（root 0600），总线凭据在 `/var/satbus/creds`（root 0700 目录）——**必须先提权**。提权点来自厂商留下的 `sudo` 免密条目：`satctl diag` 的参数直接拼进 shell。`satctl` 再把命令发回平台的 `/internal/bus`，所以三舱状态、姿态动力学、计分仍然只有服务端一个真相源。容器 `--read-only` + tmpfs、只能访问宿主机总线接口、不能出网，一队一星一台、闲置回收。
+
+  `nav-spoof` / `isl-route` 分别是导航上行与路由控制台：前者按固定步进推帧、校验只有 8 位 XOR，伪造下一帧即可注入；后者把 8 位路由度量当有符号数用，给一条负度量就会读穿到封存区。
 
   `weak-prng` 那一族连进去是 `auth-gw` 认证网关：同一会话连发两个令牌，32 位 LCG 只暴露高 16 位，低位穷举出来就能预测第三个；认证通过网关才把封存的载荷库口令交出来。这是设计缺陷，不靠内存破坏。
 
@@ -102,7 +104,7 @@ docker run -d --name orbit-ground-ops --network orbit-inner --ip 172.31.0.11 \
 要让这四颗星变成真机：
 
 ```bash
-docker build -t orbit/sat-os:v3 targets/sat-os
+docker build -t orbit/sat-os:v4 targets/sat-os
 docker network create --subnet 172.32.0.0/24 --gateway 172.32.0.1 orbit-sat
 sudo iptables -I DOCKER-USER -s 172.32.0.0/24 ! -d 172.32.0.1 -j DROP
 ```
@@ -112,7 +114,7 @@ sudo iptables -I DOCKER-USER -s 172.32.0.0/24 ! -d 172.32.0.1 -j DROP
 ```bash
 RANGE_SATOS=1 \
 RANGE_SATOS_API=http://172.32.0.1:18080 \
-RANGE_SATOS_FAMILIES=ground-station,ccsds-overflow,weak-prng \
+RANGE_SATOS_FAMILIES=ground-station,ccsds-overflow,weak-prng,nav-spoof,isl-route \
 .venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 18080
 ```
 
@@ -142,10 +144,10 @@ RANGE_SIM_START_ISO=2026-11-23T01:30:00Z \
 | `RANGE_PUBLIC_HOST` | `127.0.0.1` | 页面展示给选手的 nc 地址，公网部署必须改为服务器地址 |
 | `RANGE_FLAG_SECRET` | 本地演示值 | 动态 flag HMAC 密钥，生产必须覆盖 |
 | `RANGE_SATOS` | `0` | 置 1 启用星上容器后端（sat-os） |
-| `RANGE_SATOS_IMAGE` | `orbit/sat-os:v1` | 星上容器镜像（当前线上用 `orbit/sat-os:v3`） |
+| `RANGE_SATOS_IMAGE` | `orbit/sat-os:v1` | 星上容器镜像（当前线上用 `orbit/sat-os:v4`） |
 | `RANGE_SATOS_NETWORK` | `orbit-sat` | 容器所在网络 |
 | `RANGE_SATOS_API` | `http://172.32.0.1:18080` | 容器回访总线服务的地址 |
-| `RANGE_SATOS_FAMILIES` | `ground-station,ccsds-overflow,weak-prng` | 由容器承接的载荷族，逗号分隔 |
+| `RANGE_SATOS_FAMILIES` | 五族全部 | 由容器承接的载荷族，逗号分隔 |
 | `RANGE_SATOS_MAX` | `21` | 同时存活的容器上限 |
 | `RANGE_SATOS_IDLE` | `1800` | 闲置回收秒数 |
 

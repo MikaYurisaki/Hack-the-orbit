@@ -206,6 +206,91 @@ def prng_phase(token: str, port: int, slug: str) -> None:
         check("认证网关拿到的 flag 能被判分", result.get("correct") is True, str(result))
 
 
+def wait_contact(token: str, slug: str, timeout: float = 90.0) -> bool:
+    """等这颗星真的过顶。MEO/LEO 的过境窗口不保证测试时刻恰好存在。"""
+    end = time.time() + timeout
+    while time.time() < end:
+        link = api(f"/api/link?token={token}")
+        if link.get("target_satellite_id") == slug and link.get("visible"):
+            return True
+        time.sleep(2)
+    return False
+
+
+def nav_phase(token: str, port: int, slug: str) -> None:
+    """导航电文上行：固定步进 + 8 位 XOR，下一帧的序列号与校验都能算。"""
+    api("/api/challenge", {"token": token, "slug": slug})
+    time.sleep(2.5)
+    sock = socket.create_connection((HOST, port), timeout=20)
+    banner = wait_for(sock, "TT&C GATEWAY", 25.0)
+    if "TT&C GATEWAY" not in banner:
+        banner += wait_for(sock, "业务码", 6.0)
+    check(f"{slug} 也是 TT&C 入口", "TT&C GATEWAY" in banner, banner[:120])
+
+    sock.sendall(b"2\n")
+    console = wait_for(sock, "NAV BROADCAST UPLINK", 12.0)
+    check("载荷通道进的是导航上行", "nav-bc" in console and "nav> " in console, console[:200])
+
+    out = send(sock, "EPH", 1.4)
+    m = re.search(r"EPH 2 seq=(\d+) crc=(\d+)", out)
+    check("播发两帧导航电文", bool(m), out[-160:])
+    flag = None
+    if m:
+        seq, crc = int(m.group(1)), int(m.group(2))
+        bad = send(sock, f"SPOOF {seq} {(crc ^ 1) & 0xFF}", 1.2)
+        check("错误校验被拒", "rejected" in bad, bad[-120:])
+        ok = send(sock, f"SPOOF {seq} {crc}", 1.6)
+        found = re.search(r"SATCTF\{[0-9A-F]+\}", ok)
+        flag = found.group(0) if found else None
+        check("伪造帧通过并交出载荷库", bool(flag), ok[-200:])
+    try:
+        sock.close()
+    except OSError:
+        pass
+    if flag:
+        result = api("/api/submit", {"token": token, "flag": flag, "challenge": slug})
+        check("导航上行拿到的 flag 能被判分", result.get("correct") is True, str(result))
+
+
+def isl_phase(token: str, port: int, slug: str) -> None:
+    """星间路由：8 位度量按有符号解析，负度量把路由表读穿到封存区。"""
+    global SKIPPED
+    api("/api/challenge", {"token": token, "slug": slug})
+    if not wait_contact(token, slug):
+        SKIPPED += 1
+        print(f"  SKIP  {slug} 此刻不在过顶窗口，跳过路由越界用例")
+        return
+    sock = socket.create_connection((HOST, port), timeout=20)
+    banner = wait_for(sock, "TT&C GATEWAY", 25.0)
+    if "TT&C GATEWAY" not in banner:
+        banner += wait_for(sock, "业务码", 6.0)
+    check(f"{slug} 也是 TT&C 入口", "TT&C GATEWAY" in banner, banner[:120])
+
+    sock.sendall(b"2\n")
+    console = wait_for(sock, "ISL ROUTE CONTROLLER", 12.0)
+    check("载荷通道进的是路由控制台", "rtctl" in console and "isl> " in console, console[:200])
+
+    before = send(sock, "DUMP", 1.2)
+    check("正常度量下封存区是锁的", "sealed partition" in before and "adjacent" not in before,
+          before[-160:])
+    send(sock, "LINK R2 TGT FF", 1.2)
+    out = send(sock, "DUMP", 1.6)
+    m = re.search(r"adjacent buffer: ([0-9a-f]+)", out)
+    flag = None
+    if m:
+        raw = bytes.fromhex(m.group(1))
+        found = re.search(rb"SATCTF\{[0-9A-F]+\}", raw)
+        flag = found.group(0).decode() if found else None
+    check("负度量把路由表读穿到封存区", bool(flag), (m.group(1)[:120] if m else "no dump"))
+    try:
+        sock.close()
+    except OSError:
+        pass
+    if flag:
+        result = api("/api/submit", {"token": token, "flag": flag, "challenge": slug})
+        check("路由越界拿到的 flag 能被判分", result.get("correct") is True, str(result))
+
+
 def main() -> int:
     global SKIPPED
     health = api("/api/health")
@@ -340,6 +425,16 @@ def main() -> int:
     if prng_slug:
         print(f"\n-- {prng_slug} (weak-prng) --")
         prng_phase(token, port, prng_slug)
+
+    nav_slug = pick_family_target("nav-spoof")
+    if nav_slug:
+        print(f"\n-- {nav_slug} (nav-spoof) --")
+        nav_phase(token, port, nav_slug)
+
+    isl_slug = pick_family_target("isl-route")
+    if isl_slug:
+        print(f"\n-- {isl_slug} (isl-route) --")
+        isl_phase(token, port, isl_slug)
 
     print(f"RESULT  passed={PASSED} failed={FAILED} skipped={SKIPPED}")
     return 1 if FAILED else 0

@@ -215,6 +215,8 @@ static void load_calibration(void) {
     const char *prefix = NULL;
     if (!strcmp(g_family, "ccsds-overflow")) prefix = "CALDATA:";
     else if (!strcmp(g_family, "weak-prng")) prefix = "AUTHDB:";
+    else if (!strcmp(g_family, "nav-spoof")) prefix = "NAVDB:";
+    else if (!strcmp(g_family, "isl-route")) prefix = "ROUTEDB:";
     else return;
     FILE *fp = fopen(SEALED_KEY, "r");
     if (!fp) {
@@ -228,6 +230,12 @@ static void load_calibration(void) {
     g_mem.cal[plen + n] = 0;
     char *nl = strpbrk(g_mem.cal + plen, "\r\n");
     if (nl) *nl = 0;
+}
+
+/* 定标块里真正要交出去的只有冒号后面那段。 */
+static const char *vault_value(void) {
+    const char *colon = strchr(g_mem.cal, ':');
+    return colon ? colon + 1 : g_mem.cal;
 }
 
 /* 读定标块之后就降权：监听端口和收帧都在 payload 身份下。 */
@@ -457,7 +465,7 @@ static void serve_auth(int fd) {
                 continue;
             }
             send_str(fd, "AUTH OK | session authorized | payload vault:\r\n  ");
-            send_str(fd, g_mem.cal);
+            send_str(fd, vault_value());
             send_str(fd, "\r\n");
         } else if (!strcasecmp(cmd, "STATUS")) {
             send_str(fd,
@@ -466,6 +474,170 @@ static void serve_auth(int fd) {
                      "  vault          sealed, 1 entry\r\n");
         } else if (!strcasecmp(cmd, "VER")) {
             send_str(fd, "auth-gw 2.2 | rng: librand 4.8 (32-bit LCG) | token: upper 16 bits\r\n");
+        } else {
+            send_str(fd, "unknown command, try HELP\r\n");
+        }
+    }
+}
+
+
+/* ---------------- 导航电文上行（nav-spoof） ----------------
+ *
+ * 导航星按固定步进推帧，校验只是一枚 8 位 XOR——设计上认为"没人会去猜"。
+ * 只要把 EPG 的两帧读出来，下一帧的序列号就是现成的，校验值也能直接算。
+ */
+
+static unsigned nav_crc(int seq) {
+    unsigned value = 0xA5;
+    char text[16];
+    snprintf(text, sizeof text, "%d", seq);
+    for (const char *p = text; *p; p++) value ^= (unsigned char)*p;
+    return value;
+}
+
+static void serve_nav(int fd) {
+    uint32_t seed = (uint32_t)time(NULL);
+    FILE *rnd = fopen("/dev/urandom", "rb");
+    if (rnd) {
+        if (fread(&seed, sizeof seed, 1, rnd) != 1) seed ^= 0x5A5A5A5Au;
+        fclose(rnd);
+    }
+    int seq = (int)(seed % 10000u);
+    int issued = 0;
+    int next_seq = 0;
+
+    char head[320];
+    snprintf(head, sizeof head,
+             "\r\n"
+             "  NAV BROADCAST UPLINK    nav-bc 1.6\r\n"
+             "  %s   epoch broadcast active   checksum xor8\r\n"
+             "\r\n"
+             "  EPH | SPOOF <seq> <crc> | STATUS | VER | EXIT\r\n",
+             g_sat_id);
+    send_str(fd, head);
+
+    char line[512];
+    for (;;) {
+        send_str(fd, "nav> ");
+        int n = read_line(fd, line, sizeof line);
+        if (n <= 0) break;
+        char *cmd = line;
+        while (*cmd == ' ') cmd++;
+        if (!*cmd) continue;
+        if (!strcasecmp(cmd, "EXIT") || !strcasecmp(cmd, "QUIT")) break;
+        if (!strcasecmp(cmd, "HELP") || !strcmp(cmd, "?")) {
+            send_str(fd, "EPH | SPOOF <seq> <crc> | STATUS | VER | EXIT\r\n");
+        } else if (!strcasecmp(cmd, "EPH")) {
+            issued = 1;
+            int s2 = (seq + 7) % 10000;
+            next_seq = s2;
+            char out[160];
+            snprintf(out, sizeof out,
+                     "EPH 1 seq=%d crc=%u\r\nEPH 2 seq=%d crc=%u\r\n",
+                     seq, nav_crc(seq), s2, nav_crc(s2));
+            send_str(fd, out);
+        } else if (!strncasecmp(cmd, "SPOOF ", 6)) {
+            if (!issued) {
+                send_str(fd, "SPOOF rejected: request EPH first\r\n");
+                continue;
+            }
+            int s = 0;
+            unsigned c = 0;
+            if (sscanf(cmd + 6, "%d %u", &s, &c) != 2) {
+                send_str(fd, "SPOOF rejected: usage SPOOF <seq> <crc>\r\n");
+                continue;
+            }
+            if (s == next_seq && c == nav_crc(next_seq)) {
+                send_str(fd, "SPOOF ACCEPTED | epoch frame injected | nav vault:\r\n  ");
+                send_str(fd, vault_value());
+                send_str(fd, "\r\n");
+            } else {
+                send_str(fd, "SPOOF rejected: checksum or sequence mismatch\r\n");
+            }
+        } else if (!strcasecmp(cmd, "STATUS")) {
+            send_str(fd,
+                     "NAVBC   nav-bc 1.6   state=BROADCAST\r\n"
+                     "  epoch window   10000 frames\r\n"
+                     "  vault          sealed\r\n");
+        } else if (!strcasecmp(cmd, "VER")) {
+            send_str(fd, "nav-bc 1.6 | checksum: xor8 | epoch window: 10000\r\n");
+        } else {
+            send_str(fd, "unknown command, try HELP\r\n");
+        }
+    }
+}
+
+/* ---------------- 星间路由控制（isl-route） ----------------
+ *
+ * 路由度量在 ICD 里是 8 位字段，实现里当成有符号数用。给一条负度量，
+ * 最短路径引擎就会往回走，越界读到紧跟路由表的那块封存区。
+ */
+
+static void isl_dump(int fd, int tampered) {
+    send_str(fd,
+             "ROUTE TABLE\r\n"
+             "  GW->R1: 3\r\n  R1->R2: 4\r\n  R2->TGT: 5\r\n");
+    if (!tampered) {
+        send_str(fd, "  sealed partition 0x2F00: locked\r\n");
+        return;
+    }
+    const unsigned char *base = (const unsigned char *)&g_mem;
+    size_t span = sizeof g_mem.rx - 6 + 72;
+    send_str(fd, "adjacent buffer: ");
+    for (size_t i = 0; i < span; i++) {
+        char hex[4];
+        snprintf(hex, sizeof hex, "%02x", base[6 + i]);
+        send_str(fd, hex);
+    }
+    send_str(fd, "\r\n");
+}
+
+static void serve_isl(int fd) {
+    int tampered = 0;
+    char head[320];
+    snprintf(head, sizeof head,
+             "\r\n"
+             "  ISL ROUTE CONTROLLER    rtctl 3.1\r\n"
+             "  %s   crosslink table 64   metric field 8 bit\r\n"
+             "\r\n"
+             "  TOPO | ROUTE <src> <dst> | LINK <a> <b> <hex> | DUMP | VER | EXIT\r\n",
+             g_sat_id);
+    send_str(fd, head);
+
+    char line[512];
+    for (;;) {
+        send_str(fd, "isl> ");
+        int n = read_line(fd, line, sizeof line);
+        if (n <= 0) break;
+        char *cmd = line;
+        while (*cmd == ' ') cmd++;
+        if (!*cmd) continue;
+        if (!strcasecmp(cmd, "EXIT") || !strcasecmp(cmd, "QUIT")) break;
+        if (!strcasecmp(cmd, "HELP") || !strcmp(cmd, "?")) {
+            send_str(fd, "TOPO | ROUTE <src> <dst> | LINK <a> <b> <hex> | DUMP | VER | EXIT\r\n");
+        } else if (!strcasecmp(cmd, "TOPO")) {
+            send_str(fd, "GW --3-- R1 --4-- R2 --5-- TGT\r\n"
+                         "Nodes: GW, R1, R2, TGT | metric: uint8\r\n");
+        } else if (!strcasecmp(cmd, "DUMP")) {
+            isl_dump(fd, tampered);
+        } else if (!strncasecmp(cmd, "ROUTE ", 6)) {
+            send_str(fd, "ROUTE GW->TGT: 3 + 4 + 5 = 12 (3 hops)\r\n");
+        } else if (!strncasecmp(cmd, "LINK ", 5)) {
+            char a[16] = {0}, b[16] = {0}, hex[24] = {0};
+            if (sscanf(cmd + 5, "%15s %15s %23s", a, b, hex) != 3) {
+                send_str(fd, "LINK usage: LINK <a> <b> <hex-metric>\r\n");
+                continue;
+            }
+            long raw = strtol(hex, NULL, 16);
+            int metric = (int)(signed char)(raw & 0xFF);
+            char out[160];
+            snprintf(out, sizeof out,
+                     "LINK %s->%s metric=%d accepted; forwarding table recomputed\r\n",
+                     a, b, metric);
+            send_str(fd, out);
+            if (metric < 0) tampered = 1;
+        } else if (!strcasecmp(cmd, "VER")) {
+            send_str(fd, "rtctl 3.1 | table 64 entries | metric field 8 bit (ICD rev C)\r\n");
         } else {
             send_str(fd, "unknown command, try HELP\r\n");
         }
@@ -500,6 +672,8 @@ int main(void) {
         if (pid != 0) { close(fd); continue; }
         if (!strcmp(g_family, "ccsds-overflow")) serve_ccsds(fd);
         else if (!strcmp(g_family, "weak-prng")) serve_auth(fd);
+        else if (!strcmp(g_family, "nav-spoof")) serve_nav(fd);
+        else if (!strcmp(g_family, "isl-route")) serve_isl(fd);
         else serve_payload(fd);
         close(fd);
         _exit(0);
