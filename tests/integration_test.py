@@ -195,6 +195,27 @@ def main() -> None:
     token, port = team["token"], team["proxy_port"]
     quote = urllib.parse.quote
 
+    # 账号体系：建立身份 / 重复代号 / 错误口令 / 正确登录
+    callsign = f"auth-{int(time.time())}"
+    fresh = api("/api/register", {"name": callsign, "password": "orbit123"})
+    assert fresh["token"] and fresh["proxy_port"], fresh
+    assert fresh["discovered_ids"], fresh
+    for path, payload, want in (
+        ("/api/register", {"name": callsign, "password": "another"}, 409),
+        ("/api/login", {"name": callsign, "password": "wrong-pass"}, 401),
+        ("/api/register", {"name": "x", "password": "orbit123"}, 400),
+    ):
+        try:
+            api(path, payload)
+            raise AssertionError(f"expected {want} for {path} {payload}")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == want, (exc.code, want)
+    again = api("/api/login", {"name": callsign, "password": "orbit123"})
+    assert again["token"] == fresh["token"], (again["token"], fresh["token"])
+    assert again["proxy_port"] == fresh["proxy_port"]
+    assert again["discovered_ids"] == fresh["discovered_ids"]
+    print("[PASS] accounts: register / duplicate callsign / bad password / login round-trip")
+
     # 未识别的星不能当靶子：服务端必须挡住"直接调接口"这条绕过路径。
     known = set(api("/api/state?token=" + quote(token))["discovered_ids"])
     unknown = [c["slug"] for c in all_challenges if c["slug"] not in known]

@@ -53,7 +53,10 @@ CREATE TABLE IF NOT EXISTS teams (
   solved INTEGER NOT NULL DEFAULT 0,
   flag_hash TEXT NOT NULL,
   active_challenge TEXT NOT NULL DEFAULT 'L01-01',
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  password_hash TEXT NOT NULL DEFAULT '',
+  password_salt TEXT NOT NULL DEFAULT '',
+  last_login TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS challenges (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -127,6 +130,10 @@ def init_db() -> sqlite3.Connection:
     conn.executescript(SCHEMA)
 
     _ensure_column(conn, "teams", "active_challenge", "TEXT NOT NULL DEFAULT 'L01-01'")
+    # 账号体系：口令只存 PBKDF2 派生值 + 每队独立 salt，不落明文。
+    _ensure_column(conn, "teams", "password_hash", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "teams", "password_salt", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "teams", "last_login", "TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "challenges", "family", "TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "challenges", "orbit", "TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "challenges", "satellite_id", "TEXT NOT NULL DEFAULT ''")
@@ -484,6 +491,12 @@ async def _storage_error(request, exc: sqlite3.Error):
 
 class TeamIn(BaseModel):
     name: str
+    password: str | None = None
+
+
+class LoginIn(BaseModel):
+    name: str
+    password: str
 
 
 class TokenIn(BaseModel):
@@ -873,11 +886,41 @@ def alloc_proxy_port() -> int:
     )
 
 
-@app.post("/api/team")
-async def create_team(body: TeamIn):
+PBKDF2_ROUNDS = 120_000
+
+
+def hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
+    salt = salt or secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), bytes.fromhex(salt), PBKDF2_ROUNDS
+    ).hex()
+    return digest, salt
+
+
+def verify_password(password: str, salt: str, expected: str) -> bool:
+    if not salt or not expected:
+        return False
+    digest, _ = hash_password(password, salt)
+    return hmac.compare_digest(digest, expected)
+
+
+def _initial_target() -> str:
+    visible_ids = [
+        sat["id"]
+        for snapshot in STATE["all"].values()
+        for sat in (snapshot.get("satellites") or [])
+        if sat.get("visible")
+    ]
+    snapshot = STATE["all"].get(config.DEFAULT_ORBIT, {})
+    routes = snapshot.get("challenge_routes") or {}
+    reachable = [sid for sid, r in routes.items() if r.get("status") == "ok"]
+    return (visible_ids or reachable or ["L01-01"])[0]
+
+
+async def spawn_team(name: str, password: str | None) -> dict:
     assert DB is not None and PROXY is not None
-    name = body.name.strip() or "anonymous"
     token = secrets.token_urlsafe(16)
+    pwd_hash, pwd_salt = hash_password(password) if password else ("", "")
     port = alloc_proxy_port()
     # 默认锁定地面站此刻真正看得见的一颗星（任意轨道）。开局即"已识别"，
     # 不会出现"目标是颗没被侦察过的星"这种自相矛盾的状态。
@@ -892,9 +935,10 @@ async def create_team(body: TeamIn):
     reachable = [sid for sid, r in routes.items() if r.get("status") == "ok"]
     initial = (visible_ids or reachable or ["L01-01"])[0]
     cur = DB.execute(
-        "INSERT INTO teams(name,token,port,created_at,flag_hash,active_challenge)"
-        " VALUES(?,?,?,?,?,?)",
-        (name, token, port, now_iso(), "", initial),
+        "INSERT INTO teams(name,token,port,created_at,flag_hash,active_challenge,"
+        "password_hash,password_salt,last_login) VALUES(?,?,?,?,?,?,?,?,?)",
+        (name, token, port, now_iso(), "", initial, pwd_hash, pwd_salt,
+         now_iso() if password else ""),
     )
     DB.commit()
     team_id = cur.lastrowid
@@ -916,8 +960,70 @@ async def create_team(body: TeamIn):
         asyncio.create_task(_warm_container(team_id, initial, first["family"], first["orbit"]))
     return {
         "id": team_id, "name": name, "token": token, "proxy_port": port,
-        "nc_command": nc_command(port), "active_challenge": initial,
-        "target_satellite_id": initial, "orbit": config.DEFAULT_ORBIT,
+        "nc_command": connect_command(initial, port), "active_challenge": initial,
+        "target_satellite_id": initial,
+        "orbit": (REGISTRY.get(initial) or {}).get("orbit") or config.DEFAULT_ORBIT,
+        "score": 0, "solved": 0,
+        "discovered_ids": sorted(discovered_ids(team_id)),
+    }
+
+
+@app.post("/api/team")
+async def create_team(body: TeamIn):
+    """脚本与回归用的入口：只给队名就建队，旧调用方式保持不变。"""
+    return await spawn_team(body.name.strip() or "anonymous", body.password)
+
+
+@app.post("/api/register")
+async def register(body: LoginIn):
+    """建立身份：队名 + 口令。同名账号已存在时要求登录，不覆盖别人的成绩。"""
+    assert DB is not None
+    name = body.name.strip()
+    password = body.password.strip()
+    if len(name) < 2:
+        return JSONResponse(status_code=400, content={"error": "callsign_too_short"})
+    if len(password) < 4:
+        return JSONResponse(status_code=400, content={"error": "password_too_short"})
+    taken = DB.execute(
+        "SELECT id FROM teams WHERE name=? AND password_hash!='' LIMIT 1", (name,)
+    ).fetchone()
+    if taken:
+        return JSONResponse(status_code=409, content={"error": "callsign_taken"})
+    payload = await spawn_team(name, password)
+    add_event("team_registered", f"{name}#{payload['id']}")
+    return payload
+
+
+@app.post("/api/login")
+async def login(body: LoginIn):
+    """登录：校验口令，返回本队上行端口、目标星与已识别星。"""
+    assert DB is not None and PROXY is not None
+    name = body.name.strip()
+    password = body.password.strip()
+    row = DB.execute(
+        "SELECT * FROM teams WHERE name=? AND password_hash!='' ORDER BY id DESC LIMIT 1",
+        (name,),
+    ).fetchone()
+    if row is None or not verify_password(password, row["password_salt"], row["password_hash"]):
+        return JSONResponse(status_code=401, content={"error": "bad_credentials"})
+    team_id = int(row["id"])
+    port = int(row["port"])
+    DB.execute("UPDATE teams SET last_login=? WHERE id=?", (now_iso(), team_id))
+    DB.commit()
+    # 服务重启后监听会丢，登录时顺带把本队代理端口重新拉起来。
+    await PROXY.start(port, team_id)
+    add_event("team_login", f"{row['name']}#{team_id}")
+    active = row["active_challenge"]
+    return {
+        "id": team_id, "name": row["name"], "token": row["token"],
+        "proxy_port": port,
+        "nc_command": connect_command(active, port),
+        "active_challenge": active,
+        "target_satellite_id": active,
+        "orbit": (REGISTRY.get(active) or {}).get("orbit") or config.DEFAULT_ORBIT,
+        "score": total_score(team_id),
+        "solved": int(row["solved"] or 0),
+        "discovered_ids": sorted(discovered_ids(team_id)),
     }
 
 
@@ -1047,6 +1153,10 @@ async def state(token: str):
     team = team_by_token(token)
     if team is None:
         return JSONResponse(status_code=401, content={"error": "invalid token"})
+    # 服务重启会丢掉监听：任何一次状态轮询都顺手把本队上行端口拉回来，
+    # 免得"登录还在、nc 打不通"。
+    if PROXY is not None:
+        await PROXY.start(int(team["port"]), int(team["id"]))
     subs = DB.execute(
         "SELECT ts,challenge_id,correct,challenge FROM submissions WHERE team_id=? ORDER BY id DESC LIMIT 30",
         (team["id"],),

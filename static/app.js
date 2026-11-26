@@ -41,10 +41,13 @@ let toastTimer = 0;
 
 const $ = (id) => document.getElementById(id);
 
-/* 队伍信息落 sessionStorage：刷新页面不该把学生踢回建队页 */
+/* 队伍信息落 localStorage：换标签页、重开浏览器都不该丢掉身份。
+   旧版本存在 sessionStorage 里，这里顺手迁移一次。 */
+const TEAM_KEY = "orbit-team";
+
 function saveTeam(data, cmd) {
   try {
-    sessionStorage.setItem("orbit-team", JSON.stringify({
+    localStorage.setItem(TEAM_KEY, JSON.stringify({
       id: data.id, name: data.name, token: data.token,
       proxy_port: data.proxy_port, active_challenge: data.active_challenge,
       score: data.score || 0, cmd: cmd || "",
@@ -54,12 +57,21 @@ function saveTeam(data, cmd) {
 
 function loadSavedTeam() {
   try {
-    return JSON.parse(sessionStorage.getItem("orbit-team") || "null");
+    const raw = localStorage.getItem(TEAM_KEY) || sessionStorage.getItem(TEAM_KEY);
+    const saved = JSON.parse(raw || "null");
+    if (saved && raw && !localStorage.getItem(TEAM_KEY)) {
+      localStorage.setItem(TEAM_KEY, raw);
+      sessionStorage.removeItem(TEAM_KEY);
+    }
+    return saved;
   } catch (e) { return null; }
 }
 
 function clearSavedTeam() {
-  try { sessionStorage.removeItem("orbit-team"); } catch (e) { /* ignore */ }
+  try {
+    localStorage.removeItem(TEAM_KEY);
+    sessionStorage.removeItem(TEAM_KEY);
+  } catch (e) { /* ignore */ }
 }
 const canvas = $("globe");
 
@@ -80,7 +92,9 @@ async function api(path, options = {}) {
   if (!res.ok) {
     // 服务端重置过库 / 换过库时，浏览器里的旧 token 会一直 401。
     // 这类"僵尸登录态"必须当场清掉，否则界面上什么都不对，却没有任何提示。
-    if (res.status === 401 && !String(path).startsWith("/api/team")) handleAuthLost();
+    if (res.status === 401
+        && !String(path).startsWith("/api/team")
+        && !String(path).startsWith("/api/login")) handleAuthLost();
     throw new Error(data.error || `HTTP ${res.status}`);
   }
   return data;
@@ -103,7 +117,7 @@ function toast(msg, kind = "info") {
   }, 4200);
 }
 
-/* 队伍凭据失效：清空本地会话、回到建队页，并明确告诉用户发生了什么 */
+/* 队伍凭据失效：清空本地会话、回到登录面板，并明确告诉用户发生了什么 */
 function handleAuthLost() {
   if (!team) return;
   team = null;
@@ -117,13 +131,34 @@ function handleAuthLost() {
   autoProbed.clear();
   renderChallengeOptions();
   renderSelectedCard();
+  renderSession();
   updateIntel();
   updateBridgeStats();
   updateLinkUI();
-  if (document.body.dataset.view === "attack") setView("welcome");
-  toast("队伍凭据已失效（服务端重置过题库），请重新建队", "bad");
+  if (document.body.dataset.view !== "welcome") setView("welcome");
+  toast("登录已失效（服务端重置过题库），请重新登录或建立身份", "bad");
   const name = $("team-name");
   if (name) name.focus();
+}
+
+/* 登录面板：未登录显示表单，已登录换成身份条 */
+function renderSession() {
+  const box = $("airlock");
+  if (!box) return;
+  const form = $("airlock-form");
+  const live = $("airlock-live");
+  const on = !!team;
+  box.classList.toggle("on", on);
+  if (form) form.hidden = on;
+  if (live) live.hidden = !on;
+  setMetric("airlock-state", on ? "AUTHENTICATED" : "NO SESSION");
+  if (!on) return;
+  setMetric("al-name", team.name || "--");
+  setMetric("al-score", String(team.score || 0));
+  setMetric("al-port", team.proxy_port ? String(team.proxy_port) : "--");
+  setMetric("sess-name", team.name || "--");
+  const score = Number(team.score || 0);
+  setMetric("sess-meta", `端口 ${team.proxy_port || "--"} · ${score} 分`);
 }
 
 function fmtTime(iso) {
@@ -147,6 +182,13 @@ function setMetric(id, value) {
 
 /* 概览 / 指挥中心 / 攻击终端 三视图切换 */
 function setView(name) {
+  // 作战视图都要有身份：没有 token，星图只能给你一片空白。
+  if (name !== "welcome" && !team) {
+    name = "welcome";
+    if (document.body.dataset.view !== "welcome") {
+      toast("先建立身份：填队伍代号与口令", "warn");
+    }
+  }
   // 攻击终端只对"已经锁定的目标"开放：没在星图上识别并点过卫星，
   // 就不该看到一个空白的攻击台，也不该能从这里绕过识别流程。
   if (name === "attack" && !selectedSlug) {
@@ -1194,7 +1236,7 @@ async function engageSelected() {
   if (!slug) return toast("先在星图上点选一颗卫星", "warn");
   if (!team) {
     setView("welcome");
-    toast("先建立队伍身份：输入队名建队后就能对星发探测包", "warn");
+    toast("先建立身份：有了账号才能对星发探测包", "warn");
     const name = $("team-name");
     if (name) name.focus();
     return;
@@ -2540,38 +2582,97 @@ function updateChallengeDesc(slug) {
   if ($("challenge-select").value !== slug) $("challenge-select").value = slug;
 }
 
-async function createTeam() {
+/* 登录成功后的统一收尾：写入会话、拉状态、把目标星摆出来 */
+async function applySession(data, verb) {
+  team = data;
+  discoveredIds = new Set(data.discovered_ids || []);
+  solvedSlugs = new Set();
+  autoProbed.clear();
+  $("team-token").value = data.token;
+  applyUplinkCommand(data.nc_command);
+  saveTeam(data, data.nc_command);
+  renderSession();
+  updateChallengeDesc(data.active_challenge);
+  log(`${verb} · ${data.name}#${data.id} · PORT ${data.proxy_port}`);
+  await refreshState();
+  await loadOrbitData();
+  await refreshBus();
+  const target = data.target_satellite_id || data.active_challenge;
+  if (target) pickSatellite(target);
+  updateBridgeStats();
+  toast(`${verb}：${data.name} · 上行端口 ${data.proxy_port}`, "ok");
+}
+
+function authInputs() {
+  return {
+    name: $("team-name").value.trim(),
+    password: $("team-pass").value,
+  };
+}
+
+async function registerTeam() {
+  const { name, password } = authInputs();
+  if (name.length < 2) return toast("队伍代号至少 2 个字符", "warn");
+  if (password.length < 4) return toast("口令至少 4 位", "warn");
   try {
-    const name = $("team-name").value.trim() || "student";
-    const data = await api("/api/team", { method: "POST", body: JSON.stringify({ name }) });
-    team = data;
-    discoveredIds = new Set();
-    solvedSlugs = new Set();
-    autoProbed.clear();
-    $("team-token").value = data.token;
-    applyUplinkCommand(data.nc_command);
-    saveTeam(data, data.nc_command);
-    updateChallengeDesc(data.active_challenge);
-    log(`TEAM ${data.name}#${data.id} · PORT ${data.proxy_port}`);
-    toast(`队伍 ${data.name} 已接入 · 先在星图上点一颗星发探测包`, "ok");
-    await refreshBus();
-    await loadOrbitData();
-    await refreshState();
-    const wanted = pendingSlug || selectedSlug || data.target_satellite_id || data.active_challenge;
-    pendingSlug = null;
-    if (wanted && wanted !== data.active_challenge) {
-      try { await setChallengeTo(wanted); } catch (e) { toast(`锁定失败：${e.message}`, "bad"); }
-    } else if (wanted) {
-      // 建完队先把当前目标星选中并把卡片摆出来，别让人对着空地图找入口
-      pickSatellite(wanted);
-    } else {
-      updateBridgeStats();
-    }
-  } catch (e) { log(`创建失败：${e.message}`); }
+    const data = await api("/api/register", {
+      method: "POST", body: JSON.stringify({ name, password }),
+    });
+    $("team-pass").value = "";
+    await applySession(data, "身份已建立");
+  } catch (e) {
+    const msg = e.message === "callsign_taken"
+      ? `代号 ${name} 已被占用：换一个代号，或者直接用口令登录`
+      : e.message === "password_too_short" ? "口令至少 4 位"
+        : e.message === "callsign_too_short" ? "队伍代号至少 2 个字符"
+          : `建立身份失败：${e.message}`;
+    toast(msg, "bad");
+  }
+}
+
+async function loginTeam() {
+  const { name, password } = authInputs();
+  if (!name) return toast("先填队伍代号", "warn");
+  if (!password) return toast("先填口令", "warn");
+  try {
+    const data = await api("/api/login", {
+      method: "POST", body: JSON.stringify({ name, password }),
+    });
+    $("team-pass").value = "";
+    await applySession(data, "已登录");
+  } catch (e) {
+    toast(e.message === "bad_credentials" ? "代号或口令不正确" : `登录失败：${e.message}`, "bad");
+    $("team-pass").select();
+  }
+}
+
+/* 退出只是丢掉本机的 token：成绩在服务端，重新登录就回来了 */
+function logoutTeam(silent) {
+  team = null;
+  clearSavedTeam();
+  discoveredIds = new Set();
+  solvedSlugs = new Set();
+  probeRoute = [];
+  probeLinks = [];
+  autoProbed.clear();
+  selectedSlug = null;
+  pendingSlug = null;
+  ncCmd = "";
+  $("team-token").value = "";
+  renderSession();
+  renderChallengeOptions();
+  renderSelectedCard();
+  updateIntel();
+  updateBridgeStats();
+  updateLinkUI();
+  if (document.body.dataset.view !== "welcome") setView("welcome");
+  if (!silent) toast("已退出登录：成绩保存在服务端，重新登录即可继续", "info");
+  const name = $("team-name");
+  if (name) name.focus();
 }
 
 async function setChallenge() {
-  if (!team) return toast("请先创建队伍", "warn");
+  if (!team) return toast("先登录再选目标星", "warn");
   const slug = $("challenge-select").value;
   if (!slug) return toast("还没有识别出可锁定的卫星", "warn");
   try {
@@ -2581,7 +2682,7 @@ async function setChallenge() {
 }
 
 async function submitFlag() {
-  if (!team) return log("请先创建队伍");
+  if (!team) return toast("先登录再操作", "warn");
   try {
     const data = await api("/api/submit", {
       method: "POST",
@@ -2597,7 +2698,7 @@ async function submitFlag() {
 }
 
 async function resetChallenge() {
-  if (!team) return log("请先创建队伍");
+  if (!team) return toast("先登录再操作", "warn");
   try {
     const data = await api("/api/reset", {
       method: "POST",
@@ -2634,6 +2735,7 @@ async function refreshState() {
     }
     setMetric("m-team", t.name);
     setMetric("m-score", String(t.score));
+    renderSession();
     updateChallengeDesc(t.active_challenge);
     if (Array.isArray(data.discovered_ids)) discoveredIds = new Set(data.discovered_ids);
     solvedSlugs = new Set((data.challenges || []).filter((c) => c.solved).map((c) => c.slug));
@@ -2689,14 +2791,29 @@ async function loadTeacherSummary() {
   } catch (e) { /* ignore */ }
 }
 
-$("btn-create").addEventListener("click", createTeam);
+$("btn-register").addEventListener("click", registerTeam);
+$("btn-login").addEventListener("click", loginTeam);
+$("btn-logout").addEventListener("click", () => logoutTeam());
+$("btn-sess-logout").addEventListener("click", () => logoutTeam());
+$("btn-sess-switch").addEventListener("click", () => logoutTeam(true));
+$("team-pass").addEventListener("keydown", (e) => { if (e.key === "Enter") loginTeam(); });
+$("team-name").addEventListener("keydown", (e) => { if (e.key === "Enter") $("team-pass").focus(); });
 $("btn-set-challenge").addEventListener("click", setChallenge);
 $("btn-submit").addEventListener("click", submitFlag);
 $("btn-reset").addEventListener("click", resetChallenge);
 $("orbit-select").addEventListener("change", (e) => switchOrbit(e.target.value));
 $("challenge-select").addEventListener("change", (e) => updateChallengeDesc(e.target.value));
 
-$("btn-enter-bridge").addEventListener("click", () => setView("bridge"));
+$("btn-enter-bridge").addEventListener("click", () => {
+  // 身份是进指挥中心的前提：没有 token 就什么都识别不出来，
+  // 所以先把人按回登录面板，而不是让他进去看一张空星图。
+  if (!team) {
+    toast("先建立身份：填队伍代号与口令，之后换设备也能接着打", "warn");
+    $("team-name").focus();
+    return;
+  }
+  setView("bridge");
+});
 $("btn-back-bridge").addEventListener("click", () => setView("bridge"));
 $("btn-engage").addEventListener("click", engageSelected);
 $("sc-capture").addEventListener("click", () => {
@@ -2817,12 +2934,15 @@ if (savedTeam) {
   if (savedTeam.name) $("team-name").value = savedTeam.name;
   applyUplinkCommand(savedTeam.cmd);
   updateChallengeDesc(savedTeam.active_challenge);
+  renderSession();
   bootReady.then(async () => {
     await loadOrbitData();
     await refreshState();
     await refreshBus();
     if (savedTeam.active_challenge && !deepSat) pickSatellite(savedTeam.active_challenge);
   });
+} else {
+  renderSession();
 }
 
 connectWS();

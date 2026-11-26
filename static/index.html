@@ -6,7 +6,7 @@
 <title>HACK THE ORBIT // 卫星网络安全靶场</title>
 <link rel="preload" href="/static/fonts/Rajdhani-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/static/fonts/ChakraPetch-500.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/style.css?v=8c">
+<link rel="stylesheet" href="/static/style.css?v=8d">
 </head>
 <body data-view="welcome">
 <div class="fx-grid" aria-hidden="true"></div>
@@ -39,6 +39,36 @@
     <div class="landing-copy">
       <div class="eyebrow">GROUND SEGMENT · XI'AN</div>
       <h1 class="glitch" data-text="HACK THE ORBIT">HACK THE<em>ORBIT</em></h1>
+
+      <div class="airlock" id="airlock">
+        <div class="airlock-head">
+          <i></i><span class="airlock-tag">OPERATOR ACCESS</span>
+          <b id="airlock-state">NO SESSION</b>
+        </div>
+        <div class="airlock-form" id="airlock-form">
+          <label class="airlock-field">
+            <span>CALLSIGN</span>
+            <input id="team-name" placeholder="队伍代号" autocomplete="username" maxlength="24">
+          </label>
+          <label class="airlock-field">
+            <span>PASSCODE</span>
+            <input id="team-pass" type="password" placeholder="口令（≥4 位）" autocomplete="current-password" maxlength="64">
+          </label>
+          <div class="airlock-actions">
+            <button id="btn-register" class="btn-primary">建立身份</button>
+            <button id="btn-login" class="btn-outline">登录</button>
+          </div>
+        </div>
+        <div class="airlock-live" id="airlock-live" hidden>
+          <div class="airlock-live-row">
+            <div><span>CALLSIGN</span><b id="al-name">--</b></div>
+            <div><span>SCORE</span><b id="al-score">0</b></div>
+            <div><span>UPLINK</span><b id="al-port">--</b></div>
+          </div>
+          <button id="btn-logout" class="airlock-logout">退出登录</button>
+        </div>
+      </div>
+
       <button id="btn-enter-bridge" class="cta-button">
         <span class="cta-label">进入指挥中心</span>
         <span class="cta-sub">ORBITAL COMMAND</span>
@@ -274,11 +304,17 @@
       <section class="panel step-panel">
         <div class="step-body">
           <h3>身份</h3>
-          <div class="row">
-            <input id="team-name" placeholder="队伍代号">
-            <button id="btn-create" class="btn-primary">创建</button>
+          <div class="session-line">
+            <b id="sess-name">未登录</b>
+            <span id="sess-meta">-- · --</span>
           </div>
-          <div class="hint-line"><span id="m-team">--</span> · <span id="m-score">0</span> 分</div>
+          <div class="row" style="margin-top:10px">
+            <button id="btn-sess-switch" class="btn-outline">更换身份</button>
+            <button id="btn-sess-logout" class="btn-outline">退出登录</button>
+          </div>
+          <div class="hidden-metrics" aria-hidden="true">
+            <span id="m-team">--</span><span id="m-score">0</span>
+          </div>
         </div>
       </section>
 
@@ -361,6 +397,6 @@
   }
 }
 </script>
-<script type="module" src="/static/app.js?v=8c"></script>
+<script type="module" src="/static/app.js?v=8d"></script>
 </body>
 </html>

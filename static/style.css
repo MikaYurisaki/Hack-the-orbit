@@ -736,3 +736,47 @@ button { cursor: pointer; border: 1px solid transparent; }
 .toast.warn { border-color: rgba(255, 180, 84, .45); border-left-color: var(--amber); color: #ffeacd; }
 .toast.bad { border-color: rgba(255, 90, 118, .5); border-left-color: var(--red); color: #ffdde3; }
 .toast.ok { border-color: rgba(99, 240, 168, .45); border-left-color: var(--green); color: #dcffef; }
+
+/* ================= 操作员登录（着陆页） ================= */
+.airlock {
+  position: relative; margin: 2px 0 16px; padding: 12px 15px 14px;
+  background: linear-gradient(160deg, rgba(9, 22, 34, .94), rgba(4, 10, 18, .97));
+  border: 1px solid rgba(87, 226, 255, .2);
+  clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+  box-shadow: inset 0 0 34px rgba(87, 226, 255, .05), 0 18px 40px -30px #000;
+}
+.airlock::before {
+  content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 2px;
+  background: linear-gradient(180deg, var(--amber), rgba(255, 180, 84, 0));
+}
+.airlock.on::before { background: linear-gradient(180deg, var(--cyan), rgba(87, 226, 255, 0)); }
+.airlock-head { display: flex; align-items: center; gap: 8px; font-family: var(--font-tech); }
+.airlock-head i { width: 6px; height: 6px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 10px var(--amber); }
+.airlock.on .airlock-head i { background: var(--green); box-shadow: 0 0 10px var(--green); }
+.airlock-tag { font-size: 11px; letter-spacing: .16em; color: #8fb3c9; }
+.airlock-head b { margin-left: auto; font-size: 10px; font-weight: 600; letter-spacing: .1em; color: var(--amber); }
+.airlock.on .airlock-head b { color: var(--green); }
+.airlock-form { display: grid; gap: 8px; margin-top: 11px; }
+.airlock-form[hidden], .airlock-live[hidden] { display: none; }
+.airlock-field { display: flex; align-items: center; gap: 9px; }
+.airlock-field span { flex: 0 0 64px; font-family: var(--font-tech); font-size: 10px; letter-spacing: .12em; color: #5f7d92; }
+.airlock-field input { flex: 1; min-width: 0; padding: 8px 10px; font-size: 13.5px; }
+.airlock-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 2px; }
+.airlock-actions .btn-primary, .airlock-actions .btn-outline {
+  min-width: 0; width: 100%; padding: 9px 8px; font-size: 13px; text-align: center;
+}
+.airlock-live { margin-top: 11px; }
+.airlock-live-row { display: grid; grid-template-columns: 1.4fr .8fr 1fr; gap: 8px; }
+.airlock-live-row div { padding: 7px 9px; background: rgba(87, 226, 255, .05); border-left: 1px solid rgba(87, 226, 255, .3); }
+.airlock-live-row span { display: block; font-family: var(--font-tech); font-size: 9.5px; letter-spacing: .14em; color: #5f7d92; }
+.airlock-live-row b { display: block; margin-top: 2px; font-family: var(--font-tech); font-size: 13px; color: #e6f9ff; }
+.airlock-logout {
+  margin-top: 9px; width: 100%; padding: 8px; font-size: 12.5px;
+  background: rgba(255, 90, 118, .06); color: #ff9fb0; border-color: rgba(255, 90, 118, .3);
+}
+.airlock-logout:hover { background: rgba(255, 90, 118, .14); }
+
+/* 攻击台身份栏 */
+.session-line { display: flex; align-items: baseline; gap: 8px; }
+.session-line b { font-family: var(--font-display); font-size: 20px; letter-spacing: .04em; color: #eaf9ff; }
+.session-line span { font-family: var(--font-tech); font-size: 11.5px; letter-spacing: .08em; color: #6f8fa4; }

@@ -167,7 +167,9 @@ RANGE_SIM_START_ISO=2026-11-23T01:30:00Z \
 | POST | `/api/bus/reset` | 地面干预：复位当前目标星姿控舱 |
 | GET | `/api/track?orbit=leo` | 轨道地面轨迹 |
 | GET | `/api/challenges` | 20 颗星的编号与轨道位置（不含载荷类型/题目名） |
-| POST | `/api/team` | 创建队伍，分配代理端口与全题 flag |
+| POST | `/api/register` | 建立身份：队名 + 口令，分配代理端口与该队全题 flag |
+| POST | `/api/login` | 登录：口令校验通过后返回 token、代理端口、已识别星 |
+| POST | `/api/team` | 匿名建队（脚本与回归用，不产生可登录账号） |
 | POST | `/api/challenge` | 切换目标星（未识别的星返回 403，自动切轨道） |
 | POST | `/api/submit` | 提交指定题 flag |
 | POST | `/api/reset` | 重置指定题并作废旧 flag |
