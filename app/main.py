@@ -892,6 +892,10 @@ async def create_team(body: TeamIn):
     DB.commit()
     await PROXY.start(port, team_id)
     add_event("team_created", f"{name}#{team_id}")
+    # 建队即算首屏延迟：把默认题那颗星的容器提前拉起来。
+    first = REGISTRY.get(initial)
+    if first and satnet.SATNET.covers(first["family"]):
+        asyncio.create_task(_warm_container(team_id, initial, first["family"], first["orbit"]))
     return {
         "id": team_id, "name": name, "token": token, "proxy_port": port,
         "nc_command": nc_command(port), "active_challenge": initial,

@@ -390,6 +390,13 @@ class LinkProxy:
             if not gate_ok:
                 return
             if container:
+                # 首次接入要等星上容器起来（几秒）。先回一行链路事件，
+                # 别让选手以为端口没通；措辞按真实上行同步写。
+                try:
+                    writer.write(b"[LINK] \xe4\xb8\x8a\xe8\xa1\x8c\xe5\x90\x8c\xe6\xad\xa5\xe4\xb8\xad ...\n")
+                    await writer.drain()
+                except Exception:
+                    pass
                 metrics_now = self.attach_attitude(
                     self._context(self.state_getter(), slug), team_id, slug)
                 target = await self.upstream_resolver(
