@@ -247,9 +247,11 @@ def main() -> None:
         "nav-spoof": solve_nav,
         "isl-route": solve_isl,
     }
-    migrated = {"ground-station"} if satos.get("enabled") else set()
-    if satos.get("enabled"):
-        print("[SKIP] ground-station 由 tests/satos_test.py 覆盖（容器入口）")
+    # 已经迁到真容器的载荷族由 tests/satos_test.py 覆盖：它们的入口是 TT&C，
+    # 不是协议引擎的 nc 会话。
+    migrated = set((satos or {}).get("families") or []) if satos.get("enabled") else set()
+    if migrated:
+        print(f"[SKIP] 容器承载的载荷族改由 satos_test 覆盖: {sorted(migrated)}")
     # GEO 永远在视野里，优先在它上面跑四类协议引擎题。
     order = sorted(direct_ids(), key=lambda sid: 0 if sid.startswith("G") else 1)
     picked: dict[str, str] = {}

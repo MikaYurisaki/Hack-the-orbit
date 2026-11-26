@@ -79,8 +79,8 @@ def exploit(sock: socket.socket, family: str) -> str:
         out = raw + "\n" + decoded
     elif family == "nav-spoof":
         out = send(sock, "EPH", 1.0)
-        seq = int(re.search(r"EPH 2 seq=(\d+)", out).group(1))
-        nxt = (seq + 7) % 10000
+        # EPH 2 就是要冒充的下一帧：帧序列按固定步进推进，界面上不给公式。
+        nxt = int(re.search(r"EPH 2 seq=(\d+)", out).group(1))
         crc = 0xA5
         for b in str(nxt).encode():
             crc ^= b
@@ -115,13 +115,14 @@ def main() -> None:
     satos = (api("/api/health") or {}).get("satos") or {}
     # 已迁到 sat-os 容器的载荷族走 TT&C + 真 shell 的入口，总线命令族
     # 不再适用；这里挑一颗仍由协议引擎承接的 GEO 星来测三舱链。
-    migrated = {"ground-station"} if satos.get("enabled") else set()
+    migrated = set(satos.get("families") or []) if satos.get("enabled") else set()
     candidates = [spec for spec in layout.CONSTELLATIONS["geo"]
                   if spec["family"] not in migrated
                   and spec["family"] != "ground-ops"]
     assert candidates, "expected a GEO payload still served by the protocol engine"
-    # ccsds 的解法是定长帧构造，最稳；nav 依赖随机初值，容易在慢链路上超时。
-    candidates.sort(key=lambda spc: 0 if spc["family"] == "ccsds-overflow" else 1)
+    # 剩下的是协议引擎承接的族：nav 依赖随机初值，弱 PRNG 要在线预测，
+    # isl 的解法最稳（定长 hex 度量），优先它。
+    candidates.sort(key=lambda spc: 0 if spc["family"] == "isl-route" else 1)
     slug, family = candidates[0]["id"], candidates[0]["family"]
     api("/api/challenge", {"token": token, "slug": slug})
 

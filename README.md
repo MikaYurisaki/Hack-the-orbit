@@ -45,7 +45,9 @@ URL 支持 `?sat=M01-03` 直接锁定某颗星，方便上课时投屏到指定�
   4. 导航电文弱校验与序列预测（NAV）
   5. 星间路由度量符号注入（ISL）
 - **真实主机靶机（G05 / OPS）**：GEO 中继星下挂的不是模拟器，而是一台跑着 sshd 的 Debian 容器。链路代理对这类后端做**裸字节透传**——不写 hello、不写握手行，客户端看到的就是原生 OpenSSH；时延与丢包照旧按轨道几何注入，所以打字有明显往返延迟。容器只在 `--internal` 网络里、不做端口映射，公网无法直连，**唯一入口是卫星链路**。渗透链是真实的三步：弱口令登录 → `sudo -l` 发现免密运维工具 → 参数拼接拿到 root → 读 `/root/ops_master.key`。
-- **星上操作系统靶机（sat-os）**：`ground-station` 族的四颗星不再是协议模拟器，而是**一台真实的 Debian 容器**。链路代理把字节流透传到容器里的 **TT&C 业务网关**（不是 shell 提示符），选手选业务码之后才进载荷或诊断通道；进去以后的 `ls`、`ps`、`sudo -l`、`/proc` 全部作用在容器的真实文件系统上。载荷通道的 `EXEC` 是真 `system()`，封存载荷在 `/opt/payload/sealed`（root 0600），总线凭据在 `/var/satbus/creds`（root 0700 目录）——**必须先提权**。提权点来自厂商留下的 `sudo` 免密条目：`satctl diag` 的参数直接拼进 shell。`satctl` 再把命令发回平台的 `/internal/bus`，所以三舱状态、姿态动力学、计分仍然只有服务端一个真相源。容器 `--read-only` + tmpfs、只能访问宿主机总线接口、不能出网，一队一星一台、闲置回收。
+- **星上操作系统靶机（sat-os）**：`ground-station` 与 `ccsds-overflow` 两族的八颗星不再是协议模拟器，而是**一台真实的 Debian 容器**（同一个镜像，按 `SAT_FAMILY` 拉起不同的星上进程）。链路代理把字节流透传到容器里的 **TT&C 业务网关**（不是 shell 提示符），选手选业务码之后才进载荷或诊断通道；进去以后的 `ls`、`ps`、`sudo -l`、`/proc` 全部作用在容器的真实文件系统上。载荷通道的 `EXEC` 是真 `system()`，封存载荷在 `/opt/payload/sealed`（root 0600），总线凭据在 `/var/satbus/creds`（root 0700 目录）——**必须先提权**。提权点来自厂商留下的 `sudo` 免密条目：`satctl diag` 的参数直接拼进 shell。`satctl` 再把命令发回平台的 `/internal/bus`，所以三舱状态、姿态动力学、计分仍然只有服务端一个真相源。容器 `--read-only` + tmpfs、只能访问宿主机总线接口、不能出网，一队一星一台、闲置回收。
+
+  CCSDS 那一族连进去是 `tcparse` 帧处理器而不是调试控制台：正常帧被接受，负长度帧按解析器的老代码（16 位长度当 `short` 用）从收帧窗口越界回显，抄进相邻的定标块——而定标块就是开机自检时读进来的封存载荷。这段内存只在那个进程里，没有 shell 可借。
 - **接触窗口与信息不对称**：地面站覆盖半径由轨道高度与最低仰角几何解出（LEO 10° 约 1400 km / MEO 5° 约 7900 km / GEO 5° 约 8500 km），3D 地球上直接画出覆盖圈；圈外目标星只能经 ISL 中继，超过 `RANGE_MAX_ISL_HOPS`（默认 5）跳即不可达。服务端为每队维护独立侦察表：选题不会自动暴露目标星，只有过顶可见或探针沿 ISL 回传过的星才会出现在星图上；`POST /api/probe` 模拟向已知卫星发包并接收沿途节点身份。HUD 显示「CONTACT / NO CONTACT · 下次 AOS / NO ROUTE · 下次可达」；连接被拒时明确回 AOS 时间或下次可达窗口。
 - **星上三舱模型（载荷 / 通信 / 姿控）**：每颗星不是一个"装题目的容器"，而是三个分系统。载荷舱是入口（现有五类漏洞引擎与真机）；载荷被打穿后会泄漏**星上总线凭据**，`BUS LOGIN comms <凭据>` 才能进通信舱（邻居表、链路密钥、转发度量）；通信舱的 `DIAG` 会漏出**姿控口令**，`BUS LOGIN adcs <口令>` 才能进姿控舱（控制增益、姿态偏置、反作用轮、安全模式）。三段是强制的横向移动链，不能跳步。
 - **姿态耦合链路（物理真的影响成败）**：姿控舱写入超出稳定域的控制常数（如 `BUS ADCS PARAM kp 1e6`）后，姿态回路发散，指向误差按时间增长：天线主瓣增益按 `exp(-2.77(θ/θ3dB)²)` 下降，先吃掉标称链路余量，吃穿后按 dB 折算成额外丢包，同时可用带宽按增益成比例下降。表现出来就是 SSH 越来越卡、数据开始丢，最后 `LINK DOWN`：**攻击者会亲手打断自己的链路**。参数写入 `adcs` 舱即进入数据通路，不是界面上的装饰数字。
@@ -98,7 +100,7 @@ docker run -d --name orbit-ground-ops --network orbit-inner --ip 172.31.0.11 \
 要让这四颗星变成真机：
 
 ```bash
-docker build -t orbit/sat-os:v1 targets/sat-os
+docker build -t orbit/sat-os:v2 targets/sat-os
 docker network create --subnet 172.32.0.0/24 --gateway 172.32.0.1 orbit-sat
 sudo iptables -I DOCKER-USER -s 172.32.0.0/24 ! -d 172.32.0.1 -j DROP
 ```
@@ -108,7 +110,7 @@ sudo iptables -I DOCKER-USER -s 172.32.0.0/24 ! -d 172.32.0.1 -j DROP
 ```bash
 RANGE_SATOS=1 \
 RANGE_SATOS_API=http://172.32.0.1:18080 \
-RANGE_SATOS_FAMILIES=ground-station \
+RANGE_SATOS_FAMILIES=ground-station,ccsds-overflow \
 .venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 18080
 ```
 
@@ -138,10 +140,10 @@ RANGE_SIM_START_ISO=2026-11-23T01:30:00Z \
 | `RANGE_PUBLIC_HOST` | `127.0.0.1` | 页面展示给选手的 nc 地址，公网部署必须改为服务器地址 |
 | `RANGE_FLAG_SECRET` | 本地演示值 | 动态 flag HMAC 密钥，生产必须覆盖 |
 | `RANGE_SATOS` | `0` | 置 1 启用星上容器后端（sat-os） |
-| `RANGE_SATOS_IMAGE` | `orbit/sat-os:v1` | 星上容器镜像 |
+| `RANGE_SATOS_IMAGE` | `orbit/sat-os:v1` | 星上容器镜像（当前线上用 `orbit/sat-os:v2`） |
 | `RANGE_SATOS_NETWORK` | `orbit-sat` | 容器所在网络 |
 | `RANGE_SATOS_API` | `http://172.32.0.1:18080` | 容器回访总线服务的地址 |
-| `RANGE_SATOS_FAMILIES` | `ground-station` | 由容器承接的载荷族，逗号分隔 |
+| `RANGE_SATOS_FAMILIES` | `ground-station,ccsds-overflow` | 由容器承接的载荷族，逗号分隔 |
 | `RANGE_SATOS_MAX` | `21` | 同时存活的容器上限 |
 | `RANGE_SATOS_IDLE` | `1800` | 闲置回收秒数 |
 

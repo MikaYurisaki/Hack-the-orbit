@@ -13,9 +13,11 @@
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <netinet/in.h>
 #include <pty.h>
 #include <pwd.h>
@@ -32,6 +34,23 @@
 
 #define PAYLOAD_HOME "/opt/payload"
 #define DATA_DIR PAYLOAD_HOME "/data"
+#define IDENTITY_FILE "/var/satbus/identity"
+#define SEALED_KEY "/opt/payload/sealed/payload.key"
+
+/*
+ * 星上帧解析器的内存布局。
+ *
+ * rx 是收帧窗口，cal 是开机时加载的定标块（含封存的载荷密钥）。两者在同一
+ * 结构里，是解析器最真实的写法——"相邻缓冲区"不需要解释，它就是相邻的。
+ * 下面的 CCSDS 负长度缺陷会从 rx 越界读进 cal，于是定标块跟着回显出去。
+ */
+static struct {
+    unsigned char rx[128];
+    char cal[192];
+} g_mem;
+
+static char g_family[64] = "ground-station";
+static char g_sat_id[64] = "SAT-000";
 
 static void send_str(int fd, const char *s) {
     size_t len = strlen(s), off = 0;
@@ -167,9 +186,208 @@ static void do_exec(int sock, const char *arg) {
     pclose(pipe);
 }
 
+/* ---------------- 开机自检：身份、定标块、降权 ---------------- */
+
+static void load_identity(void) {
+    FILE *fp = fopen(IDENTITY_FILE, "r");
+    if (!fp) return;
+    char line[256];
+    while (fgets(line, sizeof line, fp)) {
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = 0;
+        char *val = eq + 1;
+        char *nl = strpbrk(val, "\r\n");
+        if (nl) *nl = 0;
+        if (!strcmp(line, "FAMILY")) snprintf(g_family, sizeof g_family, "%s", val);
+        else if (!strcmp(line, "SAT_ID")) snprintf(g_sat_id, sizeof g_sat_id, "%s", val);
+    }
+    fclose(fp);
+}
+
+/*
+ * 定标块：fpga 开机自检时把定标密钥读进常驻内存，之后以载荷身份收帧。
+ * 这段内存里确实有封存载荷，但只有这台进程能看见——正常情况下选手拿不到。
+ */
+static void load_calibration(void) {
+    if (strcmp(g_family, "ccsds-overflow") != 0) return;
+    FILE *fp = fopen(SEALED_KEY, "r");
+    if (!fp) {
+        send_str(STDERR_FILENO, "tmtd: sealed calibration unavailable\n");
+        return;
+    }
+    memcpy(g_mem.cal, "CALDATA:", 8);
+    size_t n = fread(g_mem.cal + 8, 1, sizeof g_mem.cal - 9, fp);
+    fclose(fp);
+    g_mem.cal[8 + n] = 0;
+    char *nl = strpbrk(g_mem.cal + 8, "\r\n");
+    if (nl) *nl = 0;
+}
+
+/* 读定标块之后就降权：监听端口和收帧都在 payload 身份下。 */
+static void drop_privileges(void) {
+    if (geteuid() != 0) return;
+    struct passwd *pw = getpwnam("payload");
+    if (!pw) return;
+    if (setgroups(0, NULL) != 0 || setgid(pw->pw_gid) != 0 || setuid(pw->pw_uid) != 0) {
+        send_str(STDERR_FILENO, "tmtd: privilege drop failed\n");
+    }
+}
+
+/* ---------------- CCSDS 收帧处理 ---------------- */
+
+static int hex_to_bytes(const char *text, unsigned char *out, int cap) {
+    int n = 0;
+    const char *p = text;
+    while (*p && n < cap) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        if (!isxdigit((unsigned char)p[0]) || !isxdigit((unsigned char)p[1])) break;
+        char pair[3] = {p[0], p[1], 0};
+        out[n++] = (unsigned char)strtol(pair, NULL, 16);
+        p += 2;
+    }
+    return n;
+}
+
+static void ccsds_status(int fd) {
+    send_str(fd,
+             "PARSER   tcparse 0.9.4   state=IDLE\r\n"
+             "  rx queue    0 frames\r\n"
+             "  cal block   192 B loaded (sealed)\r\n"
+             "  last frame  none\r\n");
+}
+
+static void ccsds_telemetry(int fd) {
+    FILE *fp = fopen(DATA_DIR "/telemetry.db", "r");
+    if (!fp) { send_str(fd, "TM buffer empty\r\n"); return; }
+    char line[512];
+    int count = 0;
+    while (fgets(line, sizeof line, fp) && count < 6) {
+        send_str(fd, line);
+        count++;
+    }
+    fclose(fp);
+}
+
+/*
+ * 收一帧遥测指令。
+ *
+ * 主头第 5~6 字节是 packet data length，标准里是无符号 16 位；这台机器上的
+ * 解析器还用着十年前那版 `short`。长度一旦是负的，它不会报错，而是按
+ * "相邻缓冲还有多少字节"继续往回显缓冲里抄——抄到哪里，就看内存怎么排。
+ */
+static void ccsds_tc(int fd, const char *arg) {
+    unsigned char frame[64];
+    int n = hex_to_bytes(arg, frame, (int)sizeof frame);
+    if (n < 6) {
+        send_str(fd, "TC rejected: frame shorter than 6-byte primary header\r\n");
+        return;
+    }
+    int len = (int)(short)((frame[4] << 8) | frame[5]);
+    memset(g_mem.rx, 0, sizeof g_mem.rx);
+    memcpy(g_mem.rx, frame, (size_t)n);
+
+    char line[128];
+    snprintf(line, sizeof line, "TC ACK | frame length=%d\r\n", len);
+    send_str(fd, line);
+    if (len >= 0) {
+        send_str(fd, "accepted\r\n");
+        return;
+    }
+    /* 越界回显：从帧体往后抄，抄过 rx 就进了定标块。 */
+    const unsigned char *base = (const unsigned char *)&g_mem;
+    size_t span = sizeof g_mem.rx - 6 + 72;
+    send_str(fd, "adjacent buffer: ");
+    for (size_t i = 0; i < span; i++) {
+        char hex[4];
+        snprintf(hex, sizeof hex, "%02x", base[6 + i]);
+        send_str(fd, hex);
+    }
+    send_str(fd, "\r\n");
+}
+
+static void serve_payload(int fd) {
+    send_str(fd,
+             "\r\n"
+             "  PAYLOAD TM/DIAG CONSOLE    tm-payload 3.8.2\r\n"
+             "  vendor build 2026-04-11   node " DATA_DIR "\r\n"
+             "\r\n"
+             "  STATUS | TELEMETRY | SCAN | EXEC <field> | SHELL | EXIT\r\n");
+    char line[1024];
+    for (;;) {
+        send_str(fd, "pl> ");
+        int n = read_line(fd, line, sizeof line);
+        if (n <= 0) break;
+        char *cmd = line;
+        while (*cmd == ' ') cmd++;
+        if (!*cmd) continue;
+        if (!strcasecmp(cmd, "EXIT") || !strcasecmp(cmd, "QUIT")) break;
+        if (!strcasecmp(cmd, "HELP") || !strcmp(cmd, "?")) {
+            send_str(fd, "STATUS | TELEMETRY | SCAN | EXEC <field> | SHELL | EXIT\r\n");
+        } else if (!strcasecmp(cmd, "STATUS")) {
+            do_status(fd);
+        } else if (!strcasecmp(cmd, "TELEMETRY") || !strcasecmp(cmd, "TM")) {
+            do_telemetry(fd);
+        } else if (!strcasecmp(cmd, "SCAN")) {
+            do_scan(fd);
+        } else if (!strncasecmp(cmd, "EXEC ", 5)) {
+            do_exec(fd, cmd + 5);
+        } else if (!strcasecmp(cmd, "SHELL") || !strcasecmp(cmd, "SH")) {
+            send_str(fd, "\r\n");
+            payload_shell(fd);
+            send_str(fd, "\r\n");
+        } else {
+            send_str(fd, "unknown command, try HELP\r\n");
+        }
+    }
+}
+
+static void serve_ccsds(int fd) {
+    char head[320];
+    snprintf(head, sizeof head,
+             "\r\n"
+             "  TC/TM FRAME HANDLER    tcparse 0.9.4\r\n"
+             "  %s   CCSDS TC/TM   rx 0   cal block loaded\r\n"
+             "\r\n"
+             "  TM | TC <hex-frame> | STATUS | VER | EXIT\r\n",
+             g_sat_id);
+    send_str(fd, head);
+    char line[1024];
+    for (;;) {
+        send_str(fd, "tc> ");
+        int n = read_line(fd, line, sizeof line);
+        if (n <= 0) break;
+        char *cmd = line;
+        while (*cmd == ' ') cmd++;
+        if (!*cmd) continue;
+        if (!strcasecmp(cmd, "EXIT") || !strcasecmp(cmd, "QUIT")) break;
+        if (!strcasecmp(cmd, "HELP") || !strcmp(cmd, "?")) {
+            send_str(fd, "TM | TC <hex-frame> | STATUS | VER | EXIT\r\n");
+        } else if (!strcasecmp(cmd, "TM")) {
+            ccsds_telemetry(fd);
+        } else if (!strcasecmp(cmd, "STATUS")) {
+            ccsds_status(fd);
+        } else if (!strcasecmp(cmd, "VER")) {
+            send_str(fd,
+                     "tcparse 0.9.4 (2019-04-11)\r\n"
+                     "  libccsds 2.1 | target armv7 | build-id 6f3a1c4d\r\n"
+                     "  service packs: none applied\r\n");
+        } else if (!strncasecmp(cmd, "TC ", 3)) {
+            ccsds_tc(fd, cmd + 3);
+        } else {
+            send_str(fd, "unknown command, try HELP\r\n");
+        }
+    }
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     signal(SIGCHLD, SIG_IGN);
+
+    load_identity();
+    load_calibration();
+    drop_privileges();
 
     int ls = socket(AF_INET, SOCK_STREAM, 0);
     int one = 1;
@@ -189,39 +407,8 @@ int main(void) {
         if (fd < 0) continue;
         pid_t pid = fork();
         if (pid != 0) { close(fd); continue; }
-        send_str(fd,
-                 "\r\n"
-                 "  PAYLOAD TM/DIAG CONSOLE    tm-payload 3.8.2\r\n"
-                 "  vendor build 2026-04-11   node " DATA_DIR "\r\n"
-                 "\r\n"
-                 "  STATUS | TELEMETRY | SCAN | EXEC <field> | SHELL | EXIT\r\n");
-        char line[1024];
-        for (;;) {
-            send_str(fd, "pl> ");
-            int n = read_line(fd, line, sizeof line);
-            if (n <= 0) break;
-            char *cmd = line;
-            while (*cmd == ' ') cmd++;
-            if (!*cmd) continue;
-            if (!strcasecmp(cmd, "EXIT") || !strcasecmp(cmd, "QUIT")) break;
-            if (!strcasecmp(cmd, "HELP") || !strcmp(cmd, "?")) {
-                send_str(fd, "STATUS | TELEMETRY | SCAN | EXEC <field> | SHELL | EXIT\r\n");
-            } else if (!strcasecmp(cmd, "STATUS")) {
-                do_status(fd);
-            } else if (!strcasecmp(cmd, "TELEMETRY") || !strcasecmp(cmd, "TM")) {
-                do_telemetry(fd);
-            } else if (!strcasecmp(cmd, "SCAN")) {
-                do_scan(fd);
-            } else if (!strncasecmp(cmd, "EXEC ", 5)) {
-                do_exec(fd, cmd + 5);
-            } else if (!strcasecmp(cmd, "SHELL") || !strcasecmp(cmd, "SH")) {
-                send_str(fd, "\r\n");
-                payload_shell(fd);
-                send_str(fd, "\r\n");
-            } else {
-                send_str(fd, "unknown command, try HELP\r\n");
-            }
-        }
+        if (!strcmp(g_family, "ccsds-overflow")) serve_ccsds(fd);
+        else serve_payload(fd);
         close(fd);
         _exit(0);
     }

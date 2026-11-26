@@ -71,8 +71,9 @@ printf '%s\n' \
 chown -R payload:payload /opt/payload/data
 chmod 0644 /opt/payload/data/*
 
-# 载荷守护进程以 payload 身份常驻，只监听回环。
-runuser -u payload -- /usr/local/bin/tmtd &
+# 载荷守护进程开机自检：读定标块（含封存载荷），然后自己降权到 payload，
+# 之后才监听回环端口。谁接进来的会话都是 payload 身份。
+/usr/local/bin/tmtd &
 sleep 0.3
 
 # 前台跑 TT&C 网关：所有地面连接都从这里进来。
