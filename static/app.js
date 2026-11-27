@@ -2001,19 +2001,19 @@ function applyUplinkCommand(cmd) {
 function uplinkReason(view, why) {
   const echo = selectedSlug ? echoInfo(selectedSlug) : null;
   if (echo && Number.isFinite(echo.aos_in_sec)) {
-    return `雷达回波 · ${selectedSlug} 进入直连窗口还需 ${fmtSeconds(echo.aos_in_sec)}`;
+    return `UPLINK ECHO · AOS T-${fmtSeconds(echo.aos_in_sec)}`;
   }
   if (why === "NO CONTACT") {
     const aos = view.next_aos
-      ? ` · 下次 AOS ${fmtTime(view.next_aos)}（${fmtDelta(view.next_aos, view.ts)}）` : "";
-    return `接入星已落下地平线，上行窗口关闭${aos}`;
+      ? ` · AOS ${fmtTime(view.next_aos)} T-${fmtDelta(view.next_aos, view.ts)}` : "";
+    return `UPLINK NO CONTACT${aos}`;
   }
   if (why === "LINK LOST" || why === "LINK DEGRADED") {
-    return `姿态异常 · 指向误差 ${Number(view.pointing_error_deg || 0).toFixed(1)}°`
-      + ` · 链路余量 ${Number(view.link_margin_db || 0).toFixed(1)} dB`;
+    return `UPLINK ${why} · θ ${Number(view.pointing_error_deg || 0).toFixed(1)}°`
+      + ` · M ${Number(view.link_margin_db || 0).toFixed(1)} dB`;
   }
-  if (why === "NO ROUTE") return "目标星当前不在可用星间路由上，等拓扑重新连通";
-  return "上行窗口关闭";
+  if (why === "NO ROUTE") return "UPLINK NO ROUTE";
+  return `UPLINK ${why || "DOWN"}`;
 }
 
 function updateUplink(view) {
@@ -2033,7 +2033,7 @@ function updateUplink(view) {
   if (copy) copy.disabled = !state.ok;
   if (note) {
     note.textContent = state.ok
-      ? `上行窗口开启 · 接入 ${view.satellite_id || "--"} · 长时延会让输入明显滞后`
+      ? `UPLINK UP · ${view.satellite_id || "--"} · OWLT ${Number(view.delay_one_way_ms || 0).toFixed(1)} ms`
       : uplinkReason(view, state.why);
     note.className = "hint-line" + (state.ok ? " is-live" : "");
   }
@@ -2045,8 +2045,8 @@ function updateUplink(view) {
   if (bus) bus.classList.toggle("is-stale", !state.ok);
   if (busNote) {
     busNote.textContent = state.ok
-      ? "遥测在线 · 三舱总线可读"
-      : "遥测不可达 · 链路断开时读不到星上总线";
+      ? "BUS TM ONLINE"
+      : `BUS TM OFFLINE · ${state.why || "DOWN"}`;
   }
   renderBus();
 }
@@ -2541,7 +2541,7 @@ function renderChallengeOptions() {
   if (!known.length) {
     const opt = document.createElement("option");
     opt.value = "";
-    opt.textContent = "未识别到卫星 · 回指挥中心扫描";
+    opt.textContent = "NO TARGET · DISCOVERED 0";
     sel.appendChild(opt);
     sel.disabled = true;
     if (setBtn) setBtn.disabled = true;
@@ -2761,19 +2761,14 @@ function renderCapture() {
   }
   const note = $("cap-note");
   if (note) {
-    if (state === "CAPTURED") {
-      note.textContent = `已接管 · ${Number(c.pointing_error_deg || 0).toFixed(1)}° 指向偏差 · 余量 ${Number(c.link_margin_db || 0).toFixed(1)} dB`;
-    } else if (state === "LOST") {
-      note.textContent = "控制已失守：重放凭据或重新建立链路";
-    } else if (!ready) {
-      const missing = [];
-      if (!c.sustainable) missing.push("三舱未全通");
-      if (!c.exclusive) missing.push("安全模式仍开 / 姿态正常");
-      if (!c.effect) missing.push("任务未受影响");
-      note.textContent = missing.length ? `缺口：${missing.join(" · ")}` : "--";
-    } else {
-      note.textContent = "三条件成立：重放两把凭据宣告控制";
-    }
+    const flag = (v) => (v ? "1" : "0");
+    const num = (v) => (Number.isFinite(Number(v)) ? Number(v).toFixed(1) : "--");
+    const safe = c.safe_mode === undefined ? "--" : (c.safe_mode ? "ON" : "OFF");
+    const tel = `S=${flag(c.sustainable)} E=${flag(c.exclusive)} F=${flag(c.effect)}`
+      + ` · θ=${num(c.pointing_error_deg)}° · M=${num(c.link_margin_db)}dB · SAFE=${safe}`;
+    note.textContent = state === "CAPTURED" ? `CAPTURED · ${tel}`
+      : state === "LOST" ? `LOST · ${tel}`
+        : `${ready ? "READY" : "NOMINAL"} · ${tel}`;
   }
 }
 
@@ -2827,7 +2822,7 @@ async function refreshState() {
     if (box && !box.children.length) {
       const row = document.createElement("div");
       row.className = "progress-row";
-      row.textContent = "// 建立身份后显示已识别卫星的进度";
+      row.textContent = "NO SESSION · NO TELEMETRY";
       box.appendChild(row);
     }
     return;
@@ -2871,7 +2866,7 @@ async function refreshState() {
     if (!known.length) {
       const row = document.createElement("div");
       row.className = "progress-row";
-      row.textContent = "// 尚未识别任何卫星 · 回指挥中心扫描星图";
+      row.textContent = "NO TARGETS · DISCOVERED 0";
       box.appendChild(row);
     }
 
