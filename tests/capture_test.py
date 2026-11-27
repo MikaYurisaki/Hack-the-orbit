@@ -103,8 +103,10 @@ def main() -> None:
     bus(token, sat, "adcs", "auth", adcs)
 
     # 关掉 FDIR 并写姿态偏置：这一步之前不该允许宣告。
+    # 蓝军内核已经开始计时，这里不能空等 30 秒，否则看门狗会先复位。
     bus(token, sat, "adcs", "param", "safe off")
-    cond = wait_ready(token, sat)
+    time.sleep(0.8)
+    cond = api(f"/api/capture?token={token}&satellite={sat}")["conditions"]
     check("not ready while attitude still nominal", not cond["ready"], cond)
 
     bus(token, sat, "adcs", "param", "bias 9")

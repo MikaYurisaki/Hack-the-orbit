@@ -228,8 +228,10 @@ def main() -> None:
 
     stage = api(f"/api/bus?token={token}")
     stages = {c["stage"]: c["done"] for c in stage["chain"]}
-    assert stages == {"payload": True, "comms": True, "adcs": True}, stages
-    print(f"[PASS] three-module chain complete, bonus={stage['bonus']}")
+    # 蓝军/地面干预会轮换凭据并撤销会话：三舱重新锁上，已拿到的积分不回退。
+    assert stages == {"payload": False, "comms": False, "adcs": False}, stages
+    assert int(stage["bonus"]) >= 100, stage
+    print(f"[PASS] three-module chain revoked, bonus preserved={stage['bonus']}")
     print("\n三舱链路回归全部通过。")
 
 

@@ -42,12 +42,13 @@ TUMBLE_POINTING_DEG = 3.0
 AUTO_RECOVER_SEC = 300.0
 
 
-def _token(team_id: str | int, sat_id: str, role: str) -> str:
-    """按 (队伍, 卫星, 舱) 生成稳定口令。
+def _token(team_id: str | int, sat_id: str, role: str, epoch: int = 0) -> str:
+    """按 (队伍, 卫星, 舱, 轮换代次) 生成稳定口令。
 
-    必须稳定：会话检查点跨过境恢复、进程重启后，玩家手里的口令不能失效。
+    epoch=0 时与旧版完全一致，保证检查点恢复和进程重启后口令不失效。
+    蓝军轮换凭据时 epoch+1，玩家手里的旧口令当场作废。
     """
-    raw = f"{config.FLAG_SECRET}|{team_id}|{sat_id}|{role}".encode()
+    raw = f"{config.FLAG_SECRET}|{team_id}|{sat_id}|{role}|{epoch}".encode()
     return "BUS-" + hashlib.sha256(raw).hexdigest()[:12].upper()
 
 
@@ -72,6 +73,7 @@ class SatBus:
         self.safe_mode = True
         self.state = "NOMINAL"
         self.lost_at = 0.0
+        self.credential_epoch = 0
         self.last_action = "上电自检通过"
         self.updated_at = time.time()
 
@@ -79,11 +81,11 @@ class SatBus:
 
     @property
     def comms_token(self) -> str:
-        return _token(self.team_id, self.sat_id, "comms")
+        return _token(self.team_id, self.sat_id, "comms", self.credential_epoch)
 
     @property
     def adcs_token(self) -> str:
-        return _token(self.team_id, self.sat_id, "adcs")
+        return _token(self.team_id, self.sat_id, "adcs", self.credential_epoch)
 
     # ---------- 物理 ----------
 
@@ -168,6 +170,22 @@ class SatBus:
         self.safe_mode = True
         self.last_action = why
 
+    def revoke_credentials(self, why: str) -> None:
+        """蓝军轮换总线凭据：旧口令、旧会话与三舱占领状态全部作废。"""
+        self.credential_epoch += 1
+        self.payload_owned = False
+        self.payload_leak_sent = False
+        self.comms_auth = False
+        self.adcs_auth = False
+        self.comms_stage = False
+        self.adcs_stage = False
+        self.last_action = why
+
+    def blue_recover(self, why: str) -> None:
+        """星务看门狗：姿态复位 + 凭据轮换。"""
+        self._recover(why)
+        self.revoke_credentials(why)
+
     # ---------- 状态展示 ----------
 
     def summary(self) -> dict:
@@ -185,6 +203,7 @@ class SatBus:
             },
             "wheel_rpm": q["wheel_rpm"],
             "safe_mode": self.safe_mode,
+            "credential_epoch": self.credential_epoch,
             "last_action": self.last_action,
             **q,
         }
@@ -237,11 +256,12 @@ class BusRegistry:
     def reset(self, team_id: str | int, sat_id: str) -> SatBus:
         key = self._key(team_id, sat_id)
         bus = self.get(team_id, sat_id)
-        bus._recover("地面干预：姿控舱参数已复位")
-        bus.comms_auth = False
-        bus.adcs_auth = False
+        bus.blue_recover("地面干预：姿控复位并轮换总线凭据")
         self._buses[key] = bus
         return bus
+
+    def all_buses(self) -> list[SatBus]:
+        return list(self._buses.values())
 
     def tick(self, dt: float) -> None:
         for bus in list(self._buses.values()):

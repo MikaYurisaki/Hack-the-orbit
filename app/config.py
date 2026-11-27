@@ -40,6 +40,15 @@ SIM_SPEED = float(os.environ.get("RANGE_SIM_SPEED", "1"))
 # 固定仿真起始时刻（ISO 8601）。用于可复现的演示与测试。
 SIM_START_ISO = os.environ.get("RANGE_SIM_START_ISO", "")
 
+# 蓝军内核：星务自主故障检测与恢复。
+# off/observe 只做检测记录；active 在响应窗口内遏制并复位；hard 缩短窗口。
+BLUE_MODE = os.environ.get("RANGE_BLUE_MODE", "active").lower()
+BLUE_CONTAIN_SEC = float(os.environ.get("RANGE_BLUE_CONTAIN_SEC", "16"))
+BLUE_RECOVER_SEC = float(os.environ.get("RANGE_BLUE_RECOVER_SEC", "60"))
+if BLUE_MODE == "hard":
+    BLUE_CONTAIN_SEC = float(os.environ.get("RANGE_BLUE_HARD_CONTAIN_SEC", "8"))
+    BLUE_RECOVER_SEC = float(os.environ.get("RANGE_BLUE_HARD_RECOVER_SEC", "16"))
+
 SPEED_OF_LIGHT_KM_S = 299792.458
 EARTH_RADIUS_KM = 6378.137
 EARTH_MU_KM3_S2 = 398600.4418

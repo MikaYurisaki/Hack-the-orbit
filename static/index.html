@@ -6,7 +6,7 @@
 <title>HACK THE ORBIT // 卫星网络安全靶场</title>
 <link rel="preload" href="/static/fonts/Rajdhani-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/static/fonts/ChakraPetch-500.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/style.css?v=8f">
+<link rel="stylesheet" href="/static/style.css?v=8g">
 </head>
 <body data-view="welcome">
 <div class="fx-grid" aria-hidden="true"></div>
@@ -158,6 +158,7 @@
       <div class="bridge-top-right">
         <span class="bridge-clock" id="bridge-clock">--:--:--</span>
         <span class="bridge-tag dim">LINK <b id="bridge-link">--</b></span>
+        <span class="bridge-tag dim">BLUE <b id="bridge-blue">--</b></span>
       </div>
     </div>
 
@@ -349,7 +350,7 @@
 
       <section class="panel step-panel" id="capture-panel">
         <div class="step-body">
-          <h3>控制权 <b class="cap-state" id="cap-state">NOMINAL</b></h3>
+          <h3>控制权 <b class="cap-state" id="cap-state">NOMINAL</b><small id="cap-blue">BLUE --</small></h3>
           <div class="chain-tel">
             <div><span>可持续</span><b id="cap-sustain">--</b></div>
             <div><span>排他</span><b id="cap-exclusive">--</b></div>
@@ -419,6 +420,6 @@
   }
 }
 </script>
-<script type="module" src="/static/app.js?v=8f"></script>
+<script type="module" src="/static/app.js?v=8g"></script>
 </body>
 </html>

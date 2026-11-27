@@ -2127,6 +2127,7 @@ function updateLinkUI() {
   setMetric("bridge-hop", bridgeRoute.length ? String(Math.max(0, bridgeRoute.length - 1)) : "--");
   setMetric("bridge-owlt", `${Number(view.delay_one_way_ms || 0).toFixed(1)} ms`);
   setMetric("bridge-link", routeBlocked ? "NO ROUTE" : linkStatusOf(view).text.replace("LINK ", ""));
+  setMetric("bridge-blue", blueInfo ? `${blueInfo.mode} · ${blueInfo.threat}` : "--");
   setMetric("bridge-orbit", String(view.orbit || activeOrbit).toUpperCase());
   setMetric("a-target-sub", view.target_satellite_id || "--");
   const covKm = view.coverage && view.coverage.radius_km ? Math.round(view.coverage.radius_km) : "--";
@@ -2715,6 +2716,15 @@ async function resetChallenge() {
 /* 占领判定：三条件逐项回执 + 保持时间 + 失守记录。
    这是服务端状态，不是前端动画；这里只负责把它读出来并显示。 */
 let captureInfo = null;
+let blueInfo = null;
+
+function blueLabel() {
+  const mode = (blueInfo && blueInfo.mode) || "--";
+  const threat = (blueInfo && blueInfo.threat) || "--";
+  const row = (blueInfo && blueInfo.rows || []).find((r) => r.sat_id === selectedSlug);
+  const action = (row && row.last_action) || "--";
+  return `BLUE ${mode} · ${threat} · ${action}`;
+}
 
 function captureCondition(id, ok, label) {
   const el = $(id);
@@ -2736,6 +2746,7 @@ function renderCapture() {
   badge.className = "cap-state" + (state === "CAPTURED" ? " on"
     : state === "LOST" ? " bad"
       : (state === "CONTENDING" || ready) ? " ready" : "");
+  setMetric("cap-blue", blueLabel());
 
   captureCondition("cap-sustain", c.sustainable, c.sustainable ? "OK" : "NO");
   captureCondition("cap-exclusive", c.exclusive, c.exclusive ? "OK" : "NO");
@@ -2842,6 +2853,7 @@ async function refreshState() {
     renderSession();
     updateChallengeDesc(t.active_challenge);
     if (Array.isArray(data.discovered_ids)) discoveredIds = new Set(data.discovered_ids);
+    blueInfo = data.blue || null;
     solvedSlugs = new Set((data.challenges || []).filter((c) => c.solved).map((c) => c.slug));
     renderChallengeOptions();
     refreshBus();

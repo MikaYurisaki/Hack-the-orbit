@@ -23,6 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import blue as satblue
 from . import bus as satbus
 from . import capture as satcapture
 from . import challenges, config, satnet
@@ -407,6 +408,12 @@ async def tick() -> None:
         # 姿态动力学比轨道慢一个量级：真实卫星从控制发散到轮子饱和要几分钟，
         # 这里保留同样的"慢慢偏出去"的节奏，否则玩家还没看清链路就断了。
         satbus.REGISTRY.tick(0.5 * config.SIM_SPEED * 0.25)
+        # 蓝军在占领判定之前行动：FDIR 遏制/复位会改变排他性与三舱状态，
+        # 红队必须持续维持控制，而不是打穿一次就永久标记。
+        try:
+            satblue.REGISTRY.tick()
+        except Exception:
+            pass
         # 占领判定必须跟着三舱物理状态走：安全模式被关掉、姿态真的偏出去之后
         # 才开始计保持时间，运营方一修复就立刻失守。
         try:
@@ -449,6 +456,7 @@ async def lifespan(app: FastAPI):
     satcapture.REGISTRY.bind_db(lambda: DB)
     satcapture.REGISTRY.bind_event_hook(add_event)
     satcapture.REGISTRY.load()
+    satblue.REGISTRY.bind_event_hook(add_event)
     ORBITS.update({key: ConstellationEngine(key) for key in config.ORBIT_DEFS})
     refresh_state()
     update_events()
@@ -614,6 +622,7 @@ async def health():
         "challenges": len(ORDERED),
         "max_isl_hops": config.MAX_ISL_HOPS,
         "contact_gate": config.CONTACT_GATE_ENABLED,
+        "blue_mode": config.BLUE_MODE,
         "tle_fetched": STATE["current"].get("tle_fetched", False),
         "satellite": STATE["current"].get("satellite"),
         "disk_free_mb": free_mb,
@@ -822,6 +831,18 @@ async def capture_release(body: ProbeIn):
     if team is None:
         return JSONResponse(status_code=401, content={"error": "invalid token"})
     return satcapture.REGISTRY.release(team["id"], body.satellite, "voluntary release")
+
+
+@app.get("/api/blue")
+async def blue_status(token: str, satellite: str | None = None):
+    """蓝军态势：威胁等级、FDIR 动作与下一响应窗口。"""
+    assert DB is not None
+    team = team_by_token(token)
+    if team is None:
+        return JSONResponse(status_code=401, content={"error": "invalid token"})
+    if satellite and satellite not in REGISTRY:
+        return JSONResponse(status_code=400, content={"error": "unknown_satellite"})
+    return satblue.REGISTRY.status(team["id"], satellite)
 
 
 @app.post("/api/probe")
@@ -1261,6 +1282,7 @@ async def state(token: str):
         "events": [dict(e) for e in events],
         "discovered_ids": sorted(seen),
         "capture": satcapture.REGISTRY.status(team["id"]),
+        "blue": satblue.REGISTRY.status(team["id"]),
     }
 
 
@@ -1345,6 +1367,7 @@ async def teacher_summary():
         "teams": teams, "handovers": handovers,
         "challenges": len(ORDERED), "orbits": per_orbit, "families": per_family,
         "capture": satcapture.REGISTRY.global_status(),
+        "blue": satblue.REGISTRY.global_status(),
     }
 
 
