@@ -2712,6 +2712,115 @@ async function resetChallenge() {
   } catch (e) { log(`重置失败：${e.message}`); }
 }
 
+/* 占领判定：三条件逐项回执 + 保持时间 + 失守记录。
+   这是服务端状态，不是前端动画；这里只负责把它读出来并显示。 */
+let captureInfo = null;
+
+function captureCondition(id, ok, label) {
+  const el = $(id);
+  if (!el) return;
+  el.textContent = label;
+  el.style.color = ok ? "var(--green)" : "var(--amber)";
+}
+
+function renderCapture() {
+  const badge = $("cap-state");
+  if (!badge) return;
+  const d = captureInfo;
+  const c = (d && d.conditions) || {};
+  const state = d ? d.state : "NOMINAL";
+  const ready = !!c.ready;
+  badge.textContent = state === "CAPTURED" ? "CAPTURED"
+    : state === "CONTENDING" ? "CONTENDING"
+      : state === "LOST" ? "LOST" : ready ? "READY" : "NOMINAL";
+  badge.className = "cap-state" + (state === "CAPTURED" ? " on"
+    : state === "LOST" ? " bad"
+      : (state === "CONTENDING" || ready) ? " ready" : "");
+
+  captureCondition("cap-sustain", c.sustainable, c.sustainable ? "OK" : "NO");
+  captureCondition("cap-exclusive", c.exclusive, c.exclusive ? "OK" : "NO");
+  captureCondition("cap-effect", c.effect, c.effect ? "OK" : "NO");
+
+  const row = (d && d.satellites || []).find((r) => r.sat_id === selectedSlug);
+  const held = Number(row && row.held_seconds || 0);
+  setMetric("cap-held", held >= 60 ? `${Math.floor(held / 60)}m${Math.round(held % 60)}s` : `${Math.round(held)}s`);
+  setMetric("cap-points", String(Number(row && row.points || 0)));
+  const lost = Number(d && d.lost_count || 0);
+  setMetric("cap-lost", String(lost));
+
+  const btn = $("btn-cap-claim");
+  if (btn) {
+    const blocked = !team || !selectedSlug || !ready || state === "CAPTURED";
+    btn.disabled = !!blocked;
+    btn.classList.toggle("is-off", !!blocked);
+    btn.textContent = !team ? "先建立身份 →"
+      : !selectedSlug ? "先选目标星 →"
+        : state === "CAPTURED" ? "控制权保持中"
+          : state === "CONTENDING" ? `窗口保持中 · T-${Math.ceil(Number(row && row.dwell_left || 0))}s`
+            : ready ? "宣告控制 →" : "条件未满足";
+  }
+  const note = $("cap-note");
+  if (note) {
+    if (state === "CAPTURED") {
+      note.textContent = `已接管 · ${Number(c.pointing_error_deg || 0).toFixed(1)}° 指向偏差 · 余量 ${Number(c.link_margin_db || 0).toFixed(1)} dB`;
+    } else if (state === "LOST") {
+      note.textContent = "控制已失守：重放凭据或重新建立链路";
+    } else if (!ready) {
+      const missing = [];
+      if (!c.sustainable) missing.push("三舱未全通");
+      if (!c.exclusive) missing.push("安全模式仍开 / 姿态正常");
+      if (!c.effect) missing.push("任务未受影响");
+      note.textContent = missing.length ? `缺口：${missing.join(" · ")}` : "--";
+    } else {
+      note.textContent = "三条件成立：重放两把凭据宣告控制";
+    }
+  }
+}
+
+async function refreshCapture() {
+  if (!team || !selectedSlug) {
+    captureInfo = null;
+    renderCapture();
+    return;
+  }
+  try {
+    captureInfo = await api(`/api/capture?token=${encodeURIComponent(team.token)}&satellite=${encodeURIComponent(selectedSlug)}`);
+    renderCapture();
+  } catch (e) {
+    /* 状态轮询失败保留上一帧，不打断攻击流程 */
+  }
+}
+
+async function claimCapture() {
+  if (!team) return toast("先建立身份再宣告控制", "warn");
+  if (!selectedSlug) return toast("先在星图上锁定一颗卫星", "warn");
+  const comms_key = ($("cap-comms").value || "").trim();
+  const adcs_key = ($("cap-adcs").value || "").trim();
+  if (!comms_key || !adcs_key) {
+    return toast("需要重放 BUS 泄漏的通信凭据与姿控口令", "warn");
+  }
+  try {
+    const d = await api("/api/capture/claim", {
+      method: "POST",
+      body: JSON.stringify({ token: team.token, satellite: selectedSlug, comms_key, adcs_key }),
+    });
+    toast(`CONTROLLING ${selectedSlug} · 保持 ${d.dwell_sec}s 后计入控制度`, "ok");
+    log(`CONTROL CLAIM ${selectedSlug} · 三条件成立，进入保持窗口`);
+  } catch (e) {
+    const msg = String(e.message || "");
+    const text = msg.includes("invalid_control_key") ? "凭据对不上当前会话：控制权已经丢了"
+      : msg.includes("control_not_reproducible") ? "三舱没全通，载荷 → 通信 → 姿控要依次打穿"
+        : msg.includes("operator_can_recover") ? "安全模式还开着，运营方能把星拉回来"
+          : msg.includes("no_mission_effect") ? "链路余量与姿态都还正常，任务没有真的失效"
+            : msg.includes("satellite_not_identified") ? "这颗星还没识别"
+              : `宣告失败：${msg}`;
+    toast(text, "bad");
+    log(`CONTROL CLAIM 拒绝：${text}`);
+  }
+  await refreshCapture();
+  await refreshState();
+}
+
 async function refreshState() {
   if (!team) {
     const box = $("challenge-progress");
@@ -2801,6 +2910,7 @@ $("team-name").addEventListener("keydown", (e) => { if (e.key === "Enter") $("te
 $("btn-set-challenge").addEventListener("click", setChallenge);
 $("btn-submit").addEventListener("click", submitFlag);
 $("btn-reset").addEventListener("click", resetChallenge);
+$("btn-cap-claim").addEventListener("click", claimCapture);
 $("orbit-select").addEventListener("change", (e) => switchOrbit(e.target.value));
 $("challenge-select").addEventListener("change", (e) => updateChallengeDesc(e.target.value));
 
@@ -2948,6 +3058,7 @@ if (savedTeam) {
 connectWS();
 loadTeacherSummary();
 setInterval(refreshState, 8000);
+setInterval(refreshCapture, 2000);
 setInterval(refreshBus, 5000);
 setInterval(refreshUniverse, 10000);
 setInterval(loadTeacherSummary, 15000);

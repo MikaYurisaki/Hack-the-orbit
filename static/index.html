@@ -6,7 +6,7 @@
 <title>HACK THE ORBIT // 卫星网络安全靶场</title>
 <link rel="preload" href="/static/fonts/Rajdhani-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/static/fonts/ChakraPetch-500.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/style.css?v=8d">
+<link rel="stylesheet" href="/static/style.css?v=8e">
 </head>
 <body data-view="welcome">
 <div class="fx-grid" aria-hidden="true"></div>
@@ -347,6 +347,28 @@
         </div>
       </section>
 
+      <section class="panel step-panel" id="capture-panel">
+        <div class="step-body">
+          <h3>控制权 <b class="cap-state" id="cap-state">NOMINAL</b></h3>
+          <div class="chain-tel">
+            <div><span>可持续</span><b id="cap-sustain">--</b></div>
+            <div><span>排他</span><b id="cap-exclusive">--</b></div>
+            <div><span>后果</span><b id="cap-effect">--</b></div>
+          </div>
+          <div class="row" style="margin-top:10px">
+            <input id="cap-comms" placeholder="COMMS 凭据" autocomplete="off">
+            <input id="cap-adcs" placeholder="ADCS 口令" autocomplete="off">
+          </div>
+          <button id="btn-cap-claim" class="btn-primary" style="margin-top:10px;width:100%">宣告控制 →</button>
+          <div class="hint-line" id="cap-note">三舱接管、关掉安全模式、让指向真的偏出去</div>
+          <div class="chain-tel" style="margin-top:8px">
+            <div><span>保持</span><b id="cap-held">0s</b></div>
+            <div><span>积分</span><b id="cap-points">0</b></div>
+            <div><span>失守</span><b id="cap-lost">0</b></div>
+          </div>
+        </div>
+      </section>
+
       <section class="panel step-panel" id="uplink-panel">
         <div class="step-body">
           <h3>上行</h3>
@@ -397,6 +419,6 @@
   }
 }
 </script>
-<script type="module" src="/static/app.js?v=8d"></script>
+<script type="module" src="/static/app.js?v=8e"></script>
 </body>
 </html>

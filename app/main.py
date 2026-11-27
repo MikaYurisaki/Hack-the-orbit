@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import bus as satbus
+from . import capture as satcapture
 from . import challenges, config, satnet
 from .challenges import DEFAULT_BY_FAMILY, ORDERED, REGISTRY, resolve
 from .link_proxy import LinkProxy
@@ -406,6 +407,12 @@ async def tick() -> None:
         # 姿态动力学比轨道慢一个量级：真实卫星从控制发散到轮子饱和要几分钟，
         # 这里保留同样的"慢慢偏出去"的节奏，否则玩家还没看清链路就断了。
         satbus.REGISTRY.tick(0.5 * config.SIM_SPEED * 0.25)
+        # 占领判定必须跟着三舱物理状态走：安全模式被关掉、姿态真的偏出去之后
+        # 才开始计保持时间，运营方一修复就立刻失守。
+        try:
+            satcapture.REGISTRY.refresh()
+        except Exception:
+            pass
         await asyncio.sleep(0.5)
 
 
@@ -439,6 +446,9 @@ async def refresh_events() -> None:
 async def lifespan(app: FastAPI):
     global DB, PROXY, TARGETS
     DB = init_db()
+    satcapture.REGISTRY.bind_db(lambda: DB)
+    satcapture.REGISTRY.bind_event_hook(add_event)
+    satcapture.REGISTRY.load()
     ORBITS.update({key: ConstellationEngine(key) for key in config.ORBIT_DEFS})
     refresh_state()
     update_events()
@@ -528,6 +538,13 @@ class ProbeIn(BaseModel):
     satellite: str
 
 
+class CaptureClaimIn(BaseModel):
+    token: str
+    satellite: str
+    comms_key: str
+    adcs_key: str
+
+
 def team_by_token(token: str):
     assert DB is not None
     return DB.execute("SELECT * FROM teams WHERE token=?", (token,)).fetchone()
@@ -550,7 +567,8 @@ def total_score(team_id: int) -> int:
     bus_row = DB.execute(
         "SELECT COALESCE(SUM(points),0) AS s FROM bus_progress WHERE team_id=?", (team_id,)
     ).fetchone()
-    return int(row["s"]) + int(bus_row["s"])
+    # 控制度是持续积分，和一次性解题分并列计入总分。
+    return int(row["s"]) + int(bus_row["s"]) + satcapture.REGISTRY.total_points(team_id)
 
 
 def award_bus_stage(team_id: int, sat_id: str, stage: str, points: int) -> None:
@@ -757,8 +775,53 @@ async def bus_reset(body: ResetIn):
         return JSONResponse(status_code=401, content={"error": "invalid token"})
     slug = challenge_getter(team["id"])
     satbus.REGISTRY.reset(team["id"], slug)
+    # 地面干预会把总线凭据全部清掉：正在保持的占领必须立刻失守。
+    satcapture.REGISTRY.release(team["id"], slug, "ground intervention: bus reset")
     add_event("bus_reset", f"team#{team['id']} reset ADCS on {slug}")
     return {"ok": True, "module": satbus.REGISTRY.get(team["id"], slug).summary()}
+
+
+@app.get("/api/capture")
+async def capture_status(token: str, satellite: str | None = None):
+    """占领态势：三条件逐项回执、保持时长、控制度积分与失守事件。"""
+    assert DB is not None
+    team = team_by_token(token)
+    if team is None:
+        return JSONResponse(status_code=401, content={"error": "invalid token"})
+    if satellite and satellite not in REGISTRY:
+        return JSONResponse(status_code=400, content={"error": "unknown_satellite"})
+    return satcapture.REGISTRY.status(team["id"], satellite)
+
+
+@app.post("/api/capture/claim")
+async def capture_claim(body: CaptureClaimIn):
+    """宣告控制：当场重放两把总线凭据，并检查排他性与任务后果。"""
+    assert DB is not None
+    team = team_by_token(body.token)
+    if team is None:
+        return JSONResponse(status_code=401, content={"error": "invalid token"})
+    if body.satellite not in discovered_ids(team["id"]):
+        return JSONResponse(
+            status_code=403,
+            content={"error": "satellite_not_identified",
+                     "detail": "没识别出来的星不能宣告占领"},
+        )
+    result = satcapture.REGISTRY.claim(
+        team["id"], body.satellite, body.comms_key, body.adcs_key
+    )
+    if not result.get("ok"):
+        return JSONResponse(status_code=409, content=result)
+    return result
+
+
+@app.post("/api/capture/release")
+async def capture_release(body: ProbeIn):
+    """主动放弃一颗星的控制权（演练用），冻结积分。"""
+    assert DB is not None
+    team = team_by_token(body.token)
+    if team is None:
+        return JSONResponse(status_code=401, content={"error": "invalid token"})
+    return satcapture.REGISTRY.release(team["id"], body.satellite, "voluntary release")
 
 
 @app.post("/api/probe")
@@ -1143,6 +1206,8 @@ async def reset(body: ResetIn):
         PROXY.clear_checkpoint(team["id"], slug)
     if TARGETS is not None:
         TARGETS.invalidate(team["id"], slug)
+    satcapture.REGISTRY.release(team["id"], slug, "challenge reset")
+    satbus.REGISTRY.reset(team["id"], slug)
     add_event("reset", f"team#{team['id']} reset {slug}")
     return {"ok": True, "message": f"new flag issued for {slug}, old flag invalidated"}
 
@@ -1195,6 +1260,7 @@ async def state(token: str):
         "submissions": submissions,
         "events": [dict(e) for e in events],
         "discovered_ids": sorted(seen),
+        "capture": satcapture.REGISTRY.status(team["id"]),
     }
 
 
@@ -1208,9 +1274,11 @@ async def teacher_export():
         "team_id", "team_name", "challenge", "title", "orbit", "family", "solved", "score",
         "hint_used", "submissions", "correct_submissions",
         "comms_owned", "adcs_owned", "bus_bonus", "team_total", "created_at",
+        "captured", "held_seconds", "lost_count", "capture_points",
     ])
     for team in DB.execute("SELECT * FROM teams ORDER BY id").fetchall():
         total = total_score(team["id"])
+        capture_rows = satcapture.REGISTRY.status(team["id"])["satellites"]
         for item in ORDERED:
             progress = progress_row(team["id"], item["slug"])
             stats = DB.execute(
@@ -1233,6 +1301,17 @@ async def teacher_export():
                 int("comms" in bus_rows), int("adcs" in bus_rows),
                 sum(int(v) for v in bus_rows.values()),
                 total, team["created_at"],
+                int(any(r["sat_id"] == item["slug"] and r["state"] == "CAPTURED"
+                        for r in capture_rows)),
+                round(sum(float(r["held_seconds"])
+                          for r in capture_rows
+                          if r["sat_id"] == item["slug"]), 1),
+                sum(int(r["lost_count"])
+                    for r in capture_rows
+                    if r["sat_id"] == item["slug"]),
+                sum(int(r["points"])
+                    for r in capture_rows
+                    if r["sat_id"] == item["slug"]),
             ])
     return Response(
         content="\ufeff" + buf.getvalue(),
@@ -1265,6 +1344,7 @@ async def teacher_summary():
     return {
         "teams": teams, "handovers": handovers,
         "challenges": len(ORDERED), "orbits": per_orbit, "families": per_family,
+        "capture": satcapture.REGISTRY.global_status(),
     }
 
 
