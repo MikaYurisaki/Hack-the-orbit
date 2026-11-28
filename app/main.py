@@ -627,6 +627,9 @@ async def health():
         "satellite": STATE["current"].get("satellite"),
         "disk_free_mb": free_mb,
         "storage_ok": free_mb > 200,
+        # 磁盘水位分级：同机邻居日志暴涨时，演示前能一眼看出风险。
+        # critical 时建队/判分随时可能 503，需要立刻腾空间而不是开演示。
+        "disk_level": "critical" if free_mb < 512 else ("warn" if free_mb < 2048 else "ok"),
         "satos": await satnet.SATNET.stats(),
     }
 
@@ -1284,6 +1287,35 @@ async def state(token: str):
         "capture": satcapture.REGISTRY.status(team["id"]),
         "blue": satblue.REGISTRY.status(team["id"]),
     }
+
+
+@app.post("/api/ops/cleanup-test-teams")
+async def cleanup_test_teams(request: Request):
+    """运维：回收回归/体检产生的临时队伍，释放代理端口池。
+
+    只接受回环调用（选手从公网进来会被拒），且只删带测试前缀的队伍，
+    admin 与正式演示账号不受影响。服务重启后旧监听不会自动关闭，
+    清理后需重启一次服务才能真正释放端口。
+    """
+    assert DB is not None
+    client = request.client.host if request.client else ""
+    if not client.startswith("127."):
+        return JSONResponse(status_code=403, content={"error": "ops only"})
+    prefixes = ("preflight-", "regression", "auth-", "bus-chain-test", "contact-",
+                "satos-", "handover-test", "cap-", "blue-", "demo-walk-",
+                "ui-cap-", "diag-", "ui-")
+    rows = DB.execute("SELECT id,name FROM teams").fetchall()
+    victims = [r["id"] for r in rows
+               if any(r["name"].startswith(p) for p in prefixes)]
+    if victims:
+        ph = ",".join("?" * len(victims))
+        for table in ("submissions", "progress", "discovery",
+                      "bus_progress", "capture_state", "capture_events"):
+            DB.execute(f"DELETE FROM {table} WHERE team_id IN ({ph})", victims)
+        DB.execute(f"DELETE FROM teams WHERE id IN ({ph})", victims)
+        DB.commit()
+    return {"ok": True, "removed": len(victims),
+            "restart_needed": bool(victims)}
 
 
 @app.get("/api/teacher/export.csv")

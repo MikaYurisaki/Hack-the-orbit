@@ -520,9 +520,10 @@ function rebuildBridgeISLEdges() {
 function bridgeRoute(view) {
   const src = view.satellite_id;
   const dst = selectedSlug;
+  // 目标星就是接入星时是本地直连，0 跳；必须先判，不能被侦察历史路径覆盖。
+  if (src && dst && src === dst) return [src];
   if (probeRoute.length && probeRoute.includes(src) && probeRoute.includes(dst)) return probeRoute;
   if (!src || !dst || !bridgePositions.has(src) || !bridgePositions.has(dst)) return [];
-  if (src === dst) return [src];
   const maxKm = (topology && topology.max_range_km) || 6800;
   const adj = new Map();
   for (const id of bridgePositions.keys()) adj.set(id, []);
@@ -2054,8 +2055,11 @@ function updateUplink(view) {
 function updateLinkUI() {
   const view = effectiveMetrics();
   const visible = !!view.visible;
-  // 接入路径是地面段自己算出来的路由，不依赖"目标星是否被侦察过"。
-  const knownRoute = probeRoute.length ? probeRoute : (view.route || []);
+  // 链路条显示的是"当前上行"：以服务端实时算出的 route 为准。
+  // probeRoute 是侦察时沿 ISL 回传的历史路径，只能兜底——否则锁定目标星
+  // 恰好就是接入星（0 跳直连）时，会错误显示成侦察时的多跳中继，因果对不上。
+  const knownRoute = (view.route && view.route.length) ? view.route
+    : (probeRoute.length ? probeRoute : []);
   const badge = $("link-badge");
   const status0 = linkStatusOf(view);
   badge.textContent = status0.text;
