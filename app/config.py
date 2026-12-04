@@ -49,6 +49,34 @@ if BLUE_MODE == "hard":
     BLUE_CONTAIN_SEC = float(os.environ.get("RANGE_BLUE_HARD_CONTAIN_SEC", "8"))
     BLUE_RECOVER_SEC = float(os.environ.get("RANGE_BLUE_HARD_RECOVER_SEC", "16"))
 
+# 交付形态：同一套仿真内核的两种产品形态，切换只靠环境变量。
+# ctf   = 公开免费版，只保留侦察/解题/判分；不跑占领与蓝军，也不暴露教师端。
+# range = 授权专业版，打开占领状态机、蓝军 FDIR 与教师端（默认，保证既有演示不变）。
+EDITION = os.environ.get("RANGE_EDITION", "range").strip().lower()
+if EDITION not in ("ctf", "range"):
+    EDITION = "range"
+
+EDITION_FEATURES: dict[str, dict] = {
+    "ctf": {
+        "label": "CTF 公开版",
+        "capture": False,
+        "blue": False,
+        "teacher": False,
+    },
+    "range": {
+        "label": "演练专业版",
+        "capture": True,
+        "blue": True,
+        "teacher": True,
+    },
+}
+
+
+def edition_feature(name: str) -> bool:
+    """某个能力在当前交付形态下是否开放。"""
+    return bool(EDITION_FEATURES[EDITION].get(name, False))
+
+
 SPEED_OF_LIGHT_KM_S = 299792.458
 EARTH_RADIUS_KM = 6378.137
 EARTH_MU_KM3_S2 = 398600.4418

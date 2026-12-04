@@ -38,8 +38,24 @@ let pointerDown = null;
 // 已在本次会话里自动探测过的星，避免定时刷新反复发探测包
 const autoProbed = new Set();
 let toastTimer = 0;
+let editionInfo = null;
 
 const $ = (id) => document.getElementById(id);
+
+/* 交付形态：CTF 公开版只解题，演练专业版才跑占领/蓝军/教师端。
+   形态由服务端下发，前端不自己猜，避免切了环境变量还看到旧面板。 */
+function applyEdition(data) {
+  if (!data || !data.edition) return;
+  editionInfo = data;
+  document.body.dataset.edition = data.edition;
+  const badge = $("edition-badge");
+  if (badge) {
+    badge.textContent = data.edition_label || data.edition;
+    badge.title = data.features && data.features.capture
+      ? "占领 / 蓝军 / 教师端已启用"
+      : "公开 CTF 形态 · 仅侦察与解题判分";
+  }
+}
 
 /* 队伍信息落 localStorage：换标签页、重开浏览器都不该丢掉身份。
    旧版本存在 sessionStorage 里，这里顺手迁移一次。 */
@@ -2788,6 +2804,11 @@ function renderCapture() {
 }
 
 async function refreshCapture() {
+  if (editionInfo && !editionInfo.features.capture) {
+    captureInfo = null;
+    renderCapture();
+    return;
+  }
   if (!team || !selectedSlug) {
     captureInfo = null;
     renderCapture();
@@ -2844,6 +2865,7 @@ async function refreshState() {
   }
   try {
     const data = await api(`/api/state?token=${encodeURIComponent(team.token)}`);
+    applyEdition(data);
     const t = data.team;
     team.active_challenge = t.active_challenge;
     team.score = t.score;
@@ -2904,6 +2926,7 @@ async function refreshState() {
 }
 
 async function loadTeacherSummary() {
+  if (editionInfo && !editionInfo.features.teacher) return;
   try {
     const d = await api("/api/teacher/summary");
     const solved = Object.values(d.orbits || {}).reduce((a, o) => a + (o.solved || 0), 0);
@@ -3067,6 +3090,8 @@ if (savedTeam) {
 }
 
 connectWS();
+// 形态必须在首轮轮询前落定，否则 CTF 版会先闪一下占领面板再被隐藏。
+api("/api/health").then(applyEdition).catch(() => {});
 loadTeacherSummary();
 setInterval(refreshState, 8000);
 setInterval(refreshCapture, 2000);

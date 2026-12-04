@@ -97,6 +97,10 @@ select.compact { width: auto; padding: 6px 10px; font-family: var(--font-tech); 
 }
 .badge.up { color: var(--green); border-color: rgba(99, 240, 168, .45); box-shadow: inset 0 0 14px rgba(99, 240, 168, .12); }
 .badge.down { color: var(--red); border-color: rgba(255, 90, 118, .5); }
+#edition-badge { color: var(--cyan); border-color: rgba(87, 226, 255, .38); background: rgba(0, 40, 56, .72); }
+body[data-edition="ctf"] #edition-badge { color: var(--amber); border-color: rgba(255, 180, 84, .45); background: rgba(48, 30, 6, .72); }
+body[data-edition="ctf"] #capture-panel { display: none !important; }
+body[data-edition="ctf"] #bridge-blue { display: none; }
 
 /* ================= 视图 ================= */
 .view { display: none; padding: 18px 26px 26px; max-width: 1700px; margin: 0 auto; }

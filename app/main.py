@@ -410,16 +410,18 @@ async def tick() -> None:
         satbus.REGISTRY.tick(0.5 * config.SIM_SPEED * 0.25)
         # 蓝军在占领判定之前行动：FDIR 遏制/复位会改变排他性与三舱状态，
         # 红队必须持续维持控制，而不是打穿一次就永久标记。
-        try:
-            satblue.REGISTRY.tick()
-        except Exception:
-            pass
+        if config.edition_feature("blue"):
+            try:
+                satblue.REGISTRY.tick()
+            except Exception:
+                pass
         # 占领判定必须跟着三舱物理状态走：安全模式被关掉、姿态真的偏出去之后
         # 才开始计保持时间，运营方一修复就立刻失守。
-        try:
-            satcapture.REGISTRY.refresh()
-        except Exception:
-            pass
+        if config.edition_feature("capture"):
+            try:
+                satcapture.REGISTRY.refresh()
+            except Exception:
+                pass
         await asyncio.sleep(0.5)
 
 
@@ -558,6 +560,25 @@ def team_by_token(token: str):
     return DB.execute("SELECT * FROM teams WHERE token=?", (token,)).fetchone()
 
 
+def edition_guard(feature: str):
+    """当前形态没有这个能力时返回 404，前端不会误以为接口坏了。"""
+    if config.edition_feature(feature):
+        return None
+    return JSONResponse(
+        status_code=404,
+        content={"error": "feature_disabled", "edition": config.EDITION,
+                 "feature": feature},
+    )
+
+
+def edition_payload() -> dict:
+    return {
+        "edition": config.EDITION,
+        "edition_label": config.EDITION_FEATURES[config.EDITION]["label"],
+        "features": dict(config.EDITION_FEATURES[config.EDITION]),
+    }
+
+
 def progress_row(team_id: int, slug: str):
     assert DB is not None
     item = REGISTRY.get(slug)
@@ -576,7 +597,10 @@ def total_score(team_id: int) -> int:
         "SELECT COALESCE(SUM(points),0) AS s FROM bus_progress WHERE team_id=?", (team_id,)
     ).fetchone()
     # 控制度是持续积分，和一次性解题分并列计入总分。
-    return int(row["s"]) + int(bus_row["s"]) + satcapture.REGISTRY.total_points(team_id)
+    # CTF 公开版没有占领玩法，切换形态后也不把历史占领分带进公开榜。
+    capture_points = (satcapture.REGISTRY.total_points(team_id)
+                      if config.edition_feature("capture") else 0)
+    return int(row["s"]) + int(bus_row["s"]) + capture_points
 
 
 def award_bus_stage(team_id: int, sat_id: str, stage: str, points: int) -> None:
@@ -616,6 +640,7 @@ async def health():
     free_mb = usage.free // (1024 * 1024)
     return {
         "ok": True,
+        **edition_payload(),
         "active_orbit": ACTIVE_ORBIT,
         "orbits": list(config.ORBIT_DEFS),
         "satellites": {k: len(config.CONSTELLATIONS[k]) for k in config.ORBIT_DEFS},
@@ -796,6 +821,9 @@ async def bus_reset(body: ResetIn):
 @app.get("/api/capture")
 async def capture_status(token: str, satellite: str | None = None):
     """占领态势：三条件逐项回执、保持时长、控制度积分与失守事件。"""
+    blocked = edition_guard("capture")
+    if blocked:
+        return blocked
     assert DB is not None
     team = team_by_token(token)
     if team is None:
@@ -808,6 +836,9 @@ async def capture_status(token: str, satellite: str | None = None):
 @app.post("/api/capture/claim")
 async def capture_claim(body: CaptureClaimIn):
     """宣告控制：当场重放两把总线凭据，并检查排他性与任务后果。"""
+    blocked = edition_guard("capture")
+    if blocked:
+        return blocked
     assert DB is not None
     team = team_by_token(body.token)
     if team is None:
@@ -829,6 +860,9 @@ async def capture_claim(body: CaptureClaimIn):
 @app.post("/api/capture/release")
 async def capture_release(body: ProbeIn):
     """主动放弃一颗星的控制权（演练用），冻结积分。"""
+    blocked = edition_guard("capture")
+    if blocked:
+        return blocked
     assert DB is not None
     team = team_by_token(body.token)
     if team is None:
@@ -839,6 +873,9 @@ async def capture_release(body: ProbeIn):
 @app.get("/api/blue")
 async def blue_status(token: str, satellite: str | None = None):
     """蓝军态势：威胁等级、FDIR 动作与下一响应窗口。"""
+    blocked = edition_guard("blue")
+    if blocked:
+        return blocked
     assert DB is not None
     team = team_by_token(token)
     if team is None:
@@ -1265,6 +1302,7 @@ async def state(token: str):
             })
     events = DB.execute("SELECT ts,type,payload FROM events ORDER BY id DESC LIMIT 20").fetchall()
     return {
+        **edition_payload(),
         "team": {
             "id": team["id"], "name": team["name"], "port": team["port"],
             "score": total_score(team["id"]),
@@ -1284,8 +1322,10 @@ async def state(token: str):
         "submissions": submissions,
         "events": [dict(e) for e in events],
         "discovered_ids": sorted(seen),
-        "capture": satcapture.REGISTRY.status(team["id"]),
-        "blue": satblue.REGISTRY.status(team["id"]),
+        "capture": (satcapture.REGISTRY.status(team["id"])
+                    if config.edition_feature("capture") else None),
+        "blue": (satblue.REGISTRY.status(team["id"])
+                 if config.edition_feature("blue") else None),
     }
 
 
@@ -1321,6 +1361,9 @@ async def cleanup_test_teams(request: Request):
 @app.get("/api/teacher/export.csv")
 async def teacher_export():
     """教师端成绩导出。UTF-8 BOM 保证 Excel 直接打开不乱码。"""
+    blocked = edition_guard("teacher")
+    if blocked:
+        return blocked
     assert DB is not None
     buf = io.StringIO()
     writer = csv.writer(buf)
@@ -1376,6 +1419,9 @@ async def teacher_export():
 
 @app.get("/api/teacher/summary")
 async def teacher_summary():
+    blocked = edition_guard("teacher")
+    if blocked:
+        return blocked
     assert DB is not None
     teams = DB.execute("SELECT COUNT(*) AS n FROM teams").fetchone()["n"]
     handovers = DB.execute(

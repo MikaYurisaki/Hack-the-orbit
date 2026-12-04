@@ -72,7 +72,8 @@ def main() -> None:
     if level == "warn":
         warn("磁盘偏低，演示前建议清理历史日志", f"{free} MB")
 
-    # 3. 闸门与蓝军
+    # 3. 形态、闸门与蓝军
+    check(h.get("edition") == "range", "演练专业版形态", str(h.get("edition")))
     check(h.get("contact_gate") is True, "接触窗口闸门开启")
     check(h.get("blue_mode") in ("active", "hard"), "蓝军 active", str(h.get("blue_mode")))
     satos = h.get("satos") or {}
