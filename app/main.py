@@ -30,6 +30,7 @@ from . import challenges, config, satnet
 from .challenges import DEFAULT_BY_FAMILY, ORDERED, REGISTRY, resolve
 from .link_proxy import LinkProxy
 from .orbit import ConstellationEngine, universe_probe, universe_snapshot
+from .orbit import _echo_aos, _los_in_sec
 from .target import TargetService, flag_path
 
 DB: sqlite3.Connection | None = None
@@ -682,6 +683,53 @@ def _link_payload(base: dict, token: str | None = None, scope: str = "") -> dict
                 }
             return payload
     return {**base, **STATE["events"].get(ACTIVE_ORBIT, {})}
+
+
+_CONTACT_CACHE: dict[str, tuple[float, dict]] = {}
+
+
+@app.get("/api/contact")
+async def contact(sat: str):
+    """目标星的直连窗口：现在能不能直连、还能撑多久、下次 AOS 还有多久。
+
+    必须按卫星逐颗算，不能拿"当前接入星"的 AOS 顶替：锁定 G02 和锁定
+    L01-01 的窗口完全不是一回事。GEO 恒定可见，`los_in_sec=None` 表示
+    预测范围内不会失联，前端据此显示"恒定可见"。
+    """
+    item = REGISTRY.get(sat)
+    if item is None:
+        return JSONResponse(status_code=400, content={"error": "unknown_satellite"})
+    orbit = item["orbit"]
+    engine = ORBITS.get(orbit)
+    if engine is None:
+        return JSONResponse(status_code=503, content={"error": "orbit_engine_unavailable"})
+    # LEO 一个过境只有几分钟，缓存长了倒计时就对不上；GEO 几何几乎不变。
+    ttl = {"leo": 4.0, "meo": 15.0, "geo": 60.0}.get(orbit, 8.0)
+    hit = _CONTACT_CACHE.get(sat)
+    if hit and time.monotonic() - hit[0] < ttl:
+        return hit[1]
+    idx = engine.index_by_id.get(sat)
+    if idx is None:
+        return JSONResponse(status_code=400, content={"error": "unknown_satellite"})
+    now = engine.sim_now()
+    member = engine.members[idx]
+    m = member.metrics(now)
+    visible = bool(m.visible)
+    elev = float(m.elevation_deg)
+    data = {
+        "satellite": sat,
+        "orbit": orbit,
+        "ts": now.isoformat(),
+        "direct": visible,
+        "elevation_deg": round(elev, 2),
+        "min_elev_deg": round(float(member.min_elev), 2),
+        "los_in_sec": _los_in_sec(engine, idx, now) if visible else None,
+        "aos_in_sec": None if visible else _echo_aos(engine, idx, now, elev),
+        # 倒计时按仿真时间走：课堂演示常用 2~3 倍速，前端不按倍率换算就会跳秒。
+        "sim_speed": config.SIM_SPEED,
+    }
+    _CONTACT_CACHE[sat] = (time.monotonic(), data)
+    return data
 
 
 @app.get("/api/link")

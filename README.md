@@ -173,6 +173,7 @@ RANGE_SIM_START_ISO=2026-11-23T01:30:00Z \
 | GET | `/api/orbits` | 三轨道同屏数据 |
 | GET | `/api/topology?orbit=all` | 三轨道混合星座拓扑（含跨轨道 ISL）；也可指定单一轨道 |
 | GET | `/api/universe` | 20 星快照、三层覆盖圈与直连统计 |
+| GET | `/api/contact?sat=G02` | 单星直连窗口：是否直连、`los_in_sec`（还能撑多久）、`aos_in_sec`（下次进场）与仿真倍速；GEO 无 LOS 返回 `null` |
 | POST | `/api/orbit` | 切换当前链路轨道 |
 | POST | `/api/probe` | 向已知卫星发探针，回传多跳邻居与 ISL 链路 |
 | GET | `/api/bus?token=...&sat=...` | 该星三舱攻击链状态、姿态遥测与阶段得分 |

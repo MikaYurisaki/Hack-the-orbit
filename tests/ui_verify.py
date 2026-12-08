@@ -79,7 +79,7 @@ async def main():
         health = json.loads(urllib.request.urlopen(BASE + "/api/health", timeout=5).read())
         check("服务端形态为 range", health.get("edition") == "range", health.get("edition"))
         ver = await evaluate("document.querySelector('script[type=module]').src")
-        check("静态资源为 v=8j", "v=8j" in str(ver), ver)
+        check("静态资源为 v=8k", "v=8k" in str(ver), ver)
 
         # --- 1. 形态徽标可点 + 预览切换 ---
         badge_tag = await evaluate("document.getElementById('edition-badge').tagName")
@@ -87,7 +87,7 @@ async def main():
         label0 = await evaluate("document.getElementById('edition-badge').textContent")
         check("初始标签为演练专业版", "演练" in str(label0), label0)
         hidden0 = await evaluate("getComputedStyle(document.querySelector('.submit-row')).display")
-        check("演练版隐藏 flag 提交框", hidden0 == "none", hidden0)
+        check("演练版也显示 flag 提交框（不因形态隐藏）", hidden0 != "none", hidden0)
         console0 = await evaluate("getComputedStyle(document.getElementById('console-input-row')).display")
         check("演练版显示 CONSOLE 命令输入", console0 != "none", console0)
 
@@ -135,14 +135,74 @@ async def main():
             exists = await evaluate(f"!!document.getElementById('{eid}')")
             check(f"告警弹窗元素存在 {eid}", exists is True, exists)
         # 从服务端拉源码，确认 checkLinkAlert 已挂进 updateLinkUI 且两种分支都在
-        src = urllib.request.urlopen(BASE + "/static/app.js?v=8j", timeout=5).read().decode("utf-8", "replace")
+        src = urllib.request.urlopen(BASE + "/static/app.js?v=8k", timeout=5).read().decode("utf-8", "replace")
         check("链路告警函数已定义", "function checkLinkAlert(view)" in src)
         check("告警挂进 updateLinkUI", "checkLinkAlert(view);" in src)
         check("含卫星不可达分支", "卫星已离开通信范围" in src)
         check("含星间中继分支", "直连不可达，正在经星间链路传输" in src)
         check("告警已做去重", "lastLinkEventKey" in src)
 
-        # --- 4. 控制台无 JS 报错 ---
+        # --- 4. 直连窗口倒计时：锁星后必须给出"还能打多久" ---
+        def post_json(path, body):
+            req = urllib.request.Request(
+                BASE + path, data=json.dumps(body).encode(),
+                headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return r.status, json.loads(r.read().decode())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read().decode() or "{}")
+
+        code, reg = post_json("/api/register", {"name": "ui-cap-timer", "password": "demo1234"})
+        if code == 409:
+            code, reg = post_json("/api/login", {"name": "ui-cap-timer", "password": "demo1234"})
+        token = reg.get("token")
+        check("为倒计时检查建立队伍", bool(token), reg.get("name"))
+        store = json.dumps({
+            "id": reg.get("id"), "name": reg.get("name"), "token": token,
+            "proxy_port": reg.get("proxy_port"),
+            "active_challenge": reg.get("active_challenge"), "score": 0, "cmd": "",
+        })
+        await evaluate("localStorage.setItem('orbit-team', %s)" % json.dumps(store))
+
+        g = json.loads(urllib.request.urlopen(BASE + "/api/contact?sat=G02", timeout=10).read())
+        check("GEO 直连且无 LOS（恒定可见）",
+              g.get("direct") is True and g.get("los_in_sec") is None, g)
+
+        await send("Page.navigate", {"url": BASE + "/?sat=G02#attack"})
+        await asyncio.sleep(7)
+        view = await evaluate("document.body.dataset.view")
+        check("深链直达攻击台", view == "attack", view)
+        t_hidden = await evaluate("document.getElementById('contact-timer').hidden")
+        check("锁定目标后显示直连窗口", t_hidden is False, t_hidden)
+        t_text = await evaluate("document.getElementById('ct-remain').textContent")
+        check("GEO 显示恒定可见", "恒定" in str(t_text), t_text)
+
+        # LEO 过境窗口只有几分钟，等一颗进场再验（最多等 90 秒）
+        leo = []
+        for _ in range(30):
+            uni = json.loads(urllib.request.urlopen(BASE + "/api/universe", timeout=10).read())
+            leo = [n["id"] for n in uni["nodes"] if n["orbit"] == "leo" and n["direct"]]
+            if leo:
+                break
+            await asyncio.sleep(3)
+        if leo:
+            ct = json.loads(urllib.request.urlopen(
+                BASE + f"/api/contact?sat={leo[0]}", timeout=10).read())
+            check("LEO 直连返回 LOS 秒数",
+                  isinstance(ct.get("los_in_sec"), (int, float)), ct)
+            await send("Page.navigate", {"url": BASE + f"/?sat={leo[0]}#attack"})
+            await asyncio.sleep(7)
+            t2 = await evaluate("document.getElementById('ct-remain').textContent")
+            check("LEO 倒计时为 mm:ss", ":" in str(t2), t2)
+            s2 = await evaluate("document.getElementById('ct-sub').textContent")
+            check("LEO 提示后失去直连", "失去直连" in str(s2), s2)
+            toast2 = await evaluate("document.getElementById('toast').hidden")
+            check("深链进攻击台不弹未锁定警告", toast2 is True, toast2)
+        else:
+            print("SKIP 此刻没有直连 LEO，过境倒计时跳过（换一个仿真时刻可复验）")
+
+        # --- 5. 控制台无 JS 报错 ---
         errs = await evaluate("(window.__uierr||[]).length")
         check("无捕获到的 JS 异常", (errs or 0) == 0, errs)
 

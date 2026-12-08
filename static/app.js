@@ -28,6 +28,13 @@ let lastRouteKey = null;
 let lastTopologyOrbit = null;
 let defaultChallengeSynced = false;
 let selectedSlug = null;
+// setView 会把 hash 改成当前视图，深链带的 #attack 必须在这里先记下来，
+// 否则启动时那次"降级到指挥中心"的 setView 会把意图覆盖掉。
+const BOOT_HASH = location.hash;
+const BOOT_DEEP_SAT = new URLSearchParams(location.search).get("sat");
+// 深链要进攻击台但目标还没选出来：这中间不要弹"未锁定目标"的警告，
+// 否则用户按链接进来先吃一条自己没法处理的提示。
+let pendingDeepAttack = BOOT_HASH === "#attack" && !!BOOT_DEEP_SAT;
 let pendingFlySlug = null;
 let pendingSlug = null;
 let ncCmd = "";
@@ -258,13 +265,15 @@ function setView(name) {
   // 就不该看到一个空白的攻击台，也不该能从这里绕过识别流程。
   if (name === "attack" && !selectedSlug) {
     name = "bridge";
-    if (document.body.dataset.view !== "bridge") {
+    if (!pendingDeepAttack && document.body.dataset.view !== "bridge") {
       toast("未锁定目标：先在指挥中心识别并点选一颗卫星", "warn");
     }
   }
   const prev = document.body.dataset.view;
   if (prev === "welcome" && name !== "welcome") saveWelcomeCam();
   document.body.dataset.view = name;
+  if (name === "attack") refreshContact();
+  else renderContactTimer();
   document.querySelectorAll(".nav-tab").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === name);
   });
@@ -1113,6 +1122,8 @@ async function autoProbeVisible() {
 function pickSatellite(slug, options = {}) {
   if (!slug) return;
   selectedSlug = slug;
+  resetContact();
+  refreshContact();
   renderSelectedCard();
   updateIntel();
   if (options.fly) startFlight(slug);
@@ -1122,6 +1133,7 @@ function clearSelection() {
   selectedSlug = null;
   probeRoute = [];
   probeLinks = [];
+  resetContact();
   renderSelectedCard();
   updateIntel();
   // 特写状态下关闭卡片 = 退回全景
@@ -1298,6 +1310,7 @@ async function setChallengeTo(slug) {
 }
 
 async function engageSelected() {
+  pendingDeepAttack = false;
   const slug = selectedSlug;
   if (!slug) return toast("先在星图上点选一颗卫星", "warn");
   if (!team) {
@@ -2191,6 +2204,80 @@ function checkLinkAlert(view) {
     meta: `路径 ${(view.route || []).join(" → ") || "--"} · ISL ${Number(view.isl_delay_ms || 0).toFixed(2)} ms · 单程合计 ${Number(view.total_one_way_ms || 0).toFixed(2)} ms`,
     okText: "继续操作",
   });
+}
+
+/* ---------------- 直连窗口倒计时 ----------------
+   锁星之后，选手最需要知道的是"这一分钟还打不打得了"。窗口按卫星逐颗
+   从服务端算（/api/contact）：LEO 一个过境几分钟，GEO 对西安恒定可见。
+   前端只按绝对时刻本地倒数，避免 5 秒轮询带来的跳秒。 */
+let contactDeadline = 0;     // 目标时刻（毫秒），0 表示没有倒计时
+let contactKind = "";        // los=直连剩余  aos=等待直连  steady=恒定可见
+let contactSat = "";
+let contactSpeed = 1;        // 仿真倍速：倒计时按仿真时间走，演示 3 倍速也不跳秒
+let contactBusy = false;
+
+function contactVisible() {
+  return document.body.dataset.view === "attack" && !!selectedSlug && !!team;
+}
+
+function resetContact() {
+  contactSat = "";
+  contactKind = "";
+  contactDeadline = 0;
+  renderContactTimer();
+}
+
+function renderContactTimer() {
+  const box = $("contact-timer");
+  if (!box) return;
+  if (!contactVisible() || !contactSat || contactSat !== selectedSlug || !contactKind) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const remain = contactKind === "steady"
+    ? Infinity
+    : Math.max(0, Math.round((contactDeadline - Date.now()) / 1000 * contactSpeed));
+  box.classList.toggle("is-down", contactKind !== "los" || remain === 0);
+  box.classList.toggle("is-warn", contactKind === "los" && remain > 0 && remain <= 60);
+  if (contactKind === "steady") {
+    $("ct-remain").textContent = "恒定可见";
+    $("ct-sub").textContent = "GEO · 无 LOS";
+    return;
+  }
+  const text = remain >= 3600
+    ? `${(remain / 3600).toFixed(1)}h`
+    : `${Math.floor(remain / 60)}:${String(remain % 60).padStart(2, "0")}`;
+  $("ct-remain").textContent = text;
+  $("ct-sub").textContent = contactKind === "los" ? "后失去直连" : "后恢复直连";
+}
+
+async function refreshContact() {
+  if (!contactVisible()) { renderContactTimer(); return; }
+  if (contactBusy) return;
+  contactBusy = true;
+  try {
+    const d = await api(`/api/contact?sat=${encodeURIComponent(selectedSlug)}`);
+    if (d.satellite !== selectedSlug) return;
+    contactSat = d.satellite;
+    contactSpeed = Number(d.sim_speed) > 0 ? Number(d.sim_speed) : 1;
+    const now = Date.now();
+    if (d.direct) {
+      contactKind = (typeof d.los_in_sec === "number") ? "los" : "steady";
+      // 服务端给的是仿真秒，换成本地墙钟截止时刻要除以倍速。
+      contactDeadline = contactKind === "los"
+        ? now + (d.los_in_sec * 1000) / contactSpeed : 0;
+    } else {
+      contactKind = (typeof d.aos_in_sec === "number") ? "aos" : "";
+      contactDeadline = contactKind === "aos"
+        ? now + (d.aos_in_sec * 1000) / contactSpeed : 0;
+    }
+  } catch (e) {
+    contactKind = "";
+  } finally {
+    contactBusy = false;
+    renderContactTimer();
+  }
 }
 
 function updateLinkUI() {
@@ -3214,7 +3301,7 @@ api("/api/challenges").then((list) => {
       }
       pickSatellite(deepLink);
       if (document.body.dataset.view === "welcome") flyToSlug(deepLink);
-      if (location.hash === "#attack") await engageSelected();
+      if (BOOT_HASH === "#attack") await engageSelected();
     };
     // 深链指向别的轨道时，等首轮加载落定再把那条链路切过来，参数才不会全是 --
     bootReady.then(() => {
@@ -3258,6 +3345,9 @@ setInterval(refreshCapture, 2000);
 setInterval(refreshBus, 5000);
 setInterval(refreshUniverse, 10000);
 setInterval(loadTeacherSummary, 15000);
+/* 直连窗口：5 秒问一次服务端（服务端按轨道缓存），1 秒本地跳数 */
+setInterval(refreshContact, 5000);
+setInterval(renderContactTimer, 1000);
 setInterval(() => api(`/api/track?orbit=${activeOrbit}`).then((d) => {
   track = d.track || [];
   updateTrackLine();

@@ -102,6 +102,39 @@ body[data-edition="ctf"] #edition-badge { color: var(--amber); border-color: rgb
 body[data-edition="ctf"] #capture-panel { display: none !important; }
 body[data-edition="ctf"] #bridge-blue { display: none; }
 
+/* 直连窗口倒计时：锁星之后常驻，提醒还有多久就不能直连。
+   链路真断时才弹大红窗，这里只做提前量，别让它抢镜。 */
+.contact-timer {
+  --cut: 10px;
+  display: flex; align-items: baseline; gap: 9px;
+  padding: 8px 14px; border: 1px solid transparent;
+  background: linear-gradient(170deg, rgba(12, 25, 39, .94), rgba(3, 9, 16, .97)) padding-box,
+              linear-gradient(150deg, rgba(99, 240, 168, .34), rgba(99, 240, 168, .05) 60%, rgba(99, 240, 168, .16)) border-box;
+  clip-path: polygon(0 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% 100%, var(--cut) 100%, 0 calc(100% - var(--cut)));
+  box-shadow: inset 0 0 22px rgba(99, 240, 168, .07);
+  font-family: var(--font-tech);
+  white-space: nowrap;
+}
+.contact-timer[hidden] { display: none; }
+.contact-timer .ct-k { font-size: 10px; letter-spacing: .18em; color: var(--muted); }
+.contact-timer b {
+  font-size: 19px; font-weight: 600; letter-spacing: .05em; color: var(--green);
+  font-variant-numeric: tabular-nums;
+}
+.contact-timer .ct-sub { font-size: 10.5px; letter-spacing: .1em; color: var(--muted); }
+.contact-timer.is-warn {
+  background: linear-gradient(170deg, rgba(38, 28, 8, .92), rgba(8, 6, 2, .97)) padding-box,
+              linear-gradient(150deg, rgba(255, 180, 84, .5), rgba(255, 180, 84, .06) 60%, rgba(255, 180, 84, .22)) border-box;
+  box-shadow: inset 0 0 24px rgba(255, 180, 84, .12);
+}
+.contact-timer.is-warn b { color: var(--amber); }
+.contact-timer.is-down {
+  background: linear-gradient(170deg, rgba(40, 10, 16, .92), rgba(10, 3, 6, .97)) padding-box,
+              linear-gradient(150deg, rgba(255, 90, 118, .5), rgba(255, 90, 118, .06) 60%, rgba(255, 90, 118, .22)) border-box;
+  box-shadow: inset 0 0 24px rgba(255, 90, 118, .12);
+}
+.contact-timer.is-down b { color: var(--red); }
+
 /* ================= 视图 ================= */
 .view { display: none; padding: 18px 26px 26px; max-width: 1700px; margin: 0 auto; }
 body[data-view="welcome"] #view-welcome { display: flex; flex-direction: column; min-height: calc(100vh - 58px); }
@@ -793,8 +826,6 @@ button { cursor: pointer; border: 1px solid transparent; }
 body[data-edition="ctf"] #edition-badge.edition-toggle:hover { border-color: rgba(255, 180, 84, .8); box-shadow: inset 0 0 16px rgba(255, 180, 84, .16); }
 
 /* 演练版走控制台上报载荷凭证，CTF 版保留提交框 */
-body[data-edition="range"] .ctf-only { display: none !important; }
-body[data-edition="ctf"] .range-only { display: none !important; }
 .console-hint { margin-top: 9px; font-size: 12.5px; color: var(--muted); line-height: 1.6; }
 .console-hint b { color: var(--cyan); font-family: var(--font-tech); }
 

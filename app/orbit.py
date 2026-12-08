@@ -451,6 +451,31 @@ def _echo_aos(engine: "ConstellationEngine", idx: int | None,
     return round(secs, 1)
 
 
+def _los_in_sec(engine: "ConstellationEngine", idx: int | None,
+                now: datetime, horizon_s: float = 1800.0,
+                step_s: float = 15.0) -> float | None:
+    """直连还能维持多久：向前步进仰角，找到真正跌破最低仰角的时刻。
+
+    不能用斜率外推：过顶点附近仰角变化率接近 0，外推会得出"永远可见"的
+    假结论，而实际上再过几分钟就出圈了。这里是真的往未来走一遍。
+    返回 None 表示在预测范围内一直可见（GEO 对西安就是这样）。
+    """
+    if idx is None:
+        return None
+    member = engine.members[idx]
+    elapsed = 0.0
+    probe = now
+    while elapsed < horizon_s:
+        probe += timedelta(seconds=step_s)
+        elapsed += step_s
+        try:
+            if not bool(member.metrics(probe).visible):
+                return round(elapsed, 1)
+        except Exception:
+            return None
+    return None
+
+
 def universe_snapshot(engines: dict[str, "ConstellationEngine"],
                       when: datetime | None = None) -> dict:
     """一次传播三轨道全部卫星，输出统一的混合星座快照。"""
