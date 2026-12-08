@@ -38,23 +38,72 @@ let pointerDown = null;
 // 已在本次会话里自动探测过的星，避免定时刷新反复发探测包
 const autoProbed = new Set();
 let toastTimer = 0;
-let editionInfo = null;
+let editionInfo = null;      // 服务端真实形态与能力（唯一可信，闸门以它为准）
+let serverEdition = null;    // 服务端下发的形态值
+let viewEdition = null;      // 前端演示预览形态，只影响界面，不改服务端能力
+let lastServerEdition = null; // 上一帧服务端形态，运维切了环境变量时预览自动归位
 
 const $ = (id) => document.getElementById(id);
 
+const EDITION_VIEW_KEY = "orbit-edition-view";
+const EDITION_LABEL = { ctf: "CTF 公开版", range: "演练专业版" };
+
 /* 交付形态：CTF 公开版只解题，演练专业版才跑占领/蓝军/教师端。
-   形态由服务端下发，前端不自己猜，避免切了环境变量还看到旧面板。 */
+   服务端形态是基线；徽标点击只切「界面预览」，方便现场对比两套形态，
+   不会改动服务端能力，也不影响判分与接口闸门。 */
+function renderEditionBadge() {
+  const badge = $("edition-badge");
+  if (!badge) return;
+  const isPreview = viewEdition !== serverEdition;
+  const label = EDITION_LABEL[viewEdition] || viewEdition || "···";
+  badge.textContent = label;
+  badge.title = isPreview
+    ? `界面预览中（真实服务端：${EDITION_LABEL[serverEdition] || serverEdition}）· 点击切回`
+    : (editionInfo && editionInfo.features && editionInfo.features.capture
+      ? "占领 / 蓝军 / 教师端已启用 · 点击预览 CTF 公开版界面"
+      : "公开 CTF 形态 · 仅侦察与解题判分 · 点击预览演练专业版界面");
+  badge.classList.toggle("previewing", !!isPreview);
+}
+
+function setViewEdition(next, announce = true) {
+  if (next !== "ctf" && next !== "range") return;
+  if (!serverEdition) return;
+  viewEdition = next;
+  document.body.dataset.edition = next;
+  try { localStorage.setItem(EDITION_VIEW_KEY, next); } catch (e) { /* 无痕模式忽略 */ }
+  renderEditionBadge();
+  if (announce) {
+    toast(next === serverEdition
+      ? `已切回服务端形态：${EDITION_LABEL[next]}`
+      : `界面预览：${EDITION_LABEL[next]}（仅切界面，服务端能力不变）`, "info");
+    log(`[形态] 前端预览 ${next}${next === serverEdition ? "" : ` · 服务端仍为 ${serverEdition}`}`);
+  }
+  // 面板显隐切换后，重新落一次实时数据，避免留下上一形态的残影
+  if (typeof refreshCapture === "function") refreshCapture();
+}
+
+function toggleEditionView() {
+  if (!serverEdition) return toast("形态尚未就绪，请稍候", "warn");
+  setViewEdition(viewEdition === "range" ? "ctf" : "range");
+}
+
 function applyEdition(data) {
   if (!data || !data.edition) return;
   editionInfo = data;
-  document.body.dataset.edition = data.edition;
-  const badge = $("edition-badge");
-  if (badge) {
-    badge.textContent = data.edition_label || data.edition;
-    badge.title = data.features && data.features.capture
-      ? "占领 / 蓝军 / 教师端已启用"
-      : "公开 CTF 形态 · 仅侦察与解题判分";
+  serverEdition = data.edition;
+  // 首次：沿用上次预览选择；服务端形态变化时（重启切了环境变量）以服务端为准。
+  const serverChanged = lastServerEdition !== null && lastServerEdition !== serverEdition;
+  if (!viewEdition || serverChanged) {
+    let saved = null;
+    try { saved = localStorage.getItem(EDITION_VIEW_KEY); } catch (e) { /* ignore */ }
+    viewEdition = (!serverChanged && (saved === "ctf" || saved === "range")) ? saved : serverEdition;
+    if (serverChanged) {
+      try { localStorage.setItem(EDITION_VIEW_KEY, serverEdition); } catch (e) { /* ignore */ }
+    }
   }
+  lastServerEdition = serverEdition;
+  document.body.dataset.edition = viewEdition;
+  renderEditionBadge();
 }
 
 /* 队伍信息落 localStorage：换标签页、重开浏览器都不该丢掉身份。
@@ -2068,8 +2117,85 @@ function updateUplink(view) {
   renderBus();
 }
 
+/* 链路事件告警：卫星脱离接触 / 直连转 ISL 中继。
+   只在攻击视图弹，且对同一状态去重——WebSocket 每帧都会来，不能反复打断选手。 */
+let lastLinkEventKey = null;
+let linkAlertOpen = false;
+let linkAlertTimer = 0;
+
+function openLinkAlert({ kind, kicker, title, body, meta, okText, onOk }) {
+  const box = $("link-alert");
+  if (!box || linkAlertOpen) return;
+  linkAlertOpen = true;
+  const card = box.querySelector(".link-alert-box");
+  card.dataset.kind = kind;
+  $("link-alert-kicker").textContent = kicker;
+  $("link-alert-title").textContent = title;
+  $("link-alert-body").innerHTML = body;
+  $("link-alert-meta").innerHTML = meta || "";
+  const ok = $("btn-link-alert-ok");
+  ok.textContent = okText || "知道了";
+  ok.onclick = () => {
+    closeLinkAlert();
+    if (typeof onOk === "function") onOk();
+  };
+  box.hidden = false;
+  requestAnimationFrame(() => box.classList.add("on"));
+  log(`[链路告警] ${title}`);
+}
+
+function closeLinkAlert() {
+  const box = $("link-alert");
+  if (!box) return;
+  box.classList.remove("on");
+  clearTimeout(linkAlertTimer);
+  linkAlertTimer = setTimeout(() => { box.hidden = true; linkAlertOpen = false; }, 180);
+}
+
+function checkLinkAlert(view) {
+  // 只有站在攻击台上、已经锁定目标时，链路变化才需要打断。
+  if (document.body.dataset.view !== "attack" || !team || !selectedSlug) return;
+  const up = uplinkState(view);
+  const label = view.target_satellite || view.target_satellite_id || selectedSlug;
+  if (!up.ok) {
+    const key = `lost:${selectedSlug}:${up.why}`;
+    if (key === lastLinkEventKey) return;
+    lastLinkEventKey = key;
+    const aos = view.next_satellite || view.next_handover;
+    const wait = aos ? `预计下一次可用接触：${fmtTime(view.next_handover || aos.ts)}` : "等待下一次 AOS 重新建立接触";
+    openLinkAlert({
+      kind: "danger",
+      kicker: "LINK LOST · 卫星已不可达",
+      title: "卫星已离开通信范围",
+      body: `目标 <b>${label}</b> 当前不可达（${up.why}）。<br>上行链路已关闭，终端无法继续发送数据；` +
+            `本次会话状态已保留，回到指挥中心等待接触恢复后可继续。`,
+      meta: `接入星 ${view.satellite_id || "--"} · ${wait}`,
+      okText: "返回指挥中心",
+      onOk: () => setView("bridge"),
+    });
+    return;
+  }
+  const st = linkStatusOf(view);
+  const isRelay = String(st.text).startsWith("RELAY");
+  if (!isRelay) { lastLinkEventKey = `up:${selectedSlug}`; return; }
+  const hops = Math.max(0, (view.route_hops || 0));
+  const key = `relay:${selectedSlug}:${hops}`;
+  if (key === lastLinkEventKey) return;
+  lastLinkEventKey = key;
+  openLinkAlert({
+    kind: "info",
+    kicker: "ISL RELAY · 星间链路接管",
+    title: "直连不可达，正在经星间链路传输",
+    body: `目标 <b>${label}</b> 不在地面站直连视距内，链路已自动切换为星间链路中继。<br>` +
+          `数据可以正常送达，但经过 <b>${hops} 跳</b>星间转发，传播时延与丢包都会明显增大。`,
+    meta: `路径 ${(view.route || []).join(" → ") || "--"} · ISL ${Number(view.isl_delay_ms || 0).toFixed(2)} ms · 单程合计 ${Number(view.total_one_way_ms || 0).toFixed(2)} ms`,
+    okText: "继续操作",
+  });
+}
+
 function updateLinkUI() {
   const view = effectiveMetrics();
+  checkLinkAlert(view);
   const visible = !!view.visible;
   // 链路条显示的是"当前上行"：以服务端实时算出的 route 为准。
   // probeRoute 是侦察时沿 ISL 回传的历史路径，只能兜底——否则锁定目标星
@@ -2702,20 +2828,50 @@ async function setChallenge() {
   } catch (e) { toast(`切换目标星失败：${e.message}`, "bad"); }
 }
 
-async function submitFlag() {
+/* 载荷凭证上报：CTF 表单与演练版 CONSOLE 命令共用同一条 /api/submit 链路。
+   服务端判分成功后 mark_payload() 会泄漏 comms 凭据，三舱才能往下打。 */
+async function submitCredential(value, source = "FORM") {
   if (!team) return toast("先登录再操作", "warn");
+  const flag = String(value || "").trim();
+  if (!flag) return toast("凭证为空：给出从载荷舱取回的凭证", "warn");
   try {
     const data = await api("/api/submit", {
       method: "POST",
       body: JSON.stringify({
         token: team.token,
-        flag: $("flag-input").value.trim(),
+        flag,
         challenge: $("challenge-select").value || (team && team.active_challenge),
       }),
     });
-    log(`提交结果：${data.message}`);
+    log(`[${source}] ${data.message}`);
+    toast(data.message, data.correct ? "ok" : "bad");
     await refreshState();
-  } catch (e) { log(`提交失败：${e.message}`); }
+  } catch (e) { log(`[${source}] 上报失败：${e.message}`); toast(`上报失败：${e.message}`, "bad"); }
+}
+
+async function submitFlag() {
+  return submitCredential($("flag-input") ? $("flag-input").value : "", "FORM");
+}
+
+/* 演练版 CONSOLE：CRED <凭证> 接管载荷舱，HELP 列出可用命令。
+   这里只做命令分发，真正判分在服务端，前端不预先校验凭证格式。 */
+function runConsoleCommand() {
+  const input = $("console-input");
+  if (!input) return;
+  const raw = (input.value || "").trim();
+  input.value = "";
+  if (!raw) return;
+  log(`ORBIT> ${raw}`);
+  const parts = raw.split(/\s+/);
+  const cmd = parts[0].toUpperCase();
+  if (cmd === "CRED" || cmd === "FLAG" || cmd === "SUBMIT") {
+    return submitCredential(parts.slice(1).join(" "), "CONSOLE");
+  }
+  if (cmd === "HELP" || cmd === "?") {
+    log("命令：CRED <凭证> 上报载荷舱凭证（接管三舱链路） · HELP 本帮助");
+    return;
+  }
+  toast(`未知命令 ${cmd} · 输入 HELP 查看`, "warn");
 }
 
 async function resetChallenge() {
@@ -2944,6 +3100,9 @@ $("team-name").addEventListener("keydown", (e) => { if (e.key === "Enter") $("te
 $("btn-set-challenge").addEventListener("click", setChallenge);
 $("btn-submit").addEventListener("click", submitFlag);
 $("btn-reset").addEventListener("click", resetChallenge);
+$("edition-badge").addEventListener("click", toggleEditionView);
+$("btn-console-send").addEventListener("click", runConsoleCommand);
+$("console-input").addEventListener("keydown", (e) => { if (e.key === "Enter") runConsoleCommand(); });
 $("btn-cap-claim").addEventListener("click", claimCapture);
 $("orbit-select").addEventListener("change", (e) => switchOrbit(e.target.value));
 $("challenge-select").addEventListener("change", (e) => updateChallengeDesc(e.target.value));
@@ -3031,7 +3190,8 @@ $("btn-copy-cmd").addEventListener("click", async () => {
     log(`复制失败，请手动选择命令：${text}`);
   }
 });
-$("flag-input").addEventListener("keydown", (e) => {
+const flagInputEl = $("flag-input");
+if (flagInputEl) flagInputEl.addEventListener("keydown", (e) => {
   if (e.key === "Enter") submitFlag();
 });
 

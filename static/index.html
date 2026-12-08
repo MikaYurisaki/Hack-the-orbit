@@ -6,7 +6,7 @@
 <title>HACK THE ORBIT // 卫星网络安全靶场</title>
 <link rel="preload" href="/static/fonts/Rajdhani-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/static/fonts/ChakraPetch-500.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/style.css?v=8i">
+<link rel="stylesheet" href="/static/style.css?v=8j">
 </head>
 <body data-view="welcome">
 <div class="fx-grid" aria-hidden="true"></div>
@@ -29,7 +29,7 @@
       <option value="meo">MEO</option>
       <option value="geo">GEO</option>
     </select>
-    <span id="edition-badge" class="badge">···</span>
+    <button id="edition-badge" class="badge edition-toggle" type="button" title="形态预览：点击切换 CTF 公开版 / 演练专业版">···</button>
     <span id="link-badge" class="badge">···</span>
   </div>
 </nav>
@@ -384,11 +384,12 @@
 
       <section class="panel step-panel submit-panel">
         <div class="step-body">
-          <h3>提交</h3>
-          <div class="submit-row">
+          <h3><span class="ctf-only">提交载荷凭证</span><span class="range-only">载荷舱接管</span></h3>
+          <div class="submit-row ctf-only">
             <input id="flag-input" placeholder="SATCTF{...}" autocomplete="off">
             <button id="btn-submit" class="btn-danger">提交</button>
           </div>
+          <div class="range-only console-hint">在右侧 CONSOLE 输入 <b>CRED &lt;凭证&gt;</b> 上报载荷舱凭证，接管三舱链路。</div>
           <div class="row" style="margin-top:10px">
             <button id="btn-reset" class="btn-outline">重置本星</button>
           </div>
@@ -402,6 +403,11 @@
         <div class="panel-head"><h2>CONSOLE</h2><span class="live-tag">LIVE</span></div>
         <div id="log"></div>
         <div id="events" class="event-feed"></div>
+        <div class="console-input-row" id="console-input-row">
+          <span class="console-prompt">ORBIT&gt;</span>
+          <input id="console-input" placeholder="CRED &lt;载荷凭证&gt; · HELP 查看命令" autocomplete="off" spellcheck="false">
+          <button id="btn-console-send" class="btn-outline">执行</button>
+        </div>
       </section>
 
       <section class="panel progress-panel">
@@ -414,6 +420,19 @@
 
 <div class="toast" id="toast" hidden></div>
 
+<!-- 链路事件告警：卫星脱离接触 / 直连转星间中继 -->
+<div class="link-alert" id="link-alert" hidden role="alertdialog" aria-modal="true" aria-labelledby="link-alert-title">
+  <div class="link-alert-box" data-kind="info">
+    <div class="link-alert-kicker" id="link-alert-kicker">LINK EVENT</div>
+    <h2 id="link-alert-title">链路状态变化</h2>
+    <div class="link-alert-body" id="link-alert-body"></div>
+    <div class="link-alert-meta" id="link-alert-meta"></div>
+    <div class="link-alert-actions">
+      <button id="btn-link-alert-ok" class="btn-danger">返回指挥中心</button>
+    </div>
+  </div>
+</div>
+
 <script type="importmap">
 {
   "imports": {
@@ -421,6 +440,6 @@
   }
 }
 </script>
-<script type="module" src="/static/app.js?v=8i"></script>
+<script type="module" src="/static/app.js?v=8j"></script>
 </body>
 </html>
