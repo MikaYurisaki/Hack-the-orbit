@@ -6,7 +6,7 @@
 <title>HACK THE ORBIT // 卫星网络安全靶场</title>
 <link rel="preload" href="/static/fonts/Rajdhani-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/static/fonts/ChakraPetch-500.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/style.css?v=8k">
+<link rel="stylesheet" href="/static/style.css?v=8l">
 </head>
 <body data-view="welcome">
 <div class="fx-grid" aria-hidden="true"></div>
@@ -380,10 +380,11 @@
         <div class="step-body">
           <h3>上行</h3>
           <div class="code-block" id="uplink-block">
-            <div class="code-bar"><span>TERMINAL</span><button id="btn-copy-cmd" class="copy-btn">复制</button></div>
+            <div class="code-bar"><span>TERMINAL</span><span class="code-actions"><button id="btn-copy-ncat" class="copy-btn" hidden>复制 ncat</button><button id="btn-copy-cmd" class="copy-btn">复制</button></span></div>
             <code id="nc-command">无上行链路</code>
           </div>
           <div class="hint-line" id="link-note">UPLINK --</div>
+          <div class="console-hint" id="ncat-hint">Windows 没有 <b>nc</b>：点「复制 ncat」拿到参数相同的 <b>ncat</b> 命令。</div>
         </div>
       </section>
 
@@ -445,6 +446,6 @@
   }
 }
 </script>
-<script type="module" src="/static/app.js?v=8k"></script>
+<script type="module" src="/static/app.js?v=8l"></script>
 </body>
 </html>

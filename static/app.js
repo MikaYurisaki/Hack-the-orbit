@@ -2109,6 +2109,14 @@ function updateUplink(view) {
     code.textContent = state.ok ? (ncCmd || "先建立身份") : "无上行链路 · 端口不响应";
   }
   if (block) block.classList.toggle("is-off", !state.ok);
+  const ncatBtn = $("btn-copy-ncat");
+  const ncatHint = $("ncat-hint");
+  const isNc = /^nc\s/.test(ncCmd || "");
+  if (ncatBtn) {
+    ncatBtn.hidden = !(state.ok && isNc);
+    ncatBtn.disabled = !state.ok;
+  }
+  if (ncatHint) ncatHint.hidden = !(state.ok && isNc);
   if (copy) copy.disabled = !state.ok;
   if (note) {
     note.textContent = state.ok
@@ -3275,6 +3283,17 @@ $("btn-copy-cmd").addEventListener("click", async () => {
     log("连接命令已复制到剪贴板");
   } catch (e) {
     log(`复制失败，请手动选择命令：${text}`);
+  }
+});
+$("btn-copy-ncat").addEventListener("click", async () => {
+  const text = ($("nc-command").textContent || "").trim();
+  if (!/^nc\s/.test(text)) return log("当前命令不是 nc，直接复制原命令即可");
+  const win = "ncat" + text.slice(2);
+  try {
+    await navigator.clipboard.writeText(win);
+    log(`Windows 连接命令已复制：${win}`);
+  } catch (e) {
+    log(`复制失败，请手动输入：${win}`);
   }
 });
 const flagInputEl = $("flag-input");
