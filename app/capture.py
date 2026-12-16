@@ -189,9 +189,11 @@ class CaptureEngine:
     def conditions(self, team_id: int | str, sat_id: str) -> dict:
         bus = satbus.REGISTRY.get(team_id, sat_id)
         q = bus.quality()
+        chain = bus.chain_status()
         sustainable = bool(
             bus.payload_owned and bus.comms_stage and bus.adcs_stage
             and bus.comms_auth and bus.adcs_auth
+            and chain["coordinated"]
         )
         # 安全模式还开着，星务会自己复位；这时运营方随时能把它拿回去。
         # 姿态异常既看状态机，也看真实指向误差：偏置写进去但还没翻滚时，
@@ -217,6 +219,8 @@ class CaptureEngine:
             "extra_loss": q["extra_loss"],
             "safe_mode": q["safe_mode"],
             "stages": dict(bus.summary()["stages"]),
+            "chain": chain,
+            "uplink_note": q["uplink_note"],
         }
 
     def check_keys(self, team_id: int | str, sat_id: str,

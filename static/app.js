@@ -2631,28 +2631,38 @@ function renderBus() {
   chain.querySelectorAll(".chain-node").forEach((node) => {
     const stage = node.dataset.stage;
     const ok = !!done[stage];
+    const chain = (module && module.chain) || {};
+    const liveStage = stage === "payload" ? chain.payload_bridge
+      : stage === "comms" ? chain.comms_route : chain.adcs_link;
     node.classList.toggle("done", ok);
-    node.classList.toggle("broken", stage === "adcs" && !!module
-      && (module.attitude_state === "TUMBLE" || module.attitude_state === "LOST"));
+    node.classList.toggle("broken", !!module && liveStage === false
+      || (stage === "adcs" && !!module
+        && (module.attitude_state === "TUMBLE" || module.attitude_state === "LOST")));
   });
   // 链路断了就看不到星上遥测：显示数字等于凭空多出一条"我连上了"的错觉。
   const live = uplinkState(effectiveMetrics()).ok;
   if (!live) {
-    ["bus-state", "bus-point", "bus-margin", "bus-wheel"].forEach((id) => {
+    ["bus-state", "bus-point", "bus-margin", "bus-wheel", "bus-bw", "bus-loss"].forEach((id) => {
       setMetric(id, "--");
       const el = $(id);
       if (el) el.className = "";
     });
+    const note = $("bus-note");
+    if (note) note.textContent = "BUS TM -- LINK DOWN";
     return;
   }
   const state = module ? module.attitude_state : "--";
   const point = module ? `${Number(module.pointing_error_deg || 0).toFixed(1)}°` : "--";
   const margin = module ? `${Number(module.link_margin_db || 0).toFixed(1)} dB` : "--";
   const wheel = module ? `${Math.round(Number(module.wheel_rpm || 0))} rpm` : "--";
+  const bw = module ? `${Math.round(Number(module.bandwidth_scale || 0) * 100)}%` : "--";
+  const loss = module ? `${(Number(module.extra_loss || 0) * 100).toFixed(0)}%` : "--";
   setMetric("bus-state", state);
   setMetric("bus-point", point);
   setMetric("bus-margin", margin);
   setMetric("bus-wheel", wheel);
+  setMetric("bus-bw", bw);
+  setMetric("bus-loss", loss);
   const stateEl = $("bus-state");
   if (stateEl) {
     stateEl.className = state === "LOST" ? "bad"
@@ -2660,6 +2670,17 @@ function renderBus() {
   }
   const marginEl = $("bus-margin");
   if (marginEl && module) marginEl.className = module.link_margin_db < 0 ? "bad" : "";
+  const lossEl = $("bus-loss");
+  if (lossEl && module) lossEl.className = Number(module.extra_loss) >= 0.2 ? "warn" : "";
+  // A 层：把"姿控一偏，载荷/通信一起变差"写在同一行，别让玩家猜。
+  const note = $("bus-note");
+  if (note && module) {
+    const chain = module.chain || {};
+    const mark = (v) => (v ? "✓" : "✗");
+    note.textContent = `续活 P${mark(chain.payload_bridge)}→C${mark(chain.comms_route)}`
+      + `→A${mark(chain.adcs_link)}${chain.isolated ? " 级联隔离" : ""}`
+      + ` · ${module.uplink_note || ""}${module.synced ? " · SYNC 已结算" : ""}`;
+  }
 }
 
 async function refreshBus() {
@@ -3056,7 +3077,9 @@ function renderCapture() {
       + ` · θ=${num(c.pointing_error_deg)}° · M=${num(c.link_margin_db)}dB · SAFE=${safe}`;
     let miss = "";
     if (!ready && state !== "CAPTURED" && state !== "CONTENDING") {
-      if (!c.sustainable) miss = " · 缺 三舱全通(S=0)";
+      if (!c.sustainable) miss = c.chain && c.chain.isolated
+        ? " · 缺 全链：载荷桥已被蓝军摘除，等看门狗复位"
+        : " · 缺 三舱全通(S=0)：P→C→A 必须同时在线";
       else if (!c.exclusive) miss = c.safe_mode ? " · 缺 排他：先关安全模式(safe off)" : " · 缺 排他：姿态未偏出标称锥";
       else if (!c.effect) miss = " · 缺 后果：状态要 TUMBLE 或余量<0";
     }

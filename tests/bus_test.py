@@ -229,7 +229,10 @@ def main() -> None:
     stage = api(f"/api/bus?token={token}")
     stages = {c["stage"]: c["done"] for c in stage["chain"]}
     # 蓝军/地面干预会轮换凭据并撤销会话：三舱重新锁上，已拿到的积分不回退。
-    assert stages == {"payload": False, "comms": False, "adcs": False}, stages
+    assert {k: v for k, v in stages.items() if k != "sync"} == {
+        "payload": False, "comms": False, "adcs": False}, stages
+    # 协同分是历史结算记录，凭据撤销后不回退，也不再重复发放。
+    assert stages.get("sync") is True, stages
     assert int(stage["bonus"]) >= 100, stage
     print(f"[PASS] three-module chain revoked, bonus preserved={stage['bonus']}")
     print("\n三舱链路回归全部通过。")

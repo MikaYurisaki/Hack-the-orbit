@@ -102,7 +102,8 @@ int main(int argc, char **argv) {
         printf("SAT %s\n", sat_id[0] ? sat_id : "(unset)");
         printf("BUS  payload=online comms=online adcs=online\n");
         printf("SESSION %s\n", token[0] ? "established" : "missing");
-        return 0;
+        /* 运维口径：总线摘要里带三舱续活与链路余量，别只看三个 online。 */
+        return post("bus", "overview", "");
     }
 
     /* 诊断：参数直接进 shell。写这段的人认为 field 只会是字母。 */

@@ -133,7 +133,12 @@ class BlueEngine:
                     bus.safe_mode = True
                     bus.last_action = "FDIR: 安全模式已由星务自主开启"
                     self._release(key[0], key[1], "blue FDIR: safe mode")
-                    self._event("contain", key[0], key[1], "安全模式遏制，排他性失效")
+                # 级联遏制：先摘载荷桥，comms 路由与 adcs 指令同时失效；
+                # 凭据要等看门狗才轮换，所以玩家看得见"上游一断、全链不通"。
+                if not bus.chain_isolated:
+                    bus.isolate_chain("FDIR: 载荷桥断开，通信/姿控级联隔离")
+                    self._event("contain", key[0], key[1],
+                                "载荷桥下线：三舱级联失效，排他性丧失")
                 row["contained"] = True
                 row["last_action"] = "CONTAIN"
                 row["actions"] = int(row["actions"]) + 1

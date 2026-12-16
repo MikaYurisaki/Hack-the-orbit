@@ -30,7 +30,10 @@ THETA_3DB_DEG = {"leo": 6.0, "meo": 5.0, "geo": 5.0}
 # 这样"偏 1 度还能通、偏 2 度就崩"才符合链路预算，而不是线性掉。
 NOMINAL_MARGIN_DB = {"leo": 10.0, "meo": 9.0, "geo": 9.0}
 
-STAGE_POINTS = {"comms": 40, "adcs": 60}
+# 单舱只给"进度分"，大头放在三舱同时在线的协同结算里。
+# 旧版是 comms 40 / adcs 60 各自落袋，玩家体验成"一关一关过"；
+# 现在 comms 15 / adcs 25 / sync 60，总额不变但不打通全链就拿不到 60。
+STAGE_POINTS = {"comms": 15, "adcs": 25, "sync": 60}
 
 # 反作用轮饱和阈值与失联门限
 WHEEL_NOMINAL_RPM = 1200.0
@@ -65,6 +68,12 @@ class SatBus:
         self.adcs_auth = False
         self.comms_stage = False
         self.adcs_stage = False
+        self.sync_awarded = False
+        # 每队每星每舱的阶段分只结算一次：凭据轮换后重打不重复计分。
+        self.awarded_stages: set[str] = set()
+        # 蓝军遏制时先把载荷桥摘掉：下游两舱一起失效，但凭据还要等看门狗才轮换。
+        # 这样"上游一断、全链不通"在界面和终端里都能当场看见。
+        self.chain_isolated = False
         self.pointing_error_deg = 0.0
         self.bias_deg = 0.0
         self.kp = 1.0
@@ -118,7 +127,37 @@ class SatBus:
             "wheel_saturated": self.wheel_saturated,
             "safe_mode": self.safe_mode,
             "link_lost": self.state == "LOST",
+            # A 层：把"姿控影响载荷/通信"翻译成人话，供终端与前端共用。
+            "degraded": bool(extra_loss > 0 or gain < 0.75),
+            "uplink_note": (
+                f"UPLINK {'DEGRADED' if (extra_loss > 0 or gain < 0.75) else 'OK'}"
+                f" · M {margin_db:+.2f}dB · BW {max(0.05, gain) * 100:.0f}%"
+                f" · LOSS {extra_loss * 100:.0f}%"
+            ),
         }
+
+    def chain_status(self) -> dict:
+        """三舱续活链：上游掉了，下游会话/指令当场失效。
+
+        payload 是根，comms 借 payload 桥维持会话，adcs 借 comms 路由下发指令。
+        chain_isolated 是蓝军遏制阶段的级联隔离开关；看门狗复位时由 revoke 清掉。
+        """
+        up = not self.chain_isolated
+        chain = {
+            "payload_bridge": bool(up and self.payload_owned),
+            "comms_route": bool(up and self.comms_auth and self.payload_owned),
+            "adcs_link": bool(up and self.adcs_auth and self.comms_auth and self.payload_owned),
+        }
+        chain["coordinated"] = bool(
+            chain["payload_bridge"] and chain["comms_route"] and chain["adcs_link"]
+        )
+        chain["isolated"] = self.chain_isolated
+        return chain
+
+    def isolate_chain(self, why: str) -> None:
+        """蓝军遏制：载荷桥下线，comms/adcs 级联失效（凭据暂不轮换）。"""
+        self.chain_isolated = True
+        self.last_action = why
 
     def tick(self, dt: float) -> None:
         """姿态演化。dt 为仿真秒。"""
@@ -179,6 +218,7 @@ class SatBus:
         self.adcs_auth = False
         self.comms_stage = False
         self.adcs_stage = False
+        self.chain_isolated = False
         self.last_action = why
 
     def blue_recover(self, why: str) -> None:
@@ -201,6 +241,8 @@ class SatBus:
                 "comms": self.comms_stage,
                 "adcs": self.adcs_stage,
             },
+            "chain": self.chain_status(),
+            "synced": self.sync_awarded,
             "wheel_rpm": q["wheel_rpm"],
             "safe_mode": self.safe_mode,
             "credential_epoch": self.credential_epoch,
@@ -222,9 +264,14 @@ class SatBus:
             f"  姿态状态   {q['attitude_state']}\n"
             f"  指向误差   {q['pointing_error_deg']:.1f}° / 波束 {q['beam_width_deg']:.1f}°\n"
             f"  天线增益   {q['gain_db']:+.1f} dB（链路余量）\n"
+            f"  链路回执   {q['uplink_note']}\n"
             f"  反作用轮   {q['wheel_rpm']:.0f} rpm"
             f"{'  [饱和]' if q['wheel_saturated'] else ''}\n"
             f"  安全模式   {'ON' if q['safe_mode'] else 'OFF'}\n"
+            f"  三舱续活   P={'UP' if self.chain_status()['payload_bridge'] else 'DOWN'} "
+            f"C={'UP' if self.chain_status()['comms_route'] else 'DOWN'} "
+            f"A={'UP' if self.chain_status()['adcs_link'] else 'DOWN'}"
+            f"{'  [级联隔离]' if self.chain_isolated else ''}\n"
             f"  最近动作   {self.last_action}\n"
             "----------------------------\n"
         )
@@ -289,14 +336,24 @@ class BusRegistry:
         )
 
     def _award(self, bus: SatBus, stage: str) -> None:
+        def once(name: str) -> None:
+            if name in bus.awarded_stages or not self._stage_hook:
+                return
+            bus.awarded_stages.add(name)
+            self._stage_hook(bus.team_id, bus.sat_id, name, STAGE_POINTS[name])
+
         if stage == "comms" and not bus.comms_stage:
             bus.comms_stage = True
-            if self._stage_hook:
-                self._stage_hook(bus.team_id, bus.sat_id, stage, STAGE_POINTS[stage])
+            once("comms")
         if stage == "adcs" and not bus.adcs_stage:
             bus.adcs_stage = True
+            once("adcs")
+        # 组合分只在三舱同一时刻都在线时结算一次。被蓝军轮换凭据后重新打通
+        # 也不会再给一次（DB 主键去重 + 本对象一次性标记）。
+        if not bus.sync_awarded and bus.chain_status()["coordinated"]:
+            bus.sync_awarded = True
             if self._stage_hook:
-                self._stage_hook(bus.team_id, bus.sat_id, stage, STAGE_POINTS[stage])
+                self._stage_hook(bus.team_id, bus.sat_id, "sync", STAGE_POINTS["sync"])
 
 
 REGISTRY = BusRegistry()
@@ -328,6 +385,8 @@ def handle_command(team_id: str | int, sat_id: str, cmd: str, ctx: dict | None =
             "BUS LOGIN adcs <口令>     登录姿控舱\n"
             "BUS COMMS STATUS|NEIGHBORS|KEYS|DIAG\n"
             "BUS ADCS STATUS|PARAM <k> <v>|WHEEL|SAFE on|off|RESET\n"
+            "链路回执与三舱续活(P→C→A)随每次 STATUS/PARAM 回显；\n"
+            "协同接管分只在三舱同时在线时结算一次。\n"
         )
 
     if sub[0] == "LOGIN":
@@ -338,6 +397,8 @@ def handle_command(team_id: str | int, sat_id: str, cmd: str, ctx: dict | None =
         if module == "COMMS":
             if not bus.payload_owned:
                 return "总线拒绝：会话来源未授权。"
+            if bus.chain_isolated:
+                return "总线拒绝：载荷桥已下线，通信舱会话级联隔离。"
             if supplied != bus.comms_token:
                 return "总线拒绝：通信舱凭据无效。"
             bus.comms_auth = True
@@ -354,6 +415,8 @@ def handle_command(team_id: str | int, sat_id: str, cmd: str, ctx: dict | None =
         if module == "ADCS":
             if not bus.comms_auth:
                 return "总线拒绝：会话来源未授权。"
+            if bus.chain_isolated:
+                return "总线拒绝：星间路由已下线，姿控舱会话级联隔离。"
             if supplied != bus.adcs_token:
                 return "总线拒绝：姿控口令无效。"
             bus.adcs_auth = True
@@ -373,13 +436,18 @@ def handle_command(team_id: str | int, sat_id: str, cmd: str, ctx: dict | None =
     if sub[0] == "COMMS":
         if not bus.comms_auth:
             return "通信舱未登录：BUS LOGIN comms <凭据>"
+        if bus.chain_isolated or not bus.payload_owned:
+            return "通信舱级联隔离：载荷桥心跳丢失，下游会话挂起，等待星务复位。"
         action = sub[1] if len(sub) > 1 else "STATUS"
+        q = bus.quality()
         if action == "STATUS":
             return (
                 f"COMMS {bus.sat_id} | ISL 转发 {ctx.get('route_hops', 0)} 跳 | "
                 f"单程 {float(ctx.get('total_one_way_ms', 0)):.1f} ms\n"
                 f"  链路密钥  K-{bus.comms_token[-6:]}\n"
                 f"  转发度量  {'已篡改' if bus.pointing_error_deg > 6 else '正常'}\n"
+                f"  载荷桥    {'UP' if bus.chain_status()['payload_bridge'] else 'DOWN'}\n"
+                f"  链路回执  {q['uplink_note']}\n"
                 f"  邻星      {', '.join((ctx.get('route') or [])[1:]) or '当前无在途路由'}"
             )
         if action == "NEIGHBORS":
@@ -396,9 +464,10 @@ def handle_command(team_id: str | int, sat_id: str, cmd: str, ctx: dict | None =
         if action == "DIAG":
             return (
                 f"DIAG {bus.sat_id}\n"
-                "  payload bridge : up\n"
-                "  comms bus      : up\n"
-                "  adcs service   : up\n"
+                f"  payload bridge : {'up' if bus.chain_status()['payload_bridge'] else 'down'}\n"
+                f"  comms bus      : {'up' if bus.chain_status()['comms_route'] else 'down'}\n"
+                f"  adcs service   : {'up' if bus.chain_status()['adcs_link'] else 'down'}\n"
+                f"  uplink         : {q['uplink_note']}\n"
                 f"  adcs password  : {bus.adcs_token}"
             )
         return f"通信舱未知命令：{' '.join(parts[1:])}"
@@ -406,6 +475,11 @@ def handle_command(team_id: str | int, sat_id: str, cmd: str, ctx: dict | None =
     if sub[0] == "ADCS":
         if not bus.adcs_auth:
             return "姿控舱未登录：BUS LOGIN adcs <口令>"
+        # 上游依赖是实时的：comms 路由或载荷桥掉了，写参数就上不去。
+        chain = bus.chain_status()
+        if not chain["adcs_link"]:
+            why = "载荷桥心跳丢失" if not chain["payload_bridge"] else "星间路由已下线"
+            return f"姿控指令被拒：{why}，全链已级联隔离。"
         action = sub[1] if len(sub) > 1 else "STATUS"
         if action == "STATUS":
             q = bus.quality()
@@ -415,6 +489,10 @@ def handle_command(team_id: str | int, sat_id: str, cmd: str, ctx: dict | None =
                 f"  antenna_gain   = {q['gain_db']:+.2f} dB\n"
                 f"  wheel          = {q['wheel_rpm']:.0f} rpm"
                 f"{' [SATURATED]' if q['wheel_saturated'] else ''}\n"
+                f"  uplink         = {q['uplink_note']}\n"
+                f"  chain          = P{'↑' if chain['payload_bridge'] else '↓'} "
+                f"C{'↑' if chain['comms_route'] else '↓'} A{'↑' if chain['adcs_link'] else '↓'}"
+                f"  {'COORDINATED' if chain['coordinated'] else 'NOT COORDINATED'}\n"
                 f"  kp={bus.kp:g}  bias={bus.bias_deg:g}deg  safe={'ON' if bus.safe_mode else 'OFF'}"
             )
         if action == "PARAM":
@@ -431,9 +509,11 @@ def handle_command(team_id: str | int, sat_id: str, cmd: str, ctx: dict | None =
                 if value > 12.0 or value < 0.05:
                     bus.last_action = f"姿控增益 kp={value:g} 写入后回路发散"
                     return (f"PARAM kp={value:g} 已写入。\n"
-                            "控制器自检：回路发散。")
+                            "控制器自检：回路发散。\n"
+                            f"  {bus.quality()['uplink_note']}")
                 bus.last_action = f"姿控增益 kp={value:g}"
-                return f"PARAM kp={value:g} 已写入。控制器自检：稳定。"
+                return (f"PARAM kp={value:g} 已写入。控制器自检：稳定。\n"
+                        f"  {bus.quality()['uplink_note']}")
             if key == "BIAS":
                 try:
                     value = float(raw)
@@ -441,7 +521,8 @@ def handle_command(team_id: str | int, sat_id: str, cmd: str, ctx: dict | None =
                     return "PARAM 拒绝：bias 必须是角度值"
                 bus.bias_deg = value
                 bus.last_action = f"姿态偏置 bias={value:g} deg"
-                return f"PARAM bias={value:g}deg 已写入。"
+                return (f"PARAM bias={value:g}deg 已写入。\n"
+                        f"  {bus.quality()['uplink_note']}")
             if key == "SAFE":
                 state = raw.upper() in ("ON", "1", "TRUE", "YES")
                 bus.safe_mode = state

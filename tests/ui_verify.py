@@ -79,7 +79,7 @@ async def main():
         health = json.loads(urllib.request.urlopen(BASE + "/api/health", timeout=5).read())
         check("服务端形态为 range", health.get("edition") == "range", health.get("edition"))
         ver = await evaluate("document.querySelector('script[type=module]').src")
-        check("静态资源为 v=8m", "v=8m" in str(ver), ver)
+        check("静态资源为 v=8n", "v=8n" in str(ver), ver)
 
         # --- 1. 形态徽标可点 + 预览切换 ---
         badge_tag = await evaluate("document.getElementById('edition-badge').tagName")
@@ -135,12 +135,20 @@ async def main():
             exists = await evaluate(f"!!document.getElementById('{eid}')")
             check(f"告警弹窗元素存在 {eid}", exists is True, exists)
         # 从服务端拉源码，确认 checkLinkAlert 已挂进 updateLinkUI 且两种分支都在
-        src = urllib.request.urlopen(BASE + "/static/app.js?v=8m", timeout=5).read().decode("utf-8", "replace")
+        src = urllib.request.urlopen(BASE + "/static/app.js?v=8n", timeout=5).read().decode("utf-8", "replace")
         check("链路告警函数已定义", "function checkLinkAlert(view)" in src)
         check("告警挂进 updateLinkUI", "checkLinkAlert(view);" in src)
         check("含卫星不可达分支", "卫星已离开通信范围" in src)
         check("含星间中继分支", "直连不可达，正在经星间链路传输" in src)
         check("告警已做去重", "lastLinkEventKey" in src)
+
+        # --- 3b. 三舱协同显性化：带宽/丢包格子 + 续活链回执 ---
+        for eid in ("bus-bw", "bus-loss"):
+            exists = await evaluate(f"!!document.getElementById('{eid}')")
+            check(f"三舱面板存在 {eid}", exists is True, exists)
+        check("三舱面板渲染续活链", "module.chain || {}" in src)
+        check("三舱面板渲染链路回执", "module.uplink_note" in src)
+        check("协同分只结算一次由服务端判定", "STAGE_POINTS" not in src)
 
         # --- 4. 直连窗口倒计时：锁星后必须给出"还能打多久" ---
         def post_json(path, body):

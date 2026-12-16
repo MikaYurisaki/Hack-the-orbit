@@ -761,6 +761,7 @@ async def universe(token: str | None = None, scope: str = ""):
 
 
 _INTERNAL_ACTIONS = {
+    ("bus", "overview"): lambda p: "BUS",
     ("payload", "compromise"): lambda p: "BUS",
     ("comms", "auth"): lambda p: f"BUS LOGIN comms {p}",
     ("comms", "status"): lambda p: "BUS COMMS STATUS",
@@ -845,6 +846,8 @@ async def bus_status(token: str, sat: str | None = None):
              "points": satbus.STAGE_POINTS["comms"]},
             {"stage": "adcs", "label": "姿控舱", "done": module["stages"]["adcs"],
              "points": satbus.STAGE_POINTS["adcs"]},
+            {"stage": "sync", "label": "协同接管", "done": module["synced"],
+             "points": satbus.STAGE_POINTS["sync"]},
         ],
         "stages": [dict(r) for r in rows],
         "bonus": sum(int(r["points"]) for r in rows),
