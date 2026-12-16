@@ -140,6 +140,18 @@ NET SHELL 可直接 `ping`/`nc` 验证；测控站 `10.32.1.53` 是物理隔离�
 任何探测返回 `ttc_hardened`，只开放 CCSDS 只读遥测。详见
 `docs/架构重构_IP网络仿真层.md`。
 
+## 无线对抗视图（RF / GNSS 发射层）
+
+第五个视图「无线对抗」补齐卫星本体的信号面攻击：
+- **干扰机链路预算**：按 EIRP 与自由空间损耗算干信比 J/S（S 波段上行打星 /
+  GNSS L1 打接收机，门限 +3 dB）；被上行压制的星在 IP 层直接判 `JAMMED`，
+  路由表与 `ping`/`nc` 同步断链，关闭后恢复；
+- **GNSS 电文欺骗**：16 星导航星座 + 真实最小二乘单点定位；篡改广播星历的
+  卫星位置（北/东/天偏移）与钟差后重发，接收机解算坐标整体漂移
+  （如北 0.5 km / 东 −0.2 km → 误差 538.5 m），并可叠加 L1 干扰使其失锁。
+
+详见 `docs/无线干扰与GNSS欺骗.md`。
+
 ## 交付形态
 
 同一套内核、同一个数据库，用 `RANGE_EDITION` 切成两种产品形态：
@@ -185,6 +197,10 @@ NET SHELL 可直接 `ping`/`nc` 验证；测控站 `10.32.1.53` 是物理隔离�
 | GET | `/api/net/topology` | 逻辑 IP 全网视图（`10.32.0.0/16`）：节点编址 + 由轨道实时算出的路由表；测控站为硬边界 |
 | POST | `/api/net/shell` | 用户态网络 shell：`ip route` / `ping <ip>` / `nc <ip>` / `help`，连通性按轨道算 |
 | GET | `/api/net/telemetry?sat=` | 测控站 CCSDS 只读遥测帧（隔离网唯一出口，`access=READ_ONLY`） |
+| GET | `/api/rf/status?token=` | 无线对抗态势：干扰机链路预算评估、被压制星、GNSS 可见星与定位解算 |
+| POST | `/api/rf/jam` | 开/关干扰机（`band=sband` 上行压制目标星；`band=l1` 压制导航接收机） |
+| POST | `/api/rf/spoof` | 注入/撤销 GNSS 星历欺骗（北/东/天偏移 km、钟偏 μs） |
+| POST | `/api/rf/reset` | 清空本队干扰机与欺骗状态 |
 | POST | `/api/orbit` | 切换当前链路轨道 |
 | POST | `/api/probe` | 向已知卫星发探针，回传多跳邻居与 ISL 链路 |
 | GET | `/api/bus?token=...&sat=...` | 该星三舱攻击链状态、姿态遥测与阶段得分 |

@@ -275,6 +275,7 @@ function setView(name) {
   if (name === "attack") refreshContact();
   else renderContactTimer();
   if (name === "net") { refreshNetTopology(); refreshNetTelemetry(); }
+  if (name === "rf") refreshRfStatus();
   document.querySelectorAll(".nav-tab").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === name);
   });
@@ -3404,7 +3405,7 @@ function escapeHtml(s) {
 }
 
 const NET_STATUS = {
-  DIRECT: "直连", RELAY: "中继", HARDENED: "硬边界",
+  DIRECT: "直连", RELAY: "中继", HARDENED: "硬边界", JAMMED: "压制",
   UNREACHABLE: "不可达", LOCAL: "本地",
 };
 
@@ -3417,24 +3418,31 @@ async function refreshNetTopology() {
     const d = await api(`/api/net/topology${netToken()}`);
     const direct = $("net-count-direct"), relay = $("net-count-relay");
     const hard = $("net-count-hardened"), ts = $("net-ts");
+    const jammed = $("net-count-jammed");
     if (direct) direct.textContent = d.tc ? d.tc.direct : "--";
     if (relay) relay.textContent = d.tc ? d.tc.relay : "--";
     if (hard) hard.textContent = d.tc ? d.tc.hardened : "--";
+    if (jammed) {
+      const n = d.tc && d.tc.jammed != null ? d.tc.jammed : (d.jammed_sats || []).length;
+      jammed.textContent = n;
+      jammed.className = n > 0 ? "is-jam" : "";
+    }
     if (ts) ts.textContent = d.ts ? d.ts.slice(11, 19) : "--";
     const tbody = $("net-routes");
     if (!tbody || !Array.isArray(d.routes)) return;
     // 硬边界与地面节点排前面，卫星按状态排，让人一眼看到测控站不可攻。
-    const order = {HARDENED: 0, DIRECT: 1, RELAY: 2, LOCAL: 3, UNREACHABLE: 4};
+    const order = {HARDENED: 0, JAMMED: 1, DIRECT: 2, RELAY: 3, LOCAL: 4, UNREACHABLE: 5};
     const rows = [...d.routes].sort((a, b) =>
       (order[a.status] ?? 9) - (order[b.status] ?? 9));
     tbody.innerHTML = rows.map((r) => {
       const st = NET_STATUS[r.status] || r.status;
-      const degraded = r.degraded ? " title=\"姿态异常：链路已退化\"" : "";
+      const degraded = r.degraded ? " title=\"链路异常：姿态偏差或 RF 压制\"" : "";
+      const suffix = r.status === "JAMMED" ? " [RF压制]" : (r.degraded ? " [姿态异常]" : "");
       return `<tr${degraded}>
         <td>${escapeHtml(r.name || "")}</td>
         <td class="ip">${escapeHtml(r.ip)}</td>
         <td>${escapeHtml(r.segment || "")}</td>
-        <td class="st-${r.status}">${st}${r.degraded ? " [姿态异常]" : ""}</td>
+        <td class="st-${r.status}">${st}${suffix}</td>
         <td>${r.hops}</td>
         <td>${Number(r.rtt_ms || 0).toFixed(1)} ms</td>
       </tr>`;
@@ -3492,6 +3500,162 @@ async function refreshNetTelemetry() {
   } catch (e) { /* 遥测不可用时保留上一帧 */ }
 }
 
+/* ---------------- 无线对抗（RF / GNSS）：干扰链路预算 + 星历欺骗 ---------------- */
+
+function rfSetClass(el, cls) {
+  if (!el) return;
+  el.classList.remove("is-jam", "is-warn", "is-ok");
+  if (cls) el.classList.add(cls);
+}
+
+function renderRf(d) {
+  if (!d || !d.ok) return;
+  const a = d.assessment;
+  const jsEl = $("rf-js"), verdictEl = $("rf-verdict");
+  const stateEl = $("rf-gnss-state"), errEl = $("rf-pos-err");
+  if (jsEl) {
+    jsEl.textContent = a ? `${Number(a.js_db).toFixed(1)} dB` : "--";
+    rfSetClass(jsEl, a ? (a.suppressed ? "is-jam" : "is-warn") : "");
+  }
+  if (verdictEl) {
+    verdictEl.textContent = a ? a.verdict : "--";
+    rfSetClass(verdictEl, a && a.suppressed ? "is-jam" : "");
+  }
+  const g = d.gnss || {};
+  if (stateEl) {
+    stateEl.textContent = g.state || "--";
+    rfSetClass(stateEl, g.state === "LOCKED" ? "is-ok"
+      : (g.state === "SPOOFED" ? "is-warn" : (g.state === "JAMMED" ? "is-jam" : "")));
+  }
+  if (errEl) {
+    errEl.textContent = g.error ? `${Number(g.error.total_m).toFixed(1)} m` : "无解";
+    rfSetClass(errEl, !g.error ? "is-jam" : (Number(g.error.total_m) > 1 ? "is-warn" : "is-ok"));
+  }
+
+  // 目标星下拉：保留用户选择，首次优先本队当前题星
+  const sel = $("rf-target");
+  if (sel && Array.isArray(d.sats)) {
+    const prev = sel.value || (team && team.active_challenge) || "";
+    sel.innerHTML = d.sats.map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.id)} · ${escapeHtml((s.orbit || "").toUpperCase())} · EL ${Number(s.elevation_deg || 0).toFixed(0)}°${s.jammed ? " · JAMMED" : ""}</option>`).join("");
+    if (prev && d.sats.some((s) => s.id === prev)) sel.value = prev;
+  }
+
+  const jamOut = $("rf-jam-readout");
+  const jam = d.jammer;
+  const jamTag = $("rf-jam-tag");
+  if (jamOut) {
+    if (!jam) {
+      jamOut.textContent = "干扰机待机。设定 EIRP 与坐标后点「开启干扰」。";
+      rfSetClass(jamOut, "");
+      if (jamTag) jamTag.textContent = "LINK BUDGET";
+    } else if (a) {
+      jamOut.textContent = [
+        `频段      ${String(jam.band).toUpperCase()} · 目标 ${a.target_label || a.target} (${a.target})`,
+        `干扰 EIRP ${Number(a.eirp_dbw).toFixed(1)} dBW → 斜距 ${Number(a.distance_km).toFixed(1)} km · FSPL ${Number(a.fspl_db).toFixed(1)} dB · 到达 ${Number(a.jam_rx_dbw).toFixed(1)} dBW`,
+        `受害信号  EIRP ${Number(a.signal_eirp_dbw).toFixed(1)} dBW → 斜距 ${Number(a.signal_distance_km).toFixed(1)} km · FSPL ${Number(a.signal_fspl_db).toFixed(1)} dB · 到达 ${Number(a.signal_rx_dbw).toFixed(1)} dBW`,
+        `干信比 J/S ${Number(a.js_db) >= 0 ? "+" : ""}${Number(a.js_db).toFixed(2)} dB（门限 +${Number(a.threshold_db).toFixed(1)} dB · 裕度 ${Number(a.margin_db) >= 0 ? "+" : ""}${Number(a.margin_db).toFixed(2)} dB）`,
+        `判定      ${a.verdict}${a.suppressed ? " · 目标星 IP 路由已判 JAMMED" : ""}`,
+      ].join("\n");
+      rfSetClass(jamOut, a.suppressed ? "is-jam" : "is-warn");
+      if (jamTag) jamTag.textContent = a.suppressed ? "SUPPRESSED" : "BELOW THRESHOLD";
+    } else if (jam.band === "l1" && g.jamming) {
+      const j = g.jamming;
+      jamOut.textContent = [
+        `频段      L1 · 目标 导航接收机（${Number(g.receiver.lat).toFixed(2)}°, ${Number(g.receiver.lon).toFixed(2)}°）`,
+        `干扰 EIRP ${Number(j.eirp_dbw).toFixed(1)} dBW → 距接收机 ${Number(j.distance_km).toFixed(2)} km · FSPL ${Number(j.fspl_db).toFixed(1)} dB`,
+        `到达电平  ${Number(j.jam_rx_dbw).toFixed(1)} dBW vs L1 信号 ${Number(j.signal_rx_dbw).toFixed(1)} dBW`,
+        `干信比 J/S ${Number(j.js_db) >= 0 ? "+" : ""}${Number(j.js_db).toFixed(1)} dB（门限 +${Number(j.threshold_db).toFixed(1)} dB）`,
+        `判定      ${j.verdict}${j.suppressed ? " · GNSS 失锁 JAMMED" : ""}`,
+      ].join("\n");
+      rfSetClass(jamOut, j.suppressed ? "is-jam" : "is-warn");
+      if (jamTag) jamTag.textContent = j.suppressed ? "GNSS JAMMED" : "BELOW THRESHOLD";
+    } else {
+      jamOut.textContent = `干扰机已开启：${String(jam.band).toUpperCase()} · EIRP ${jam.eirp_dbw} dBW @ (${jam.lat}, ${jam.lon})`;
+      rfSetClass(jamOut, "is-warn");
+    }
+  }
+
+  const gOut = $("rf-gnss-readout"), gTag = $("rf-gnss-tag");
+  if (gOut) {
+    const rec = g.receiver || {};
+    const rep = g.reported, err = g.error;
+    const lines = [
+      `接收机真值  ${Number(rec.lat || 0).toFixed(4)}°, ${Number(rec.lon || 0).toFixed(4)}° · 可见星 ${g.visible_count} 颗${g.dop ? ` · PDOP ${g.dop.pdop}` : ""}`,
+      rep ? `解算报告值  ${Number(rep.lat).toFixed(6)}°, ${Number(rep.lon).toFixed(6)}°` : "解算报告值  无解（信号失锁）",
+      err ? `定位误差    北 ${Number(err.north_m).toFixed(1)} m · 东 ${Number(err.east_m).toFixed(1)} m · 天 ${Number(err.up_m).toFixed(1)} m · 总 ${Number(err.total_m).toFixed(1)} m` : "定位误差    --",
+      `接收机钟差  ${Number(g.clock_bias_m || 0).toFixed(1)} m`,
+    ];
+    if (g.spoof) lines.push(`注入偏移    北 ${g.spoof.north_km} km · 东 ${g.spoof.east_km} km · 天 ${g.spoof.up_km} km · 钟偏 ${g.spoof.clock_bias_us} μs`);
+    gOut.textContent = lines.join("\n");
+    rfSetClass(gOut, g.state === "LOCKED" ? "is-ok" : (g.state === "SPOOFED" ? "is-warn" : "is-jam"));
+    if (gTag) {
+      gTag.textContent = g.state || "--";
+      gTag.style.color = g.state === "LOCKED" ? "" : (g.state === "SPOOFED" ? "var(--amber)" : "var(--red)");
+    }
+  }
+  const birdsEl = $("rf-birds");
+  if (birdsEl && Array.isArray(g.birds)) {
+    birdsEl.innerHTML = g.birds.map((b) => `
+      <div class="rf-bird is-used">
+        <b>${escapeHtml(b.id)}</b>
+        <span>EL ${Number(b.elev_deg).toFixed(1)}°</span>
+        <span>R ${Number(b.range_km).toFixed(0)} km</span>
+      </div>`).join("") || `<span class="tm-note">此刻没有仰角超过 5° 的可见星</span>`;
+  }
+}
+
+async function refreshRfStatus() {
+  try {
+    const d = await api(`/api/rf/status${netToken()}`);
+    renderRf(d);
+  } catch (e) { /* 保留上一帧 */ }
+}
+
+async function rfPost(path, payload) {
+  try {
+    const d = await api(path, { method: "POST", body: JSON.stringify({ token: team ? team.token : null, ...payload }) });
+    renderRf(d);
+  } catch (e) {
+    const out = $("rf-jam-readout");
+    if (out) { out.textContent = `错误：${e.message || "请求失败"}`; rfSetClass(out, "is-jam"); }
+  }
+}
+
+function rfNum(id, fallback) {
+  const el = $(id);
+  const v = el ? Number(el.value) : NaN;
+  return Number.isFinite(v) ? v : fallback;
+}
+
+function bindRf() {
+  const on = $("btn-rf-jam-on"), off = $("btn-rf-jam-off");
+  if (on) on.addEventListener("click", () => {
+    const band = ($("rf-band") && $("rf-band").value) || "sband";
+    rfPost("/api/rf/jam", {
+      action: "on", band,
+      target: ($("rf-target") && $("rf-target").value) || null,
+      eirp_dbw: rfNum("rf-eirp", 62),
+      lat: rfNum("rf-lat", 34.34),
+      lon: rfNum("rf-lon", 108.94),
+    });
+    refreshNetTopology();
+  });
+  if (off) off.addEventListener("click", () => {
+    rfPost("/api/rf/jam", { action: "off" });
+    refreshNetTopology();
+  });
+  const son = $("btn-rf-spoof-on"), soff = $("btn-rf-spoof-off");
+  if (son) son.addEventListener("click", () => rfPost("/api/rf/spoof", {
+    action: "on",
+    north_km: rfNum("rf-spoof-n", 0),
+    east_km: rfNum("rf-spoof-e", 0),
+    up_km: rfNum("rf-spoof-u", 0),
+    clock_bias_us: rfNum("rf-spoof-c", 0),
+  }));
+  if (soff) soff.addEventListener("click", () => rfPost("/api/rf/spoof", { action: "off" }));
+}
+bindRf();
+
 connectWS();
 // 形态必须在首轮轮询前落定，否则 CTF 版会先闪一下占领面板再被隐藏。
 api("/api/health").then(applyEdition).catch(() => {});
@@ -3503,6 +3667,7 @@ setInterval(refreshUniverse, 10000);
 /* 网络攻防视图：仅在该视图可见时轮询，避免无谓开销 */
 setInterval(() => { if (document.body.dataset.view === "net") refreshNetTopology(); }, 4000);
 setInterval(() => { if (document.body.dataset.view === "net") refreshNetTelemetry(); }, 6000);
+setInterval(() => { if (document.body.dataset.view === "rf") refreshRfStatus(); }, 4000);
 setInterval(loadTeacherSummary, 15000);
 /* 直连窗口：5 秒问一次服务端（服务端按轨道缓存），1 秒本地跳数 */
 setInterval(refreshContact, 5000);

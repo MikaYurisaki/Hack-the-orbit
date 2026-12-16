@@ -26,7 +26,7 @@ from pydantic import BaseModel
 from . import blue as satblue
 from . import bus as satbus
 from . import capture as satcapture
-from . import challenges, config, ipnet, satnet
+from . import challenges, config, ipnet, rf, satnet
 from .challenges import DEFAULT_BY_FAMILY, ORDERED, REGISTRY, resolve
 from .link_proxy import LinkProxy
 from .orbit import ConstellationEngine, universe_probe, universe_snapshot
@@ -650,6 +650,9 @@ async def health():
         "contact_gate": config.CONTACT_GATE_ENABLED,
         "ipnet": {"network": ipnet.GROUND_NET, "space": ipnet.SPACE_NET,
                   "ttc_hardened": ipnet.TTC_HARDENED, "enabled": True},
+        "rf": {"enabled": True, "bands": list(rf.BANDS),
+               "gnss_birds": len(rf.GNSS_BIRDS),
+               "threshold_db": rf.JAM_THRESHOLD_DB},
         "blue_mode": config.BLUE_MODE,
         "tle_fetched": STATE["current"].get("tle_fetched", False),
         "satellite": STATE["current"].get("satellite"),
@@ -762,8 +765,8 @@ async def universe(token: str | None = None, scope: str = ""):
     return data
 
 
-def _ipnet_view(token: str | None) -> tuple[dict, list[dict], int | None, dict]:
-    """IP 层公用投影：轨道快照 + 该队可见的星 + 该队姿态。"""
+def _ipnet_view(token: str | None) -> tuple[dict, list[dict], int | None, dict, set[str]]:
+    """IP 层公用投影：轨道快照 + 该队可见的星 + 该队姿态 + RF 压制中的星。"""
     snap = universe_snapshot(ORBITS)
     team = team_by_token(token) if (token and DB is not None) else None
     tid = int(team["id"]) if team else None
@@ -780,14 +783,15 @@ def _ipnet_view(token: str | None) -> tuple[dict, list[dict], int | None, dict]:
                 "bandwidth_scale": q["bandwidth_scale"],
                 "state": q["attitude_state"],
             }
-    return snap, ipnet.build_nodes(snap), tid, attitudes
+    jammed = rf.jammed_satellites(tid if tid is not None else 0, snap)
+    return snap, ipnet.build_nodes(snap), tid, attitudes, jammed
 
 
 @app.get("/api/net/topology")
 async def net_topology(token: str | None = None):
     """逻辑 IP 全网视图：节点编址 + 从轨道实时算出的路由表。"""
-    snap, nodes, tid, attitudes = _ipnet_view(token)
-    rows = ipnet.route_table(snap, nodes, attitudes=attitudes)
+    snap, nodes, tid, attitudes, jammed = _ipnet_view(token)
+    rows = ipnet.route_table(snap, nodes, attitudes=attitudes, jammed=jammed)
     return {
         "network": "10.32.0.0/16",
         "segments": {"ground": ipnet.GROUND_NET, "space": ipnet.SPACE_NET},
@@ -795,9 +799,11 @@ async def net_topology(token: str | None = None):
         "nodes": [{k: v for k, v in n.items() if k not in ("ecef_km",)} for n in nodes],
         "routes": rows,
         "src": ipnet.DEFAULT_SRC_IP,
-        "tc": {"direct": len(snap.get("direct_ids") or []),
+        "jammed_sats": sorted(jammed),
+        "tc": {"direct": sum(1 for r in rows if r["status"] == "DIRECT"),
                "relay": sum(1 for r in rows if r["status"] == "RELAY"),
-               "hardened": sum(1 for r in rows if r["status"] == "HARDENED")},
+               "hardened": sum(1 for r in rows if r["status"] == "HARDENED"),
+               "jammed": sum(1 for r in rows if r["status"] == "JAMMED")},
     }
 
 
@@ -807,8 +813,8 @@ async def net_shell(request: Request):
     body = await request.json()
     token = body.get("token")
     line = str(body.get("command") or "")[:200]
-    snap, nodes, tid, attitudes = _ipnet_view(token)
-    out = ipnet.shell(line, snap, nodes, attitudes=attitudes)
+    snap, nodes, tid, attitudes, jammed = _ipnet_view(token)
+    out = ipnet.shell(line, snap, nodes, attitudes=attitudes, jammed=jammed)
     out["team"] = tid
     return out
 
@@ -848,6 +854,78 @@ async def net_telemetry(sat: str = "", token: str | None = None):
     }
     return {"frame": frame, "hardened": True,
             "note": "测控站为隔离网，仅提供星上遥测只读视图；ttc_hardened"}
+
+
+# ---------------------------------------------------------------- 无线对抗层（RF / GNSS）
+
+def _rf_tid(token: str | None) -> int:
+    team = team_by_token(token) if (token and DB is not None) else None
+    return int(team["id"]) if team else 0
+
+
+def _rf_status(token: str | None) -> dict:
+    snap = universe_snapshot(ORBITS)
+    when = datetime.fromisoformat(snap["ts"].replace("Z", "+00:00")) if snap.get("ts") else None
+    return rf.status(_rf_tid(token), snap, when)
+
+
+@app.get("/api/rf/status")
+async def rf_status(token: str | None = None):
+    """无线对抗态势：干扰机评估、被压制卫星、GNSS 可见星与定位解算。"""
+    return _rf_status(token)
+
+
+@app.post("/api/rf/jam")
+async def rf_jam(request: Request):
+    """开启 / 关闭干扰机。band=sband 目标为卫星，band=l1 目标为导航接收机。"""
+    body = await request.json()
+    tid = _rf_tid(body.get("token"))
+    action = str(body.get("action") or "on").lower()
+    if action == "off":
+        rf.set_jammer(tid, on=False)
+    else:
+        rf.set_jammer(
+            tid, on=True,
+            band=str(body.get("band") or rf.BAND_SBAND),
+            target=(str(body.get("target")) if body.get("target") else None),
+            eirp_dbw=body.get("eirp_dbw", 60.0),
+            lat=body.get("lat"),
+            lon=body.get("lon"),
+        )
+    return _rf_status(body.get("token"))
+
+
+@app.post("/api/rf/spoof")
+async def rf_spoof(request: Request):
+    """注入 / 撤销 GNSS 星历欺骗（卫星广播位置偏移 + 钟差）。"""
+    body = await request.json()
+    tid = _rf_tid(body.get("token"))
+    action = str(body.get("action") or "on").lower()
+    if action == "off":
+        rf.set_spoof(tid, on=False)
+    else:
+        rf.set_spoof(
+            tid, on=True,
+            north_km=body.get("north_km", 0.0),
+            east_km=body.get("east_km", 0.0),
+            up_km=body.get("up_km", 0.0),
+            clock_bias_us=body.get("clock_bias_us", 0.0),
+            lat=body.get("lat"),
+            lon=body.get("lon"),
+        )
+    return _rf_status(body.get("token"))
+
+
+@app.post("/api/rf/reset")
+async def rf_reset(request: Request):
+    """清空本队的干扰机与欺骗状态。"""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    token = body.get("token") if isinstance(body, dict) else None
+    rf.reset(_rf_tid(token))
+    return _rf_status(token)
 
 
 _INTERNAL_ACTIONS = {

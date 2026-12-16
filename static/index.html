@@ -6,7 +6,7 @@
 <title>HACK THE ORBIT // 卫星网络安全靶场</title>
 <link rel="preload" href="/static/fonts/Rajdhani-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/static/fonts/ChakraPetch-500.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/style.css?v=8o">
+<link rel="stylesheet" href="/static/style.css?v=8p">
 </head>
 <body data-view="welcome">
 <div class="fx-grid" aria-hidden="true"></div>
@@ -21,6 +21,7 @@
     <button class="nav-tab active" data-view="welcome">概览</button>
     <button class="nav-tab" data-view="bridge">指挥中心</button>
     <button class="nav-tab" data-view="net">网络攻防</button>
+    <button class="nav-tab" data-view="rf">无线对抗</button>
     <button class="nav-tab" data-view="attack">攻击终端</button>
   </div>
   <div class="topbar-right">
@@ -270,6 +271,7 @@
       <div><span>直连</span><b id="net-count-direct">--</b></div>
       <div><span>中继</span><b id="net-count-relay">--</b></div>
       <div><span>硬边界</span><b id="net-count-hardened">--</b></div>
+      <div><span>压制</span><b id="net-count-jammed">--</b></div>
       <div><span>仿真时刻</span><b id="net-ts">--</b></div>
     </div>
   </div>
@@ -278,7 +280,7 @@
       <div class="panel-head"><h2>IP 路由表</h2><span class="live-tag">LIVE · 轨道实时</span></div>
       <div class="net-legend">
         <span><i class="dot-direct"></i>直连</span><span><i class="dot-relay"></i>中继</span>
-        <span><i class="dot-hard"></i>硬边界</span><span><i class="dot-down"></i>不可达</span>
+        <span><i class="dot-hard"></i>硬边界</span><span><i class="dot-jam"></i>压制</span><span><i class="dot-down"></i>不可达</span>
       </div>
       <div class="net-table-wrap">
         <table class="net-table">
@@ -309,7 +311,78 @@
   </div>
 </div>
 
-<!-- ==================== 04 攻击终端 ==================== -->
+<!-- ==================== 04 无线对抗（RF / GNSS） ==================== -->
+<div class="view view-rf" id="view-rf">
+  <div class="net-head">
+    <div class="net-title">
+      <div class="eyebrow">RF COUNTERMEASURE · J/S LINK BUDGET</div>
+      <h2>无线干扰与 GNSS 欺骗</h2>
+      <p>干扰机按 EIRP 与自由空间损耗算干信比；被压制的卫星在 IP 层直接断链。GNSS 篡改广播星历，地面解算位置整体漂移。</p>
+    </div>
+    <div class="net-stats" id="rf-stats">
+      <div><span>干信比 J/S</span><b id="rf-js">--</b></div>
+      <div><span>压制判定</span><b id="rf-verdict">--</b></div>
+      <div><span>GNSS 定位</span><b id="rf-gnss-state">--</b></div>
+      <div><span>定位误差</span><b id="rf-pos-err">--</b></div>
+    </div>
+  </div>
+  <div class="rf-grid">
+    <section class="panel rf-jam-panel">
+      <div class="panel-head"><h2>干扰机 · JAMMER</h2><span class="live-tag" id="rf-jam-tag">LINK BUDGET</span></div>
+      <div class="rf-form">
+        <label><span>频段 / 目标</span>
+          <select id="rf-band">
+            <option value="sband">S 波段上行 2.2 GHz · 打卫星</option>
+            <option value="l1">GNSS L1 1.575 GHz · 打接收机</option>
+          </select>
+        </label>
+        <label><span>目标星（上行压制）</span>
+          <select id="rf-target"></select>
+        </label>
+        <label><span>干扰 EIRP（dBW）</span>
+          <input id="rf-eirp" type="number" min="0" max="80" step="1" value="62">
+        </label>
+        <label><span>干扰机纬度</span>
+          <input id="rf-lat" type="number" step="0.1" min="-90" max="90" value="34.34">
+        </label>
+        <label><span>干扰机经度</span>
+          <input id="rf-lon" type="number" step="0.1" min="-180" max="180" value="108.94">
+        </label>
+      </div>
+      <div class="rf-actions">
+        <button id="btn-rf-jam-on" class="btn-primary">开启干扰</button>
+        <button id="btn-rf-jam-off" class="btn-outline">关闭干扰</button>
+      </div>
+      <div class="rf-readout" id="rf-jam-readout">尚未开启干扰机。</div>
+      <div class="tm-note">压制门限 J/S ≥ +3 dB。被压制的星在「网络攻防」路由表里显示为「压制」，ping / nc 同步断链；关闭干扰后恢复。</div>
+    </section>
+
+    <div class="rf-side">
+      <section class="panel rf-gnss-panel">
+        <div class="panel-head"><h2>GNSS 定位解算</h2><span class="live-tag" id="rf-gnss-tag">LOCKED</span></div>
+        <div class="rf-readout" id="rf-gnss-readout">--</div>
+        <div class="rf-form rf-spoof-form">
+          <label><span>北向偏移 km</span><input id="rf-spoof-n" type="number" step="0.1" value="0"></label>
+          <label><span>东向偏移 km</span><input id="rf-spoof-e" type="number" step="0.1" value="0"></label>
+          <label><span>天向偏移 km</span><input id="rf-spoof-u" type="number" step="0.1" value="0"></label>
+          <label><span>星历钟偏 μs</span><input id="rf-spoof-c" type="number" step="0.1" value="0"></label>
+        </div>
+        <div class="rf-actions">
+          <button id="btn-rf-spoof-on" class="btn-primary">注入欺骗星历</button>
+          <button id="btn-rf-spoof-off" class="btn-outline">撤销欺骗</button>
+        </div>
+        <div class="tm-note">截获广播星历，把卫星位置整体偏移 Δ、钟差偏移 δt 后重发；接收机毫不知情，用被篡改星历做最小二乘解算，算出的坐标就是错的。</div>
+      </section>
+
+      <section class="panel rf-bird-panel">
+        <div class="panel-head"><h2>GNSS 可见星</h2><span class="live-tag" id="rf-bird-tag">GEOMETRY</span></div>
+        <div class="rf-birds" id="rf-birds">--</div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 05 攻击终端 ==================== -->
 <div class="view view-attack" id="view-attack">
   <div class="attack-head">
     <button id="btn-back-bridge" class="ghost-button">← 指挥中心</button>
@@ -500,6 +573,6 @@
   }
 }
 </script>
-<script type="module" src="/static/app.js?v=8o"></script>
+<script type="module" src="/static/app.js?v=8p"></script>
 </body>
 </html>

@@ -79,7 +79,7 @@ async def main():
         health = json.loads(urllib.request.urlopen(BASE + "/api/health", timeout=5).read())
         check("服务端形态为 range", health.get("edition") == "range", health.get("edition"))
         ver = await evaluate("document.querySelector('script[type=module]').src")
-        check("静态资源为 v=8o", "v=8o" in str(ver), ver)
+        check("静态资源为 v=8p", "v=8p" in str(ver), ver)
 
         # --- 1. 形态徽标可点 + 预览切换 ---
         badge_tag = await evaluate("document.getElementById('edition-badge').tagName")
@@ -135,7 +135,7 @@ async def main():
             exists = await evaluate(f"!!document.getElementById('{eid}')")
             check(f"告警弹窗元素存在 {eid}", exists is True, exists)
         # 从服务端拉源码，确认 checkLinkAlert 已挂进 updateLinkUI 且两种分支都在
-        src = urllib.request.urlopen(BASE + "/static/app.js?v=8o", timeout=5).read().decode("utf-8", "replace")
+        src = urllib.request.urlopen(BASE + "/static/app.js?v=8p", timeout=5).read().decode("utf-8", "replace")
         check("链路告警函数已定义", "function checkLinkAlert(view)" in src)
         check("告警挂进 updateLinkUI", "checkLinkAlert(view);" in src)
         check("含卫星不可达分支", "卫星已离开通信范围" in src)
@@ -246,6 +246,100 @@ async def main():
         tm = await evaluate("document.getElementById('net-tm-frame').textContent")
         check("遥测帧渲染 SYNC/APID", "SYNC" in str(tm) and "APID" in str(tm), str(tm)[:100])
         check("遥测标注 READ_ONLY", "READ_ONLY" in str(tm), str(tm)[-80:])
+
+        # --- 4c. 无线对抗：干扰机链路预算 + 压制断链 + GNSS 星历欺骗 ---
+        check("存在无线对抗 tab",
+              await evaluate("!!document.querySelector('.nav-tab[data-view=rf]')") is True)
+        check("存在无线对抗视图",
+              await evaluate("!!document.getElementById('view-rf')") is True)
+        health_rf = json.loads(urllib.request.urlopen(BASE + "/api/health", timeout=5).read())
+        check("health 暴露 rf 能力", (health_rf.get("rf") or {}).get("enabled") is True,
+              health_rf.get("rf"))
+
+        rf0 = json.loads(urllib.request.urlopen(BASE + "/api/rf/status", timeout=10).read())
+        gnss0 = rf0.get("gnss") or {}
+        check("GNSS 初始 LOCKED 且误差≈0",
+              gnss0.get("state") == "LOCKED"
+              and ((gnss0.get("error") or {}).get("total_m", 99) < 1.0),
+              (gnss0.get("state"), gnss0.get("error")))
+        check("GNSS 可见星 ≥4", (gnss0.get("visible_count") or 0) >= 4,
+              gnss0.get("visible_count"))
+
+        topo_rf = json.loads(urllib.request.urlopen(
+            BASE + "/api/net/topology?token=" + str(token), timeout=10).read())
+        direct_ips = {r["ip"] for r in topo_rf.get("routes", []) if r.get("status") == "DIRECT"}
+        target_node = next((n for n in topo_rf.get("nodes", [])
+                            if n.get("role") == "obc" and n.get("ip") in direct_ips), None)
+        check("存在直连的 OBC 目标节点", target_node is not None,
+              [n.get("id") for n in topo_rf.get("nodes", [])][:4])
+        if target_node:
+            sat_id, sat_ip = target_node["sat"], target_node["ip"]
+            code, jam = post_json("/api/rf/jam", {
+                "token": token, "action": "on", "band": "sband", "target": sat_id,
+                "eirp_dbw": 80, "lat": 34.34, "lon": 108.94})
+            assess = jam.get("assessment") or {}
+            check("开启 S 波段干扰返回评估",
+                  code == 200 and assess.get("suppressed") is True, assess)
+            check("高 EIRP 压制目标星", sat_id in (jam.get("jammed_sats") or []),
+                  jam.get("jammed_sats"))
+            topo_j = json.loads(urllib.request.urlopen(
+                BASE + "/api/net/topology?token=" + str(token), timeout=10).read())
+            row_j = next((r for r in topo_j.get("routes", []) if r["ip"] == sat_ip), None)
+            check("IP 路由显示 JAMMED", row_j is not None and row_j.get("status") == "JAMMED",
+                  row_j)
+            _, sh = post_json("/api/net/shell", {"token": token,
+                                                 "command": f"ping {sat_ip}"})
+            check("shell ping 被压制星返回 JAMMED",
+                  "JAMMED" in "\n".join(sh.get("lines", [])), sh.get("lines"))
+
+            await evaluate("document.querySelector('.nav-tab[data-view=rf]').click()")
+            await asyncio.sleep(1.2)
+            check("切换到 rf 视图",
+                  await evaluate("document.body.dataset.view") == "rf")
+            rf_dom = await evaluate("document.getElementById('rf-js').textContent")
+            check("RF 面板显示 J/S 数值", "dB" in str(rf_dom), rf_dom)
+            read_dom = await evaluate("document.getElementById('rf-jam-readout').textContent")
+            check("干扰机回执含压制判定", "压制成功" in str(read_dom), str(read_dom)[:160])
+            await evaluate("document.getElementById('btn-rf-jam-off').click()")
+            await asyncio.sleep(0.8)
+            topo_back = json.loads(urllib.request.urlopen(
+                BASE + "/api/net/topology?token=" + str(token), timeout=10).read())
+            row_b = next((r for r in topo_back.get("routes", []) if r["ip"] == sat_ip), None)
+            check("关闭干扰后路由恢复 DIRECT",
+                  row_b is not None and row_b.get("status") == "DIRECT", row_b)
+
+        # GNSS 星历欺骗：北向 0.5 km / 东向 -0.2 km
+        code, sp = post_json("/api/rf/spoof", {
+            "token": token, "action": "on", "north_km": 0.5, "east_km": -0.2})
+        g_sp = sp.get("gnss") or {}
+        err_sp = g_sp.get("error") or {}
+        check("欺骗后 GNSS 判 SPOOFED", g_sp.get("state") == "SPOOFED", g_sp.get("state"))
+        check("定位误差北向≈500m", abs(err_sp.get("north_m", 0) - 500) < 5, err_sp)
+        check("定位误差东向≈-200m", abs(err_sp.get("east_m", 0) + 200) < 5, err_sp)
+        # 前端 4s 轮询一次 RF 态势，等一轮再断言 DOM
+        await asyncio.sleep(4.5)
+        g_dom = await evaluate("document.getElementById('rf-gnss-state').textContent")
+        check("前端显示 SPOOFED", str(g_dom) == "SPOOFED", g_dom)
+        read_gnss = await evaluate("document.getElementById('rf-gnss-readout').textContent")
+        check("前端显示定位误差 ≈538.5 m",
+              "定位误差" in str(read_gnss) and "538.5" in str(read_gnss),
+              str(read_gnss)[:160])
+
+        # L1 干扰 → GNSS 失锁（压制优先于欺骗）
+        code, jl = post_json("/api/rf/jam", {
+            "token": token, "action": "on", "band": "l1", "eirp_dbw": 20,
+            "lat": 34.3416, "lon": 108.9398})
+        check("L1 干扰使 GNSS 失锁 JAMMED", (jl.get("gnss") or {}).get("state") == "JAMMED",
+              (jl.get("gnss") or {}).get("state"))
+
+        # 清理本队 RF 状态，避免影响后续刷新的拓扑断言
+        post_json("/api/rf/reset", {"token": token})
+        rf_clean = json.loads(urllib.request.urlopen(
+            BASE + "/api/rf/status?token=" + str(token), timeout=10).read())
+        check("reset 清空干扰与欺骗",
+              (rf_clean.get("gnss") or {}).get("state") == "LOCKED"
+              and not rf_clean.get("jammed_sats"),
+              ((rf_clean.get("gnss") or {}).get("state"), rf_clean.get("jammed_sats")))
 
         # --- 5. 控制台无 JS 报错 ---
         errs = await evaluate("(window.__uierr||[]).length")

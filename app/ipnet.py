@@ -130,13 +130,14 @@ def _bfs(adj: dict[str, set[str]], start: str) -> dict[str, int]:
 
 
 def route(src_ip: str, dst_ip: str, snapshot: dict, nodes: list[dict],
-          attitude: dict | None = None) -> dict:
+          attitude: dict | None = None,
+          jammed: set[str] | None = None) -> dict:
     """解析一条 IP 路径。
 
-    返回 status ∈ DIRECT / RELAY / UNREACHABLE / HARDENED / LOCAL。
+    返回 status ∈ DIRECT / RELAY / UNREACHABLE / HARDENED / JAMMED / LOCAL。
     通断来自 direct_ids 与 ISL 邻接；时延来自轨道单程时延 + 每跳处理；
-    姿态注入的额外丢包/带宽直接叠进本层回执 —— 姿态偏出去，ping 就丢包，
-    这就是"卫星味"落在 IP 包上、而不只是前端动画的地方。
+    姿态注入的额外丢包/带宽直接叠进本层回执；目标星被 RF 上行压制时
+    整条星地路径判为 JAMMED —— 干扰机功率够大，ping/nc 当场断链。
     """
     by_ip = node_index(nodes)
     src = by_ip.get(src_ip) or {"id": src_ip, "segment": "ground"}
@@ -159,7 +160,11 @@ def route(src_ip: str, dst_ip: str, snapshot: dict, nodes: list[dict],
         return result
 
     def finish(r: dict) -> dict:
-        """统一收尾：把目标星姿态状态叠进已算好的路径回执。"""
+        """统一收尾：目标星 RF 压制 / 姿态状态叠进已算好的路径回执。"""
+        if jammed and dst.get("sat") in jammed and r["status"] in ("DIRECT", "RELAY"):
+            r["status"] = "JAMMED"
+            r["reason"] = "rf_uplink_jammed"
+            r["degraded"] = True
         if attitude and dst.get("sat") and r["status"] in ("DIRECT", "RELAY"):
             extra = float(attitude.get("extra_loss") or 0.0)
             scale = float(attitude.get("bandwidth_scale") or 1.0)
@@ -235,7 +240,7 @@ def route(src_ip: str, dst_ip: str, snapshot: dict, nodes: list[dict],
 def describe_route(r: dict) -> str:
     verb = {
         "DIRECT": "直连", "RELAY": "中继", "UNREACHABLE": "不可达",
-        "HARDENED": "硬边界", "LOCAL": "本地总线",
+        "HARDENED": "硬边界", "JAMMED": "上行压制", "LOCAL": "本地总线",
     }.get(r["status"], r["status"])
     line = (f"{verb} {r['dst']}  hops={r['hops']}  rtt={r['rtt_ms']:.1f}ms"
             f"  path={'→'.join(str(p) for p in r['path']) or '--'}")
@@ -245,13 +250,14 @@ def describe_route(r: dict) -> str:
 
 
 def route_table(snapshot: dict, nodes: list[dict], src_ip: str = "10.32.1.10",
-                attitudes: dict[str, dict] | None = None) -> list[dict]:
+                attitudes: dict[str, dict] | None = None,
+                jammed: set[str] | None = None) -> list[dict]:
     rows = []
     for n in nodes:
         if n["ip"] == src_ip:
             continue
         att = (attitudes or {}).get(n.get("sat")) if n.get("sat") else None
-        r = route(src_ip, n["ip"], snapshot, nodes, att)
+        r = route(src_ip, n["ip"], snapshot, nodes, att, jammed=jammed)
         rows.append({
             "ip": n["ip"], "name": n["name"], "kind": n["kind"],
             "segment": n["segment"], "status": r["status"],
@@ -271,7 +277,8 @@ DEFAULT_SRC_IP = "10.32.1.10"  # 用户终端：选手的 IP 起点
 
 def shell(line: str, snapshot: dict, nodes: list[dict],
           src_ip: str = DEFAULT_SRC_IP,
-          attitudes: dict[str, dict] | None = None) -> dict:
+          attitudes: dict[str, dict] | None = None,
+          jammed: set[str] | None = None) -> dict:
     """用户态网络 shell：解析 ping / nc / ip route / help。
 
     不真的发 ICMP：连通性由 route() 按轨道快照算，回执即结论。
@@ -297,11 +304,11 @@ def shell(line: str, snapshot: dict, nodes: list[dict],
     elif cmd == "addr":
         lines = [f"inet {src_ip}/24  segment GROUND  gateway 10.32.1.1"]
     elif cmd == "ip" and len(parts) >= 2 and parts[1].lower() == "route":
-        rows = route_table(snapshot, nodes, src_ip)
+        rows = route_table(snapshot, nodes, src_ip, attitudes=attitudes, jammed=jammed)
         lines = [f"{'目标':<16}{'类型':<10}{'状态':<12}{'跳':<4}{'RTT'}"]
         for row in rows:
             verb = {"DIRECT": "直连", "RELAY": "中继", "UNREACHABLE": "不可达",
-                    "HARDENED": "硬边界", "LOCAL": "本地"}.get(row["status"], row["status"])
+                    "HARDENED": "硬边界", "JAMMED": "压制", "LOCAL": "本地"}.get(row["status"], row["status"])
             lines.append(f"{row['ip']:<16}{row['kind']:<10}{verb:<12}"
                          f"{row['hops']:<4}{row['rtt_ms']:.1f}ms")
     elif cmd in ("ping", "nc"):
@@ -313,7 +320,7 @@ def shell(line: str, snapshot: dict, nodes: list[dict],
             att = None
             if node and node.get("sat") and attitudes:
                 att = attitudes.get(node["sat"])
-            r = route(src_ip, dst, snapshot, nodes, att)
+            r = route(src_ip, dst, snapshot, nodes, att, jammed=jammed)
             if cmd == "ping":
                 if r["status"] in ("DIRECT", "RELAY", "LOCAL"):
                     seq = []
@@ -330,6 +337,9 @@ def shell(line: str, snapshot: dict, nodes: list[dict],
                 elif r["status"] == "HARDENED":
                     lines = [f"PING {dst}: 拒绝 · {TTC_HARDENED}",
                              "测控站为物理隔离网，不响应来自用户段的任何探测。"]
+                elif r["status"] == "JAMMED":
+                    lines = [f"PING {dst}: 100% 丢包 · JAMMED ({r['reason']})",
+                             "RF 上行压制中：干扰机干信比超过门限，星地链路已断。"]
                 else:
                     lines = [f"PING {dst}: 不可达 · {r['reason']}"]
             else:  # nc
@@ -339,6 +349,8 @@ def shell(line: str, snapshot: dict, nodes: list[dict],
                              "  提示：真实业务连接请使用页面提供的星地终端。"]
                 elif r["status"] == "HARDENED":
                     lines = [f"CONNECT {dst} ... 拒绝 · {TTC_HARDENED}"]
+                elif r["status"] == "JAMMED":
+                    lines = [f"CONNECT {dst} ... 失败 · {r['reason']}（RF 上行压制）"]
                 else:
                     lines = [f"CONNECT {dst} ... 失败 · {r['reason']}"]
     else:
