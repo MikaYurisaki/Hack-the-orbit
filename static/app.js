@@ -3011,9 +3011,15 @@ function renderCapture() {
   const c = (d && d.conditions) || {};
   const state = d ? d.state : "NOMINAL";
   const ready = !!c.ready;
-  badge.textContent = state === "CAPTURED" ? "CAPTURED"
+  const att = String(c.attitude_state || "").toUpperCase();
+  // 姿态状态要露出来：之前占位一律写 NOMINAL，DRIFT/TUMBLE 分不清，
+  // 用户看到 θ=4.0° 却不知道为什么"后果"不亮（TUMBLE 才亮）。
+  const phase = state === "CAPTURED" ? "CAPTURED"
     : state === "CONTENDING" ? "CONTENDING"
-      : state === "LOST" ? "LOST" : ready ? "READY" : "NOMINAL";
+      : state === "LOST" ? "LOST"
+        : ready ? "READY"
+          : (att === "TUMBLE" || att === "DRIFT" || att === "LOST") ? att : "NOMINAL";
+  badge.textContent = phase;
   badge.className = "cap-state" + (state === "CAPTURED" ? " on"
     : state === "LOST" ? " bad"
       : (state === "CONTENDING" || ready) ? " ready" : "");
@@ -3048,9 +3054,15 @@ function renderCapture() {
     const safe = c.safe_mode === undefined ? "--" : (c.safe_mode ? "ON" : "OFF");
     const tel = `S=${flag(c.sustainable)} E=${flag(c.exclusive)} F=${flag(c.effect)}`
       + ` · θ=${num(c.pointing_error_deg)}° · M=${num(c.link_margin_db)}dB · SAFE=${safe}`;
-    note.textContent = state === "CAPTURED" ? `CAPTURED · ${tel}`
+    let miss = "";
+    if (!ready && state !== "CAPTURED" && state !== "CONTENDING") {
+      if (!c.sustainable) miss = " · 缺 三舱全通(S=0)";
+      else if (!c.exclusive) miss = c.safe_mode ? " · 缺 排他：先关安全模式(safe off)" : " · 缺 排他：姿态未偏出标称锥";
+      else if (!c.effect) miss = " · 缺 后果：状态要 TUMBLE 或余量<0";
+    }
+    note.textContent = (state === "CAPTURED" ? `CAPTURED · ${tel}`
       : state === "LOST" ? `LOST · ${tel}`
-        : `${ready ? "READY" : "NOMINAL"} · ${tel}`;
+        : `${ready ? "READY" : phase} · ${tel}`) + miss;
   }
 }
 
