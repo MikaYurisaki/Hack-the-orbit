@@ -6,7 +6,7 @@
 <title>HACK THE ORBIT // 卫星网络安全靶场</title>
 <link rel="preload" href="/static/fonts/Rajdhani-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/static/fonts/ChakraPetch-500.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/style.css?v=8n">
+<link rel="stylesheet" href="/static/style.css?v=8o">
 </head>
 <body data-view="welcome">
 <div class="fx-grid" aria-hidden="true"></div>
@@ -20,6 +20,7 @@
   <div class="nav-tabs">
     <button class="nav-tab active" data-view="welcome">概览</button>
     <button class="nav-tab" data-view="bridge">指挥中心</button>
+    <button class="nav-tab" data-view="net">网络攻防</button>
     <button class="nav-tab" data-view="attack">攻击终端</button>
   </div>
   <div class="topbar-right">
@@ -257,7 +258,58 @@
   </div>
 </div>
 
-<!-- ==================== 03 攻击终端 ==================== -->
+<!-- ==================== 03 网络攻防（IP 层） ==================== -->
+<div class="view view-net" id="view-net">
+  <div class="net-head">
+    <div class="net-title">
+      <div class="eyebrow">LINK SEGMENT · 10.32.0.0/16</div>
+      <h2>卫星网络攻防</h2>
+      <p>星地 / 星间全部走 IP。路由通断由真实轨道算出来——过顶才通，过顶就断。</p>
+    </div>
+    <div class="net-stats" id="net-stats">
+      <div><span>直连</span><b id="net-count-direct">--</b></div>
+      <div><span>中继</span><b id="net-count-relay">--</b></div>
+      <div><span>硬边界</span><b id="net-count-hardened">--</b></div>
+      <div><span>仿真时刻</span><b id="net-ts">--</b></div>
+    </div>
+  </div>
+  <div class="net-grid">
+    <section class="panel net-map-panel">
+      <div class="panel-head"><h2>IP 路由表</h2><span class="live-tag">LIVE · 轨道实时</span></div>
+      <div class="net-legend">
+        <span><i class="dot-direct"></i>直连</span><span><i class="dot-relay"></i>中继</span>
+        <span><i class="dot-hard"></i>硬边界</span><span><i class="dot-down"></i>不可达</span>
+      </div>
+      <div class="net-table-wrap">
+        <table class="net-table">
+          <thead><tr><th>节点</th><th>IP</th><th>段</th><th>状态</th><th>跳</th><th>RTT</th></tr></thead>
+          <tbody id="net-routes"><tr><td colspan="6" class="net-empty">先建立身份并进入视图</td></tr></tbody>
+        </table>
+      </div>
+      <div class="hint-line">测控站 <span>10.32.1.53</span> 属隔离网，任何探测返回 <span>ttc_hardened</span>；只能读星上遥测。</div>
+    </section>
+
+    <div class="net-side">
+      <section class="panel net-shell-panel">
+        <div class="panel-head"><h2>NET SHELL</h2><span class="live-tag">用户态</span></div>
+        <div id="net-log" class="net-log"><div class="net-line dim">输入 HELP 查看命令。试试 ping 10.32.1.53</div></div>
+        <div class="console-input-row">
+          <span class="console-prompt">NET&gt;</span>
+          <input id="net-input" placeholder="ip route · ping <ip> · nc <ip> [port]" autocomplete="off" spellcheck="false">
+          <button id="btn-net-send" class="btn-outline">执行</button>
+        </div>
+      </section>
+
+      <section class="panel net-tm-panel">
+        <div class="panel-head"><h2>测控遥测 · 只读</h2><span class="live-tag">CCSDS</span></div>
+        <div class="tm-frame" id="net-tm-frame">同步头 --</div>
+        <div class="tm-note">测控站不可攻。攻击者只能让遥测显示假状态——需先拿到星上 TT&C 应答机。</div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 04 攻击终端 ==================== -->
 <div class="view view-attack" id="view-attack">
   <div class="attack-head">
     <button id="btn-back-bridge" class="ghost-button">← 指挥中心</button>
@@ -448,6 +500,6 @@
   }
 }
 </script>
-<script type="module" src="/static/app.js?v=8n"></script>
+<script type="module" src="/static/app.js?v=8o"></script>
 </body>
 </html>

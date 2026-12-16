@@ -139,7 +139,48 @@ body[data-edition="ctf"] #bridge-blue { display: none; }
 .view { display: none; padding: 18px 26px 26px; max-width: 1700px; margin: 0 auto; }
 body[data-view="welcome"] #view-welcome { display: flex; flex-direction: column; min-height: calc(100vh - 58px); }
 body[data-view="bridge"] #view-bridge { display: block; }
+body[data-view="net"] #view-net { display: flex; flex-direction: column; min-height: calc(100vh - 58px); }
 body[data-view="attack"] #view-attack { display: flex; flex-direction: column; min-height: calc(100vh - 58px); }
+
+/* ---- 网络攻防（IP 层）---- */
+.net-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 14px; }
+.net-title h2 { margin: 2px 0 4px; font-family: var(--font-display); font-size: 28px; font-weight: 700; letter-spacing: .06em; color: #eaf7ff; }
+.net-title p { margin: 0; font-size: 13px; color: var(--muted); }
+.net-stats { display: flex; gap: 10px; }
+.net-stats > div {
+  --cut: 9px; min-width: 92px; padding: 8px 12px; text-align: right;
+  background: linear-gradient(160deg, rgba(12, 25, 39, .94), rgba(3, 9, 16, .97)) padding-box,
+              linear-gradient(150deg, rgba(87, 226, 255, .32), rgba(87, 226, 255, .04) 60%, rgba(87, 226, 255, .2)) border-box;
+  border: 1px solid transparent;
+  clip-path: polygon(0 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% 100%, var(--cut) 100%, 0 calc(100% - var(--cut)));
+}
+.net-stats span { display: block; font-size: 11px; letter-spacing: .12em; color: var(--muted); }
+.net-stats b { font-family: var(--font-display); font-size: 22px; font-weight: 600; color: var(--cyan); }
+.net-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(340px, .85fr); gap: 16px; flex: 1; min-height: 0; }
+.net-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.net-legend { display: flex; gap: 16px; margin-bottom: 10px; font-size: 11.5px; color: var(--muted); }
+.net-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.net-legend i { width: 8px; height: 8px; display: inline-block; transform: rotate(45deg); }
+.dot-direct { background: var(--green); } .dot-relay { background: var(--cyan); }
+.dot-hard { background: var(--amber); } .dot-down { background: var(--muted-foreground); }
+.net-table-wrap { max-height: calc(100vh - 300px); overflow-y: auto; }
+.net-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.net-table th { position: sticky; top: 0; text-align: left; padding: 7px 8px; font-family: var(--font-tech); font-size: 11px; letter-spacing: .1em; color: var(--muted); background: rgba(3, 9, 16, .96); }
+.net-table td { padding: 6px 8px; border-bottom: 1px solid rgba(87, 226, 255, .08); color: var(--foreground); }
+.net-table tr:hover td { background: rgba(87, 226, 255, .05); }
+.net-table .ip { font-family: var(--font-mono); color: var(--cyan); }
+.net-table .st-DIRECT { color: var(--green); } .net-table .st-RELAY { color: var(--cyan); }
+.net-table .st-HARDENED { color: var(--amber); } .net-table .st-UNREACHABLE { color: var(--muted-foreground); }
+.net-table .st-LOCAL { color: var(--teal, #7df2e0); }
+.net-empty { text-align: center; color: var(--muted); padding: 24px !important; }
+.net-shell-panel { display: flex; flex-direction: column; flex: 1; min-height: 220px; }
+.net-log { flex: 1; overflow-y: auto; font-family: var(--font-mono); font-size: 12px; line-height: 1.65; padding-right: 4px; }
+.net-line { white-space: pre-wrap; word-break: break-all; }
+.net-line.dim { color: var(--muted); }
+.net-line.echo { color: var(--cyan); margin-top: 6px; }
+.net-line.warn { color: var(--amber); }
+.tm-frame { font-family: var(--font-mono); font-size: 12px; line-height: 1.8; color: var(--green); padding: 10px 12px; background: rgba(2, 8, 14, .8); border-left: 2px solid rgba(58, 208, 224, .6); }
+.tm-note { margin-top: 8px; font-size: 11.5px; color: var(--muted); line-height: 1.6; }
 
 /* ================= 01 概览 ================= */
 .landing { display: grid; grid-template-columns: minmax(0, 392px) minmax(0, 1fr); gap: 30px; align-items: start; flex: 1; }

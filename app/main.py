@@ -26,7 +26,7 @@ from pydantic import BaseModel
 from . import blue as satblue
 from . import bus as satbus
 from . import capture as satcapture
-from . import challenges, config, satnet
+from . import challenges, config, ipnet, satnet
 from .challenges import DEFAULT_BY_FAMILY, ORDERED, REGISTRY, resolve
 from .link_proxy import LinkProxy
 from .orbit import ConstellationEngine, universe_probe, universe_snapshot
@@ -648,6 +648,8 @@ async def health():
         "challenges": len(ORDERED),
         "max_isl_hops": config.MAX_ISL_HOPS,
         "contact_gate": config.CONTACT_GATE_ENABLED,
+        "ipnet": {"network": ipnet.GROUND_NET, "space": ipnet.SPACE_NET,
+                  "ttc_hardened": ipnet.TTC_HARDENED, "enabled": True},
         "blue_mode": config.BLUE_MODE,
         "tle_fetched": STATE["current"].get("tle_fetched", False),
         "satellite": STATE["current"].get("satellite"),
@@ -758,6 +760,94 @@ async def universe(token: str | None = None, scope: str = ""):
         for node in data["nodes"]:
             node["attitude"] = satbus.REGISTRY.quality(team["id"], node["id"])
     return data
+
+
+def _ipnet_view(token: str | None) -> tuple[dict, list[dict], int | None, dict]:
+    """IP 层公用投影：轨道快照 + 该队可见的星 + 该队姿态。"""
+    snap = universe_snapshot(ORBITS)
+    team = team_by_token(token) if (token and DB is not None) else None
+    tid = int(team["id"]) if team else None
+    seen = discovered_ids(tid) if tid is not None else set()
+    attitudes: dict = {}
+    if tid is not None:
+        # 未侦察出的星仍作为"网络节点"存在，但不暴露身份标签；符合识别即权限。
+        for n in snap["nodes"]:
+            if n["id"] not in seen:
+                n["label"] = "UNIDENTIFIED"
+            q = satbus.REGISTRY.quality(tid, n["id"])
+            attitudes[n["id"]] = {
+                "extra_loss": q["extra_loss"],
+                "bandwidth_scale": q["bandwidth_scale"],
+                "state": q["attitude_state"],
+            }
+    return snap, ipnet.build_nodes(snap), tid, attitudes
+
+
+@app.get("/api/net/topology")
+async def net_topology(token: str | None = None):
+    """逻辑 IP 全网视图：节点编址 + 从轨道实时算出的路由表。"""
+    snap, nodes, tid, attitudes = _ipnet_view(token)
+    rows = ipnet.route_table(snap, nodes, attitudes=attitudes)
+    return {
+        "network": "10.32.0.0/16",
+        "segments": {"ground": ipnet.GROUND_NET, "space": ipnet.SPACE_NET},
+        "ts": snap.get("ts"),
+        "nodes": [{k: v for k, v in n.items() if k not in ("ecef_km",)} for n in nodes],
+        "routes": rows,
+        "src": ipnet.DEFAULT_SRC_IP,
+        "tc": {"direct": len(snap.get("direct_ids") or []),
+               "relay": sum(1 for r in rows if r["status"] == "RELAY"),
+               "hardened": sum(1 for r in rows if r["status"] == "HARDENED")},
+    }
+
+
+@app.post("/api/net/shell")
+async def net_shell(request: Request):
+    """用户态网络 shell：ping / nc / ip route / help。连通性由轨道算。"""
+    body = await request.json()
+    token = body.get("token")
+    line = str(body.get("command") or "")[:200]
+    snap, nodes, tid, attitudes = _ipnet_view(token)
+    out = ipnet.shell(line, snap, nodes, attitudes=attitudes)
+    out["team"] = tid
+    return out
+
+
+@app.get("/api/net/telemetry")
+async def net_telemetry(sat: str = "", token: str | None = None):
+    """测控站遥测只读视图：公开 CCSDS 风格帧，不含任何攻陷能力。
+
+    这是纪要把测控站做成硬边界后的唯一出口：地面看到的状态来自星上，
+    攻击者只能让遥测"显示假状态"（需先在空间段拿到 TT&C 应答机），
+    不能直接打进测控站服务器。
+    """
+    team = team_by_token(token) if (token and DB is not None) else None
+    tid = int(team["id"]) if team else None
+    if not sat:
+        sat = (team["active_challenge"] if team else "L01-01") or "L01-01"
+    bus = satbus.REGISTRY.get(tid, sat) if tid is not None else None
+    q = bus.quality() if bus else {}
+    snap = universe_snapshot(ORBITS)
+    node = next((n for n in snap["nodes"]
+                 if (n["id"] == sat)), None)
+    # CCSDS 风格：同步头 + 长度 + 遥测字，仅展示字段，供公开协议教学。
+    frame = {
+        "sync": "1ACFFC1D",
+        "apid": 0x2B,
+        "seq": int(time.time()) & 0x3FFF,
+        "length": 12,
+        "fields": {
+            "satellite": sat,
+            "attitude_state": q.get("attitude_state", "NOMINAL"),
+            "pointing_error_deg": q.get("pointing_error_deg", 0.0),
+            "link_margin_db": q.get("link_margin_db", 0.0),
+            "elevation_deg": (node or {}).get("elevation_deg", 0.0),
+        },
+        "source": "ttc-station:telemetry-ro",
+        "access": "READ_ONLY",
+    }
+    return {"frame": frame, "hardened": True,
+            "note": "测控站为隔离网，仅提供星上遥测只读视图；ttc_hardened"}
 
 
 _INTERNAL_ACTIONS = {

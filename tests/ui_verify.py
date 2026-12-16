@@ -79,7 +79,7 @@ async def main():
         health = json.loads(urllib.request.urlopen(BASE + "/api/health", timeout=5).read())
         check("服务端形态为 range", health.get("edition") == "range", health.get("edition"))
         ver = await evaluate("document.querySelector('script[type=module]').src")
-        check("静态资源为 v=8n", "v=8n" in str(ver), ver)
+        check("静态资源为 v=8o", "v=8o" in str(ver), ver)
 
         # --- 1. 形态徽标可点 + 预览切换 ---
         badge_tag = await evaluate("document.getElementById('edition-badge').tagName")
@@ -135,7 +135,7 @@ async def main():
             exists = await evaluate(f"!!document.getElementById('{eid}')")
             check(f"告警弹窗元素存在 {eid}", exists is True, exists)
         # 从服务端拉源码，确认 checkLinkAlert 已挂进 updateLinkUI 且两种分支都在
-        src = urllib.request.urlopen(BASE + "/static/app.js?v=8n", timeout=5).read().decode("utf-8", "replace")
+        src = urllib.request.urlopen(BASE + "/static/app.js?v=8o", timeout=5).read().decode("utf-8", "replace")
         check("链路告警函数已定义", "function checkLinkAlert(view)" in src)
         check("告警挂进 updateLinkUI", "checkLinkAlert(view);" in src)
         check("含卫星不可达分支", "卫星已离开通信范围" in src)
@@ -209,6 +209,43 @@ async def main():
             check("深链进攻击台不弹未锁定警告", toast2 is True, toast2)
         else:
             print("SKIP 此刻没有直连 LEO，过境倒计时跳过（换一个仿真时刻可复验）")
+
+        # --- 4b. 网络攻防视图：IP 路由表 + shell + 测控硬边界 + 遥测 ---
+        net_tab = await evaluate("!!document.querySelector('.nav-tab[data-view=net]')")
+        check("存在网络攻防 tab", net_tab is True, net_tab)
+        view_net = await evaluate("!!document.getElementById('view-net')")
+        check("存在网络攻防视图", view_net is True, view_net)
+
+        # API 三件套：拓扑 / shell / 遥测
+        topo = json.loads(urllib.request.urlopen(BASE + "/api/net/topology", timeout=10).read())
+        check("topology 编址 10.32.0.0/16", topo.get("network") == "10.32.0.0/16", topo.get("network"))
+        check("topology 有节点和路由", len(topo.get("nodes", [])) > 10 and len(topo.get("routes", [])) > 10,
+              (len(topo.get("nodes", [])), len(topo.get("routes", []))))
+        hard = [r for r in topo.get("routes", []) if r.get("ip") == "10.32.1.53"]
+        check("测控站为硬边界", len(hard) == 1 and hard[0]["status"] == "HARDENED", hard)
+        check("未登录也有直连星路由", topo.get("tc", {}).get("direct", 0) > 0, topo.get("tc"))
+
+        # 切到 net 视图，DOM 应渲染出路由表
+        await evaluate("document.querySelector('.nav-tab[data-view=net]').click()")
+        await asyncio.sleep(1.0)
+        body_view = await evaluate("document.body.dataset.view")
+        check("切换到 net 视图", body_view == "net", body_view)
+        row_count = await evaluate("document.getElementById('net-routes').children.length")
+        check("路由表渲染出行", (row_count or 0) > 10, row_count)
+        hard_cell = await evaluate("document.getElementById('net-routes').textContent")
+        check("路由表显示硬边界", "硬边界" in str(hard_cell), "")
+
+        # shell：ping 测控站必须被拒（用户态命令真实走 API）
+        await evaluate("document.getElementById('net-input').value='ping 10.32.1.53'")
+        await evaluate("document.getElementById('btn-net-send').click()")
+        await asyncio.sleep(0.8)
+        net_log = await evaluate("document.getElementById('net-log').textContent")
+        check("shell ping 测控站被拒", "ttc_hardened" in str(net_log), str(net_log)[-160:])
+
+        # 遥测只读帧
+        tm = await evaluate("document.getElementById('net-tm-frame').textContent")
+        check("遥测帧渲染 SYNC/APID", "SYNC" in str(tm) and "APID" in str(tm), str(tm)[:100])
+        check("遥测标注 READ_ONLY", "READ_ONLY" in str(tm), str(tm)[-80:])
 
         # --- 5. 控制台无 JS 报错 ---
         errs = await evaluate("(window.__uierr||[]).length")

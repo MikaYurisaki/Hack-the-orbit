@@ -132,6 +132,14 @@ RANGE_SIM_START_ISO=2026-11-23T01:30:00Z \
 
 这组参数下 LEO / MEO / GEO 三层各有卫星在地面站视野内（开局约 8 颗可直连），约 25 秒后发生一次真实的接入星切换；切换前后目标载荷星与 ISL 路由会同步重算。`RANGE_SIM_START_ISO` 固定仿真起点，便于复现；`RANGE_SIM_SPEED` 把真实 1 秒映射为 3 秒仿真时间。重启服务即可重置演示窗口。
 
+## 网络攻防视图（IP 层）
+
+第四个视图「网络攻防」把星地/星间/地面段统一编成 `10.32.0.0/16` 的 IP 网络：
+路由表的直连/中继/不可达全部由真实轨道与姿态算出（过顶才通、过顶就断），
+NET SHELL 可直接 `ping`/`nc` 验证；测控站 `10.32.1.53` 是物理隔离网硬边界，
+任何探测返回 `ttc_hardened`，只开放 CCSDS 只读遥测。详见
+`docs/架构重构_IP网络仿真层.md`。
+
 ## 交付形态
 
 同一套内核、同一个数据库，用 `RANGE_EDITION` 切成两种产品形态：
@@ -174,6 +182,9 @@ RANGE_SIM_START_ISO=2026-11-23T01:30:00Z \
 | GET | `/api/topology?orbit=all` | 三轨道混合星座拓扑（含跨轨道 ISL）；也可指定单一轨道 |
 | GET | `/api/universe` | 20 星快照、三层覆盖圈与直连统计 |
 | GET | `/api/contact?sat=G02` | 单星直连窗口：是否直连、`los_in_sec`（还能撑多久）、`aos_in_sec`（下次进场）与仿真倍速；GEO 无 LOS 返回 `null` |
+| GET | `/api/net/topology` | 逻辑 IP 全网视图（`10.32.0.0/16`）：节点编址 + 由轨道实时算出的路由表；测控站为硬边界 |
+| POST | `/api/net/shell` | 用户态网络 shell：`ip route` / `ping <ip>` / `nc <ip>` / `help`，连通性按轨道算 |
+| GET | `/api/net/telemetry?sat=` | 测控站 CCSDS 只读遥测帧（隔离网唯一出口，`access=READ_ONLY`） |
 | POST | `/api/orbit` | 切换当前链路轨道 |
 | POST | `/api/probe` | 向已知卫星发探针，回传多跳邻居与 ISL 链路 |
 | GET | `/api/bus?token=...&sat=...` | 该星三舱攻击链状态、姿态遥测与阶段得分 |

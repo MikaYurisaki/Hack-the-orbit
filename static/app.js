@@ -274,6 +274,7 @@ function setView(name) {
   document.body.dataset.view = name;
   if (name === "attack") refreshContact();
   else renderContactTimer();
+  if (name === "net") { refreshNetTopology(); refreshNetTelemetry(); }
   document.querySelectorAll(".nav-tab").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === name);
   });
@@ -3304,6 +3305,10 @@ document.querySelectorAll(".nav-tab").forEach((b) => {
     setView(b.dataset.view);
   });
 });
+$("btn-net-send").addEventListener("click", runNetCommand);
+$("net-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); runNetCommand(); }
+});
 window.addEventListener("resize", () => {
   resizeGlobe();
 });
@@ -3390,6 +3395,103 @@ if (savedTeam) {
   renderSession();
 }
 
+/* ---------------- 网络攻防（IP 层）：路由表 / shell / 遥测 ---------------- */
+
+function escapeHtml(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => (
+    {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]
+  ));
+}
+
+const NET_STATUS = {
+  DIRECT: "直连", RELAY: "中继", HARDENED: "硬边界",
+  UNREACHABLE: "不可达", LOCAL: "本地",
+};
+
+function netToken() {
+  return team ? `?token=${encodeURIComponent(team.token)}` : "";
+}
+
+async function refreshNetTopology() {
+  try {
+    const d = await api(`/api/net/topology${netToken()}`);
+    const direct = $("net-count-direct"), relay = $("net-count-relay");
+    const hard = $("net-count-hardened"), ts = $("net-ts");
+    if (direct) direct.textContent = d.tc ? d.tc.direct : "--";
+    if (relay) relay.textContent = d.tc ? d.tc.relay : "--";
+    if (hard) hard.textContent = d.tc ? d.tc.hardened : "--";
+    if (ts) ts.textContent = d.ts ? d.ts.slice(11, 19) : "--";
+    const tbody = $("net-routes");
+    if (!tbody || !Array.isArray(d.routes)) return;
+    // 硬边界与地面节点排前面，卫星按状态排，让人一眼看到测控站不可攻。
+    const order = {HARDENED: 0, DIRECT: 1, RELAY: 2, LOCAL: 3, UNREACHABLE: 4};
+    const rows = [...d.routes].sort((a, b) =>
+      (order[a.status] ?? 9) - (order[b.status] ?? 9));
+    tbody.innerHTML = rows.map((r) => {
+      const st = NET_STATUS[r.status] || r.status;
+      const degraded = r.degraded ? " title=\"姿态异常：链路已退化\"" : "";
+      return `<tr${degraded}>
+        <td>${escapeHtml(r.name || "")}</td>
+        <td class="ip">${escapeHtml(r.ip)}</td>
+        <td>${escapeHtml(r.segment || "")}</td>
+        <td class="st-${r.status}">${st}${r.degraded ? " [姿态异常]" : ""}</td>
+        <td>${r.hops}</td>
+        <td>${Number(r.rtt_ms || 0).toFixed(1)} ms</td>
+      </tr>`;
+    }).join("");
+  } catch (e) {
+    const tbody = $("net-routes");
+    if (tbody) tbody.innerHTML = `<tr><td colspan="6" class="net-empty">${escapeHtml(e.message || "加载失败")}</td></tr>`;
+  }
+}
+
+function netLine(text, kind = "") {
+  const box = $("net-log");
+  if (!box) return;
+  const el = document.createElement("div");
+  el.className = `net-line ${kind}`;
+  el.textContent = text;
+  box.appendChild(el);
+  while (box.childElementCount > 80) box.removeChild(box.firstChild);
+  box.scrollTop = box.scrollHeight;
+}
+
+async function runNetCommand() {
+  const input = $("net-input");
+  if (!input) return;
+  const command = input.value.trim();
+  if (!command) return;
+  input.value = "";
+  netLine(`NET> ${command}`, "echo");
+  try {
+    const d = await api("/api/net/shell", {
+      method: "POST",
+      body: JSON.stringify({ token: team ? team.token : null, command }),
+    });
+    (d.lines || []).forEach((line) => netLine(line));
+  } catch (e) {
+    netLine(`错误：${e.message}`, "warn");
+  }
+}
+
+async function refreshNetTelemetry() {
+  try {
+    const sat = (team && team.active_challenge) ? team.active_challenge : "L01-01";
+    const tokenPart = team ? `&token=${encodeURIComponent(team.token)}` : "";
+    const d = await api(`/api/net/telemetry?sat=${encodeURIComponent(sat)}${tokenPart}`);
+    const f = d.frame || {};
+    const el = $("net-tm-frame");
+    if (!el) return;
+    const fields = f.fields || {};
+    el.innerHTML = [
+      `SYNC  ${f.sync || "--"}   APID 0x${Number(f.apid || 0).toString(16).padStart(2, "0")}   SEQ ${f.seq ?? "--"}`,
+      `SAT   ${escapeHtml(fields.satellite || "--")}   STATE ${escapeHtml(fields.attitude_state || "--")}`,
+      `POINT ${Number(fields.pointing_error_deg || 0).toFixed(2)}°   MARGIN ${Number(fields.link_margin_db || 0).toFixed(1)} dB   EL ${Number(fields.elevation_deg || 0).toFixed(1)}°`,
+      `ACCESS ${f.access || "READ_ONLY"} · ${escapeHtml(d.note || "")}`,
+    ].map((x) => escapeHtml(x)).join("<br>");
+  } catch (e) { /* 遥测不可用时保留上一帧 */ }
+}
+
 connectWS();
 // 形态必须在首轮轮询前落定，否则 CTF 版会先闪一下占领面板再被隐藏。
 api("/api/health").then(applyEdition).catch(() => {});
@@ -3398,6 +3500,9 @@ setInterval(refreshState, 8000);
 setInterval(refreshCapture, 2000);
 setInterval(refreshBus, 5000);
 setInterval(refreshUniverse, 10000);
+/* 网络攻防视图：仅在该视图可见时轮询，避免无谓开销 */
+setInterval(() => { if (document.body.dataset.view === "net") refreshNetTopology(); }, 4000);
+setInterval(() => { if (document.body.dataset.view === "net") refreshNetTelemetry(); }, 6000);
 setInterval(loadTeacherSummary, 15000);
 /* 直连窗口：5 秒问一次服务端（服务端按轨道缓存），1 秒本地跳数 */
 setInterval(refreshContact, 5000);
