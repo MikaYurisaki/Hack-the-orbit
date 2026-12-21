@@ -746,6 +746,9 @@ async def link(token: str | None = None, scope: str = ""):
 async def universe(token: str | None = None, scope: str = ""):
     """三轨道混合星座快照：一次给出全部卫星、全部 ISL 与直连统计。"""
     data = universe_snapshot(ORBITS)
+    # 硬件接口星与多地面站：前端据此标注占位星、画三站，虚拟端不暴露更多语义。
+    data["hardware_interfaces"] = list(config.HARDWARE_INTERFACE_SATS)
+    data["ground_stations"] = [dict(gs) for gs in config.GROUND_STATIONS]
     team = team_by_token(token) if (token and DB is not None) else None
     if team is not None:
         seen = discovered_ids(team["id"])

@@ -110,6 +110,9 @@ function applyEdition(data) {
   }
   lastServerEdition = serverEdition;
   document.body.dataset.edition = viewEdition;
+  // 虚拟端已收敛为 CTF 靶场：蓝军/占领留给飞腾派硬件端，UI 不再显示。
+  const blueWrap = $("bridge-blue-wrap");
+  if (blueWrap) blueWrap.hidden = true;
   renderEditionBadge();
 }
 
@@ -269,13 +272,14 @@ function setView(name) {
       toast("未锁定目标：先在指挥中心识别并点选一颗卫星", "warn");
     }
   }
+  // 虚拟端已收敛为 CTF 靶场：无线对抗 / 网络攻防两个视图退役，
+  // 对应能力留给飞腾派硬件端。旧链接指向它们时回落到作战视图。
+  if (name === "net" || name === "rf") name = "bridge";
   const prev = document.body.dataset.view;
   if (prev === "welcome" && name !== "welcome") saveWelcomeCam();
   document.body.dataset.view = name;
   if (name === "attack") refreshContact();
   else renderContactTimer();
-  if (name === "net") { refreshNetTopology(); refreshNetTelemetry(); }
-  if (name === "rf") refreshRfStatus();
   document.querySelectorAll(".nav-tab").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === name);
   });
@@ -464,6 +468,14 @@ const bridgeFlow = new THREE.Mesh(
 );
 bridgeFlow.visible = false;
 bridgeGroup.add(bridgeFlow);
+
+/* 下行遥测流：绿色、反向跑，和上行指令（琥珀）反向，一眼看出双向链路 */
+const bridgeDownFlow = new THREE.Mesh(
+  new THREE.SphereGeometry(0.018, 10, 8),
+  new THREE.MeshBasicMaterial({ color: 0x63f0a8, transparent: true, opacity: 0.9 })
+);
+bridgeDownFlow.visible = false;
+bridgeGroup.add(bridgeDownFlow);
 
 function bridgeSatList(view) {
   const telemetry = new Map(
@@ -813,12 +825,18 @@ function renderBridgeScene(view) {
   bridgePathGeo.setDrawRange(0, n);
   bridgePathLine.visible = n > 1;
   bridgeFlow.visible = n > 1;
+  bridgeDownFlow.visible = n > 1;
   syncBridgeRouteUI(path);
   if (n > 1) {
     const t = ((performance.now() / 2600) % 1) * (n - 1);
     const i = Math.min(n - 2, Math.floor(t));
     bridgeFlow.position.copy(pts[i]).lerp(pts[i + 1], t - i);
     bridgeFlow.scale.setScalar(Math.max(1, camDist * 0.012));
+    // 下行：从目标星一路跑回地面站，慢半拍，和上行区分开
+    const tb = ((performance.now() / 3400 + 0.5) % 1) * (n - 1);
+    const ib = Math.min(n - 2, Math.floor(tb));
+    bridgeDownFlow.position.copy(pts[ib]).lerp(pts[ib + 1], tb - ib);
+    bridgeDownFlow.scale.setScalar(Math.max(1, camDist * 0.011));
   }
 
   // 投影到画布坐标，供鼠标点选
@@ -1200,6 +1218,59 @@ function renderSelectedCard() {
   }
 }
 
+/* 任务面板：目标 / 窗口 / 跳板链 / 地面站，一眼看清攻防状态。
+   硬件接口星：LEO 末星、MEO 末星、GEO 中继星（G05），现在也是普通题，
+   但在面板上单独标注，飞腾派接入时只换后端、不动 UI。 */
+let HW_INTERFACE_IDS = new Set(["L02-05", "M02-02", "G05"]);
+
+function renderMissionPanel(view) {
+  const set = (id, val) => setMetric(id, val);
+  const totalChallenges = 17;
+  set("mp-progress", `${solvedSlugs.size} / ${totalChallenges}`);
+  set("mp-target", selectedSlug || "--");
+  const c = selectedSlug ? challengeBySlug[selectedSlug] : null;
+  const solvedSel = selectedSlug ? solvedSlugs.has(selectedSlug) : false;
+  set("mp-target-orbit", !selectedSlug ? "尚未锁定"
+    : c ? `${String(c.orbit || "").toUpperCase()} · ${solvedSel ? "已攻破" : "待攻破"}` : "雷达回波 / 未识别");
+
+  const m = effectiveMetrics();
+  const aos = Number(m.aos_in_sec);
+  const los = Number(m.los_in_sec);
+  set("mp-window", Number.isFinite(los) && los > 0 ? `LOS T-${fmtSeconds(los)}`
+    : Number.isFinite(aos) && aos > 0 ? `AOS T-${fmtSeconds(aos)}` : "--");
+  set("mp-window-note", Number.isFinite(los) && los > 0 ? "卫星在视 · 抓紧作业"
+    : Number.isFinite(aos) && aos > 0 ? "窗口外 · 等待过境" : "等待链路数据");
+
+  const chain = $("mp-chain");
+  if (chain) {
+    if (!solvedSlugs.size) {
+      chain.innerHTML = '<span class="mp-chain-empty">尚未攻破任何卫星</span>';
+    } else {
+      chain.innerHTML = [...solvedSlugs]
+        .map((id) => `<span class="mp-chip${HW_INTERFACE_IDS.has(id) ? " hw" : ""}">${id}</span>`)
+        .join("");
+    }
+  }
+
+  const by = (universe && universe.visible_by_orbit) || {};
+  set("mp-gs-1", by.leo ?? "--");
+  set("mp-gs-2", by.meo ?? "--");
+  set("mp-gs-3", by.geo ?? "--");
+
+  const route = probeRoute.length ? probeRoute : (view.route || []);
+  const routeTxt = route.join(" › ");
+  set("bi-route", routeTxt ? `${routeTxt} · ${Math.max(0, route.length - 1)} 跳`
+    : solvedSlugs.size ? "未建立回传" : "未建立回传 · 先探测");
+  const uplink = !!(m.visible && m.route_status !== "no_path");
+  set("bi-up", uplink ? "UP" : "DOWN");
+  set("bi-down", uplink && solvedSlugs.size ? "DOWN" : "--");
+  const elev = $("bi-elev2"); if (elev) elev.textContent = Number.isFinite(m.elevation_deg) ? `${Number(m.elevation_deg).toFixed(1)}°` : "--";
+  const delay = $("bi-delay2"); if (delay) delay.textContent = Number.isFinite(m.delay_one_way_ms) ? `${Number(m.delay_one_way_ms).toFixed(1)}ms` : "--";
+  const fill = $("bi-progress-fill"); if (fill) fill.style.width = `${Math.min(100, (solvedSlugs.size / totalChallenges) * 100)}%`;
+  set("bi-score", team && Number.isFinite(team.score) ? String(team.score) : "0");
+  set("bi-hops", String(Math.max(0, route.length - 1)));
+}
+
 function updateIntel() {
   const c = selectedSlug ? challengeBySlug[selectedSlug] : null;
   const solved = selectedSlug ? solvedSlugs.has(selectedSlug) : false;
@@ -1280,6 +1351,7 @@ function updateIntel() {
   setMetric("bridge-payload", !selectedSlug ? "--"
     : !known ? "未识别"
       : echo ? "雷达回波" : "已识别");
+  renderMissionPanel(view);
 }
 
 async function setChallengeTo(slug) {
@@ -1671,6 +1743,63 @@ function makeLabel(text, color = "#e8eef8") {
 const gsLabel = makeLabel("西安地面站", "#ffd166");
 gsLabel.position.copy(gsNormal.clone().multiplyScalar(1.18));
 scene.add(gsLabel);
+
+/* 多地面站：喀什 / 三亚。每站可见不同卫星，攻破后解锁该站链路。
+   坐标是真实经纬度，投影方式和西安站一致。 */
+const EXTRA_GS = [
+  { name: "喀什 GS-02", lat: 39.47, lon: 75.99, color: 0xc792ea },
+  { name: "三亚 GS-03", lat: 18.25, lon: 109.51, color: 0xffb454 },
+];
+const extraGroundStations = [];
+for (const gs of EXTRA_GS) {
+  const la = gs.lat * Math.PI / 180;
+  const lo = gs.lon * Math.PI / 180;
+  const nrm = toScene([Math.cos(la) * Math.cos(lo), Math.cos(la) * Math.sin(lo), Math.sin(la)], 1).normalize();
+  const pin = new THREE.Mesh(
+    new THREE.ConeGeometry(0.018, 0.056, 12),
+    new THREE.MeshStandardMaterial({ color: gs.color, emissive: gs.color, emissiveIntensity: 0.3, roughness: 0.4 })
+  );
+  pin.position.copy(nrm.clone().multiplyScalar(1.042));
+  pin.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), nrm);
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: spriteDotTexture, color: gs.color, transparent: true, opacity: 0.85,
+    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false,
+  }));
+  glow.position.copy(nrm.clone().multiplyScalar(1.024));
+  glow.scale.setScalar(0.22);
+  const label = makeLabel(gs.name, `#${gs.color.toString(16).padStart(6, "0")}`);
+  label.position.copy(nrm.clone().multiplyScalar(1.13));
+  label.scale.set(0.44, 0.1, 1);
+  scene.add(pin); scene.add(glow); scene.add(label);
+  extraGroundStations.push({ pin, glow, label });
+}
+
+/* 三条轨道环：LEO / MEO / GEO 不同半径与倾角。只随星座在作战视图显示，
+   让"卫星在轨道上跑"一眼可见——这是之前 UI 最缺的部分。 */
+const orbitRings = [];
+for (const [key, radius, tilt, color, op] of [
+  ["leo", 1.12, 51.6, 0x57e2ff, 0.38],
+  ["meo", 1.42, 55.0, 0xc792ea, 0.3],
+  ["geo", 1.62, 0.0, 0xffb454, 0.26],
+]) {
+  const pts = [];
+  const N = 160;
+  const t = tilt * Math.PI / 180;
+  for (let i = 0; i <= N; i++) {
+    const a = (i / N) * Math.PI * 2;
+    const x = Math.cos(a) * radius;
+    const y = Math.sin(a) * radius;
+    pts.push(new THREE.Vector3(x, y * Math.cos(t), y * Math.sin(t)));
+  }
+  const ring = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(pts),
+    new THREE.LineBasicMaterial({ color, transparent: true, opacity: op,
+      blending: THREE.AdditiveBlending, depthWrite: false })
+  );
+  ring.userData.orbit = key;
+  bridgeGroup.add(ring);
+  orbitRings.push(ring);
+}
 
 function buildSatellite() {
   const group = new THREE.Group();
@@ -2589,6 +2718,9 @@ async function refreshUniverse() {
     const scope = team ? `token=${encodeURIComponent(team.token)}&scope=visible` : "";
     const u = await api(`/api/universe${scope ? `?${scope}` : ""}`);
     universe = u;
+    if (Array.isArray(u.hardware_interfaces) && u.hardware_interfaces.length) {
+      HW_INTERFACE_IDS = new Set(u.hardware_interfaces);
+    }
     if (!topology || topology.orbit === "all" || lastTopologyOrbit === "all") {
       topology = { ...u, orbit: "all" };
       updateISLLines();

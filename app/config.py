@@ -10,6 +10,17 @@ STATIC_DIR = ROOT / "static"
 # 地面站：西安
 GS_LAT_DEG = 34.3416
 GS_LON_DEG = 108.9398
+
+# 硬件接口星：LEO / MEO / GEO 各留一颗，作为后续飞腾派替换后端的占位。
+# 虚拟端它们仍是普通 CTF 题；硬件接入时只换题目后端，不动上层 UI 与判分。
+HARDWARE_INTERFACE_SATS = ("L02-05", "M02-02", "G05")
+
+# 地面站：每站可见不同卫星，攻破后可解锁该站链路（虚拟端先展示可见统计）。
+GROUND_STATIONS = (
+    {"id": "GS-01", "name": "西安", "lat_deg": 34.3416, "lon_deg": 108.9398},
+    {"id": "GS-02", "name": "喀什", "lat_deg": 39.47, "lon_deg": 75.99},
+    {"id": "GS-03", "name": "三亚", "lat_deg": 18.25, "lon_deg": 109.51},
+)
 GS_ALT_KM = 0.4
 
 # 最低可用仰角。具体值由各轨道定义覆盖。

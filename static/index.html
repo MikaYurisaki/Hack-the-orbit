@@ -6,7 +6,7 @@
 <title>HACK THE ORBIT // 卫星网络安全靶场</title>
 <link rel="preload" href="/static/fonts/Rajdhani-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/static/fonts/ChakraPetch-500.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/style.css?v=8p">
+<link rel="stylesheet" href="/static/style.css?v=8r">
 </head>
 <body data-view="welcome">
 <div class="fx-grid" aria-hidden="true"></div>
@@ -18,10 +18,8 @@
     <b>HACK <span>THE</span> ORBIT</b>
   </div>
   <div class="nav-tabs">
-    <button class="nav-tab active" data-view="welcome">概览</button>
-    <button class="nav-tab" data-view="bridge">指挥中心</button>
-    <button class="nav-tab" data-view="net">网络攻防</button>
-    <button class="nav-tab" data-view="rf">无线对抗</button>
+    <button class="nav-tab active" data-view="welcome">任务首页</button>
+    <button class="nav-tab" data-view="bridge">作战视图</button>
     <button class="nav-tab" data-view="attack">攻击终端</button>
   </div>
   <div class="topbar-right">
@@ -73,8 +71,8 @@
       </div>
 
       <button id="btn-enter-bridge" class="cta-button">
-        <span class="cta-label">进入指挥中心</span>
-        <span class="cta-sub">ORBITAL COMMAND</span>
+        <span class="cta-label">进入作战视图</span>
+        <span class="cta-sub">MISSION BOARD</span>
       </button>
     </div>
     <div class="landing-globe">
@@ -161,11 +159,43 @@
       <div class="bridge-top-right">
         <span class="bridge-clock" id="bridge-clock">--:--:--</span>
         <span class="bridge-tag dim">LINK <b id="bridge-link">--</b></span>
-        <span class="bridge-tag dim">BLUE <b id="bridge-blue">--</b></span>
+        <span class="bridge-tag dim" id="bridge-blue-wrap">BLUE <b id="bridge-blue">--</b></span>
       </div>
     </div>
 
     <div class="bridge-main">
+      <aside class="mission-panel" id="mission-panel">
+        <div class="mp-head">
+          <span>MISSION BOARD</span>
+          <b id="mp-progress">0 / 17</b>
+        </div>
+        <div class="mp-section">
+          <span class="mp-k">当前目标</span>
+          <b class="mp-v" id="mp-target">--</b>
+          <span class="mp-sub" id="mp-target-orbit">尚未锁定</span>
+        </div>
+        <div class="mp-section">
+          <span class="mp-k">可见窗口</span>
+          <b class="mp-v" id="mp-window">--</b>
+          <span class="mp-sub" id="mp-window-note">等待过境</span>
+        </div>
+        <div class="mp-section">
+          <span class="mp-k">跳板链 / 已攻破</span>
+          <div class="mp-chain" id="mp-chain"><span class="mp-chain-empty">尚未攻破任何卫星</span></div>
+        </div>
+        <div class="mp-section mp-gs">
+          <span class="mp-k">地面站 · 可见星</span>
+          <div class="mp-gs-row"><i class="gs-dot leo"></i>西安 GS-01<b id="mp-gs-1">--</b></div>
+          <div class="mp-gs-row"><i class="gs-dot meo"></i>喀什 GS-02<b id="mp-gs-2">--</b></div>
+          <div class="mp-gs-row"><i class="gs-dot geo"></i>三亚 GS-03<b id="mp-gs-3">--</b></div>
+        </div>
+        <div class="mp-section mp-legend">
+          <span class="mp-k">图例</span>
+          <span><i class="lg up"></i>上行指令</span>
+          <span><i class="lg down"></i>下行遥测</span>
+          <span><i class="lg hw"></i>硬件接口星</span>
+        </div>
+      </aside>
       <div class="main-screen" id="main-screen" role="button" tabindex="0" aria-label="星图：点击卫星锁定目标">
         <div class="screen-host" id="bridge-screen-host"></div>
         <div class="screen-scan" aria-hidden="true"></div>
@@ -212,6 +242,17 @@
           <span class="intel-k">回传路径</span>
           <b id="bi-route">--</b>
         </div>
+        <div class="bi-status-grid">
+          <div><span>上行</span><b id="bi-up">--</b></div>
+          <div><span>下行</span><b id="bi-down">--</b></div>
+          <div><span>仰角</span><b id="bi-elev2">--</b></div>
+          <div><span>时延</span><b id="bi-delay2">--</b></div>
+        </div>
+        <div class="bi-progress">
+          <span class="intel-k">攻防进度</span>
+          <div class="bi-progress-bar"><i id="bi-progress-fill"></i></div>
+          <div class="bi-progress-meta"><span>得分 <b id="bi-score">0</b></span><span>跳板 <b id="bi-hops">0</b></span></div>
+        </div>
         <button class="btn-capture" id="btn-engage" disabled>建立链路 →</button>
       </aside>
     </div>
@@ -224,7 +265,7 @@
         </div>
         <div class="nixie-cell">
           <div class="nixie amber" id="nixie-captured">00</div>
-          <span class="nixie-sub">已占领</span>
+          <span class="nixie-sub">已攻破跳板</span>
         </div>
         <div class="nixie-cell">
           <div class="nixie green" id="nixie-score">0000</div>
@@ -248,7 +289,7 @@
         <span class="console-k">ISL 跳数</span><b id="bridge-hop">--</b>
       </div>
       <div class="console center">
-        <span class="console-k">占领进度</span>
+        <span class="console-k">跳板链进度</span>
         <div class="console-slots" id="bridge-slots"></div>
       </div>
       <div class="console right">
@@ -573,6 +614,6 @@
   }
 }
 </script>
-<script type="module" src="/static/app.js?v=8p"></script>
+<script type="module" src="/static/app.js?v=8r"></script>
 </body>
 </html>
