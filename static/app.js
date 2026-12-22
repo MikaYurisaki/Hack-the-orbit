@@ -329,11 +329,17 @@ function resizeGlobe() {
   renderer.setSize(rect.width, rect.height, false);
   camera.aspect = rect.width / rect.height;
   camera.updateProjectionMatrix();
+  // 星空点尺寸跟着画布像素高度走，窗口缩放后亮度保持一致
+  skyStarUniforms.uScale.value =
+    renderer.domElement.height * 0.5 / Math.tan(THREE.MathUtils.degToRad(camera.fov) * 0.5);
 }
 
 /* 场景模式：概览看单星航线，指挥中心看整个星座 */
 function setSceneMode(mode) {
   const bridge = mode === "bridge";
+  celestialGroup.visible = !bridge;
+  // 作战视图保持原光照方向；太阳/月球/深空星场只在任务首页出现
+  if (bridge) restoreBridgeLighting();
   bridgeGroup.visible = bridge;
   linkLine.visible = !bridge;
   routeLine.visible = !bridge;
@@ -1120,6 +1126,7 @@ function restoreWelcomeCam() {
   camera.position.copy(welcomeCam.pos);
   controls.target.copy(welcomeCam.target);
   controls.update();
+  alignCelestial();
 }
 
 function setNixie(id, value, digits) {
@@ -2041,6 +2048,400 @@ const atmosphere = new THREE.Mesh(
 );
 scene.add(atmosphere);
 
+/* ================= 天体环境：太阳 / 月球 / 深空星场（仅任务首页） =================
+   作战视图保持原样：进入 bridge 时 celestialGroup 整体隐藏，主光恢复成原来的方向。
+   任务首页按当前机位把太阳与月球摆到画面上方两侧，配上地球临边辉光与银河星带；
+   后续硬件摄像头题目（拍太阳 / 拍月球）可直接复用 sunSurface / moonSurface 的世界方位。 */
+
+const ORIGINAL_SUN_DIR = sunDirection.clone();
+const celestialGroup = new THREE.Group();
+scene.add(celestialGroup);
+
+/* 太阳表面：程序化等离子体着色器（3D fbm，随时间缓慢翻涌），不依赖外部贴图 */
+const sunSurfaceUniforms = { uTime: { value: 0 } };
+const sunSurface = new THREE.Mesh(
+  new THREE.SphereGeometry(2.4, 64, 48),
+  new THREE.ShaderMaterial({
+    uniforms: sunSurfaceUniforms,
+    vertexShader: `
+      varying vec3 vPos;
+      varying vec3 vWorldNormal;
+      varying vec3 vWorldPos;
+      void main() {
+        vPos = normalize(position);
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      varying vec3 vPos;
+      varying vec3 vWorldNormal;
+      varying vec3 vWorldPos;
+      float hash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+      float noise(vec3 p) {
+        vec3 i = floor(p);
+        vec3 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        float n000 = hash(i);
+        float n100 = hash(i + vec3(1.0, 0.0, 0.0));
+        float n010 = hash(i + vec3(0.0, 1.0, 0.0));
+        float n110 = hash(i + vec3(1.0, 1.0, 0.0));
+        float n001 = hash(i + vec3(0.0, 0.0, 1.0));
+        float n101 = hash(i + vec3(1.0, 0.0, 1.0));
+        float n011 = hash(i + vec3(0.0, 1.0, 1.0));
+        float n111 = hash(i + vec3(1.0, 1.0, 1.0));
+        float nx00 = mix(n000, n100, f.x);
+        float nx10 = mix(n010, n110, f.x);
+        float nx01 = mix(n001, n101, f.x);
+        float nx11 = mix(n011, n111, f.x);
+        return mix(mix(nx00, nx10, f.y), mix(nx01, nx11, f.y), f.z);
+      }
+      float fbm(vec3 p) {
+        float a = 0.5, s = 0.0;
+        for (int i = 0; i < 5; i++) {
+          s += a * noise(p);
+          p = p * 2.03 + vec3(1.7, 9.2, 3.1);
+          a *= 0.5;
+        }
+        return s;
+      }
+      void main() {
+        vec3 p = normalize(vPos);
+        float t = uTime * 0.05;
+        vec3 warp = vec3(
+          fbm(p * 2.1 + vec3(0.0, t, 0.0)),
+          fbm(p * 2.1 + vec3(5.2, -t, 1.3)),
+          fbm(p * 2.1 + vec3(1.7, 2.8, t))
+        ) - 0.5;
+        float n = fbm(p * 3.2 + warp * 1.8 + vec3(0.0, t * 0.7, 0.0));
+        float g = fbm(p * 8.5 + warp * 2.4 - vec3(t * 0.9));
+        vec3 deep = vec3(0.92, 0.22, 0.02);
+        vec3 mid = vec3(1.0, 0.55, 0.10);
+        vec3 hot = vec3(1.0, 0.92, 0.68);
+        vec3 col = mix(deep, mid, smoothstep(0.22, 0.62, n + g * 0.24));
+        col = mix(col, hot, smoothstep(0.60, 0.88, n * 0.72 + g * 0.52));
+        float spot = smoothstep(0.76, 0.90, fbm(p * 4.6 + vec3(3.1, t * 0.4, 7.7)));
+        col *= 1.0 - spot * 0.30;
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        float ndv = clamp(dot(normalize(vWorldNormal), V), 0.0, 1.0);
+        col *= 0.74 + 0.34 * pow(1.0 - ndv, 0.7) + 0.10 * ndv;
+        gl_FragColor = vec4(col * 1.35, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  })
+);
+celestialGroup.add(sunSurface);
+
+/* 太阳光晕：径向渐变 + 柔化射线，双层叠加模拟强光溢出 */
+function makeSunGlowTexture() {
+  const c = document.createElement("canvas");
+  c.width = c.height = 512;
+  const g = c.getContext("2d");
+  const core = g.createRadialGradient(256, 256, 0, 256, 256, 256);
+  core.addColorStop(0, "rgba(255,246,222,1)");
+  core.addColorStop(0.07, "rgba(255,232,180,0.96)");
+  core.addColorStop(0.16, "rgba(255,196,110,0.62)");
+  core.addColorStop(0.36, "rgba(255,140,52,0.24)");
+  core.addColorStop(0.68, "rgba(255,110,30,0.07)");
+  core.addColorStop(1, "rgba(255,90,20,0)");
+  g.fillStyle = core;
+  g.fillRect(0, 0, 512, 512);
+  g.globalCompositeOperation = "lighter";
+  for (let i = 0; i < 46; i++) {
+    const a = (i / 46) * Math.PI * 2 + Math.sin(i * 7.3) * 0.08;
+    const len = 236 * (0.5 + 0.5 * Math.abs(Math.sin(i * 2.17 + 0.6)));
+    const x0 = 256 + Math.cos(a) * 34;
+    const y0 = 256 + Math.sin(a) * 34;
+    const gr = g.createLinearGradient(x0, y0, 256 + Math.cos(a) * len, 256 + Math.sin(a) * len);
+    gr.addColorStop(0, "rgba(255,220,160,0.34)");
+    gr.addColorStop(1, "rgba(255,160,60,0)");
+    g.strokeStyle = gr;
+    g.lineWidth = 1.4 + 3.2 * Math.abs(Math.cos(i * 1.31));
+    g.beginPath();
+    g.moveTo(x0, y0);
+    g.lineTo(256 + Math.cos(a) * len, 256 + Math.sin(a) * len);
+    g.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+const sunGlowTex = makeSunGlowTexture();
+const sunHalo = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: sunGlowTex, color: 0xffc070, transparent: true, opacity: 0.4,
+  blending: THREE.AdditiveBlending, depthWrite: false,
+}));
+sunHalo.scale.setScalar(34);
+sunHalo.renderOrder = 2;
+const sunGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: sunGlowTex, color: 0xfff4dc, transparent: true, opacity: 0.95,
+  blending: THREE.AdditiveBlending, depthWrite: false,
+}));
+sunGlow.scale.setScalar(13);
+sunGlow.renderOrder = 3;
+celestialGroup.add(sunHalo, sunGlow);
+
+/* 月球：NASA SVS CGI Moon Kit 月面反照率 + 由 LOLA 高程生成的法线贴图 */
+const moonTex = textureLoader.load("/static/textures/moon_color.jpg");
+moonTex.colorSpace = THREE.SRGBColorSpace;
+moonTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+const moonNormalTex = textureLoader.load("/static/textures/moon_normal.jpg");
+const moonSurface = new THREE.Mesh(
+  new THREE.SphereGeometry(0.66, 64, 48),
+  new THREE.MeshStandardMaterial({
+    map: moonTex,
+    normalMap: moonNormalTex,
+    normalScale: new THREE.Vector2(1.35, 1.35),
+    roughness: 0.95,
+    metalness: 0.0,
+    emissive: 0x2a3140,
+    emissiveMap: moonTex,
+    emissiveIntensity: 0.42,
+  })
+);
+celestialGroup.add(moonSurface);
+
+/* 火星：远处一颗小型赭红行星，给取景补一点太阳系纵深（未来也可作为相机观测目标） */
+const marsTex = textureLoader.load("/static/textures/mars_color.jpg");
+marsTex.colorSpace = THREE.SRGBColorSpace;
+const marsSurface = new THREE.Mesh(
+  new THREE.SphereGeometry(0.46, 32, 24),
+  new THREE.MeshStandardMaterial({
+    map: marsTex,
+    roughness: 1.0,
+    metalness: 0.0,
+    emissive: 0x2a120a,
+    emissiveMap: marsTex,
+    emissiveIntensity: 0.45,
+  })
+);
+celestialGroup.add(marsSurface);
+const marsGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: spriteDotTexture, color: 0xff8a4a, transparent: true, opacity: 0.42,
+  blending: THREE.AdditiveBlending, depthWrite: false,
+}));
+marsGlow.scale.setScalar(1.7);
+celestialGroup.add(marsGlow);
+
+/* 任务首页专用地球临边辉光：让地球边缘有一层蓝色大气散射，不是一条硬边 */
+const welcomeRim = new THREE.Mesh(
+  new THREE.SphereGeometry(1.045, 64, 40),
+  new THREE.ShaderMaterial({
+    uniforms: { sunDirection: earthMaterial.uniforms.sunDirection },
+    vertexShader: `
+      varying vec3 vWorldNormal;
+      varying vec3 vWorldPos;
+      void main() {
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 sunDirection;
+      varying vec3 vWorldNormal;
+      varying vec3 vWorldPos;
+      void main() {
+        vec3 N = normalize(vWorldNormal);
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        float rim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.6);
+        float lit = clamp(dot(N, normalize(sunDirection)) * 0.5 + 0.62, 0.0, 1.0);
+        vec3 col = mix(vec3(0.08, 0.28, 0.85), vec3(0.52, 0.82, 1.0), lit);
+        gl_FragColor = vec4(col * rim * (0.16 + 0.84 * lit) * 0.9, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    depthTest: false,
+  })
+);
+welcomeRim.renderOrder = 1;
+celestialGroup.add(welcomeRim);
+
+/* 深空星场：银河带 + 随机恒星，颜色/亮度分层并带轻微闪烁 */
+const skyStarUniforms = { uTime: { value: 0 }, uScale: { value: 300 } };
+const skyStars = (() => {
+  const count = 4200;
+  const positions = new Float32Array(count * 3);
+  const colors = new Float32Array(count * 3);
+  const sizes = new Float32Array(count);
+  const phases = new Float32Array(count);
+  const bandNormal = new THREE.Vector3(0.38, 0.80, -0.46).normalize();
+  const u = new THREE.Vector3().crossVectors(bandNormal, new THREE.Vector3(0, 0, 1)).normalize();
+  const w = new THREE.Vector3().crossVectors(bandNormal, u).normalize();
+  const c = new THREE.Color();
+  const v = new THREE.Vector3();
+  for (let i = 0; i < count; i++) {
+    if (i < count * 0.58) {
+      const ang = Math.random() * Math.PI * 2;
+      const lat = (Math.random() + Math.random() + Math.random() - 1.5) * 0.24;
+      v.copy(u).multiplyScalar(Math.cos(ang))
+        .addScaledVector(w, Math.sin(ang))
+        .addScaledVector(bandNormal, lat).normalize()
+        .multiplyScalar(78 + Math.random() * 38);
+    } else {
+      v.randomDirection().multiplyScalar(76 + Math.random() * 42);
+    }
+    positions[i * 3] = v.x;
+    positions[i * 3 + 1] = v.y;
+    positions[i * 3 + 2] = v.z;
+    const warm = Math.random() < 0.24;
+    c.setHSL(
+      warm ? 0.07 + Math.random() * 0.05 : 0.56 + Math.random() * 0.08,
+      warm ? 0.42 + Math.random() * 0.3 : 0.25 + Math.random() * 0.4,
+      0.72 + Math.random() * 0.22
+    );
+    colors[i * 3] = c.r;
+    colors[i * 3 + 1] = c.g;
+    colors[i * 3 + 2] = c.b;
+    const big = Math.random();
+    sizes[i] = big > 0.955 ? 0.72 + Math.random() * 0.42 : 0.18 + Math.random() * 0.34;
+    phases[i] = Math.random() * Math.PI * 2;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute("aColor", new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute("aSize", new THREE.BufferAttribute(sizes, 1));
+  geo.setAttribute("aPhase", new THREE.BufferAttribute(phases, 1));
+  const mat = new THREE.ShaderMaterial({
+    uniforms: skyStarUniforms,
+    vertexShader: `
+      attribute float aSize;
+      attribute float aPhase;
+      attribute vec3 aColor;
+      uniform float uTime;
+      uniform float uScale;
+      varying vec3 vColor;
+      varying float vTw;
+      void main() {
+        vColor = aColor;
+        vTw = 0.78 + 0.22 * sin(uTime * 1.3 + aPhase);
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = aSize * uScale / max(1.0, -mv.z);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vColor;
+      varying float vTw;
+      void main() {
+        vec2 p = gl_PointCoord - 0.5;
+        float d = length(p);
+        if (d > 0.5) discard;
+        float a = smoothstep(0.5, 0.04, d) * vTw;
+        gl_FragColor = vec4(vColor, a);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const pts = new THREE.Points(geo, mat);
+  pts.frustumCulled = false;
+  pts.renderOrder = 0;
+  return pts;
+})();
+celestialGroup.add(skyStars);
+
+/* 首页机位 -> 天体摆位：按相机基向量换算 NDC 方向，保证任何目标星的机位都能把太阳/月球装进画面 */
+function cameraBasis() {
+  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion).normalize();
+  const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
+  const up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion).normalize();
+  return { fwd, right, up };
+}
+function dirFromViewFraction(nx, ny) {
+  const t = Math.tan(THREE.MathUtils.degToRad(camera.fov) * 0.5);
+  const basis = cameraBasis();
+  return basis.fwd.clone()
+    .addScaledVector(basis.right, nx * t * Math.max(0.5, camera.aspect))
+    .addScaledVector(basis.up, ny * t)
+    .normalize();
+}
+const CELESTIAL_SUN_DIST = 62;
+const CELESTIAL_MOON_DIST = 19;
+const CELESTIAL_MARS_DIST = 48;
+function alignCelestial() {
+  // 主光从左前上方来：地球呈现有晨昏线的球体，而不是一张平贴图
+  const basis = cameraBasis();
+  const viewDir = basis.fwd.clone().negate();
+  const lightDir = viewDir.clone().multiplyScalar(0.84)
+    .addScaledVector(basis.right, -0.46)
+    .addScaledVector(basis.up, 0.27).normalize();
+  earthMaterial.uniforms.sunDirection.value.copy(lightDir);
+  sunLight.position.copy(lightDir).multiplyScalar(10);
+
+  // 太阳在左上、月球在右上、火星在右下，避开直连面板与左下卫星信息卡
+  const sunDir = dirFromViewFraction(-0.52, 0.68);
+  const moonDir = dirFromViewFraction(0.46, 0.64);
+  const marsDir = dirFromViewFraction(0.68, -0.40);
+  sunSurface.position.copy(sunDir).multiplyScalar(CELESTIAL_SUN_DIST);
+  sunHalo.position.copy(sunSurface.position);
+  sunGlow.position.copy(sunSurface.position);
+  moonSurface.position.copy(moonDir).multiplyScalar(CELESTIAL_MOON_DIST);
+  moonSurface.lookAt(0, 0, 0);
+  moonSurface.rotateY(-Math.PI / 2); // 月面正中（正面，多海区一侧）朝向地球
+  marsSurface.position.copy(marsDir).multiplyScalar(CELESTIAL_MARS_DIST);
+  marsGlow.position.copy(marsSurface.position);
+  marsSurface.lookAt(0, 0, 0);
+  marsSurface.rotateY(-Math.PI / 2);
+}
+function restoreBridgeLighting() {
+  earthMaterial.uniforms.sunDirection.value.copy(ORIGINAL_SUN_DIR);
+  sunLight.position.copy(ORIGINAL_SUN_DIR).multiplyScalar(10);
+}
+
+/* 把太阳/月球的世界坐标投影成首页 HUD 标签位置；被地球挡住或出画时淡出 */
+function placeSkyLabel(el, obj) {
+  if (!el) return;
+  const v = obj.position.clone().project(camera);
+  const camTo = obj.position.clone().sub(camera.position);
+  const dist = camTo.length();
+  const dir = camTo.clone().normalize();
+  const tca = -camera.position.dot(dir);
+  const perpendicularSq = camera.position.lengthSq() - tca * tca;
+  const occluded = tca > 0 && tca < dist && perpendicularSq < 1.1 * 1.1;
+  if (v.z > 1 || Math.abs(v.x) > 1.04 || Math.abs(v.y) > 1.04 || occluded) {
+    el.style.opacity = "0";
+    return;
+  }
+  el.style.opacity = "1";
+  el.style.left = `${(v.x * 0.5 + 0.5) * 100}%`;
+  el.style.top = `${(-v.y * 0.5 + 0.5) * 100}%`;
+}
+function updateSkyLabels() {
+  if (document.body.dataset.view !== "welcome") return;
+  placeSkyLabel($("sky-label-sun"), sunSurface);
+  placeSkyLabel($("sky-label-moon"), moonSurface);
+  placeSkyLabel($("sky-label-mars"), marsSurface);
+}
+function updateCelestial() {
+  if (!celestialGroup.visible) return;
+  const now = performance.now();
+  sunSurfaceUniforms.uTime.value = now / 1000;
+  skyStarUniforms.uTime.value = now / 1000;
+  sunSurface.rotation.y = now * 0.000018;
+  sunGlow.material.rotation = now * 0.000012;
+  sunHalo.material.opacity = 0.38 + 0.04 * Math.sin(now / 1800);
+  updateSkyLabels();
+}
+/* 首帧还没取景时给个兜底方位，避免天体堆在原点 */
+sunSurface.position.set(-32, 30, -38);
+sunHalo.position.copy(sunSurface.position);
+sunGlow.position.copy(sunSurface.position);
+moonSurface.position.set(8, 10, -12);
+marsSurface.position.set(24, -14, -22);
+marsGlow.position.copy(marsSurface.position);
+
 // ECEF -> Three.js：ECEF Z 作为地球上方向，ECEF 0° 经度对准纹理中心(+X)。
 // 可视化半径做对数压缩：LEO/MEO/GEO 能同屏看清，而真实高度仍留在遥测与
 // 链路时延计算里（后端用真实 ECEF，前端只改显示比例）。
@@ -2529,6 +2930,7 @@ function frameOrbit() {
   controls.maxDistance = Math.max(24, radius * 5);
   flight = null;
   controls.update();
+  alignCelestial();
   if (pendingFlySlug) {
     const slug = pendingFlySlug;
     pendingFlySlug = null;
@@ -2603,6 +3005,7 @@ function update3D() {
   const view = effectiveMetrics();
   const isBridge = document.body.dataset.view === "bridge";
   updateOrbitRings();
+  updateCelestial();
   if (isBridge) renderBridgeScene(view);
   else renderWelcomeScene(view);
 

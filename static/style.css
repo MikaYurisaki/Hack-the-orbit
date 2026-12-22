@@ -300,6 +300,41 @@ body[data-view="attack"] #view-attack { display: flex; flex-direction: column; m
 .globe-corner.tl { top: 12px; left: 12px; }
 .globe-corner.br { bottom: 12px; right: 12px; }
 
+/* 首页天体标签：随 3D 投影定位，叠在画布之上、卡片之下 */
+.sky-labels { position: absolute; inset: 0; pointer-events: none; z-index: 2; overflow: hidden; }
+.sky-label {
+  position: absolute; display: inline-flex; align-items: center; gap: 5px;
+  transform: translate(-50%, calc(-100% - 26px)); opacity: 0; transition: opacity .25s ease;
+  padding: 2px 8px 2px 6px; white-space: nowrap;
+  font-family: var(--font-tech); font-size: 10px; letter-spacing: .08em; line-height: 1.5;
+  color: #ffe3b0;
+  background: linear-gradient(140deg, rgba(8, 18, 26, .74), rgba(4, 8, 14, .52));
+  border: 1px solid rgba(255, 196, 107, .34); border-left: 2px solid rgba(255, 196, 107, .85);
+  clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%);
+  text-shadow: 0 0 10px rgba(255, 180, 84, .45);
+}
+.sky-label i { width: 5px; height: 5px; border-radius: 50%; background: #ffd58a; box-shadow: 0 0 8px #ffb454; }
+.sky-label b { font-weight: 700; letter-spacing: .12em; color: #fff1d0; }
+.sky-label span { font-family: var(--font-cn); letter-spacing: .04em; color: rgba(255, 227, 176, .86); }
+.sky-label.sun { transform: translate(-50%, calc(-100% - 34px)); }
+.sky-label.moon {
+  color: #d9e7f8;
+  border-color: rgba(190, 214, 244, .32); border-left-color: rgba(190, 214, 244, .82);
+  text-shadow: 0 0 10px rgba(140, 180, 230, .35);
+}
+.sky-label.moon i { background: #dbe8ff; box-shadow: 0 0 8px #9fc4ff; }
+.sky-label.moon b { color: #edf4ff; }
+.sky-label.moon span { color: rgba(200, 220, 246, .82); }
+.sky-label.mars {
+  transform: translate(-50%, calc(-100% - 15px));
+  color: #ffd2bd;
+  border-color: rgba(255, 146, 104, .32); border-left-color: rgba(255, 146, 104, .82);
+  text-shadow: 0 0 10px rgba(255, 120, 70, .35);
+}
+.sky-label.mars i { background: #ff9a6a; box-shadow: 0 0 8px #ff7a4a; }
+.sky-label.mars b { color: #ffe6da; }
+.sky-label.mars span { color: rgba(255, 208, 188, .82); }
+
 /* 卫星信息卡：浮在拓扑框内左下角，像一块 HUD 面板 */
 .sat-card {
   position: absolute;   left: 16px; bottom: 16px; z-index: 4;
