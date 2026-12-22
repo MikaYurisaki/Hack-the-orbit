@@ -476,6 +476,21 @@ def _los_in_sec(engine: "ConstellationEngine", idx: int | None,
     return None
 
 
+def _plane_normal(points: list[list[float]]) -> tuple[float, float, float] | None:
+    """由同一轨道面的若干卫星位置求轨道面法线（过地心平面的单位法向量）。"""
+    if len(points) < 2:
+        return None
+    a = points[0]
+    for b in points[1:]:
+        nx = a[1] * b[2] - a[2] * b[1]
+        ny = a[2] * b[0] - a[0] * b[2]
+        nz = a[0] * b[1] - a[1] * b[0]
+        norm = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if norm > 1e-3:
+            return (nx / norm, ny / norm, nz / norm)
+    return None
+
+
 def universe_snapshot(engines: dict[str, "ConstellationEngine"],
                       when: datetime | None = None) -> dict:
     """一次传播三轨道全部卫星，输出统一的混合星座快照。"""
@@ -488,6 +503,7 @@ def universe_snapshot(engines: dict[str, "ConstellationEngine"],
     coverages: dict[str, dict] = {}
     visible_by_orbit: dict[str, int] = {}
     seq_map: dict[str, int] = {}
+    orbit_planes: list[dict] = []
     for key in engines:
         for spec in config.CONSTELLATIONS.get(key, []):
             seq_map[spec["id"]] = len(seq_map) + 1
@@ -495,6 +511,7 @@ def universe_snapshot(engines: dict[str, "ConstellationEngine"],
         records = engine._snapshot(now)
         visible_by_orbit[key] = 0
         idx_by_id = {spec["id"]: i for i, spec in enumerate(engine.specs)}
+        plane_pts: dict[int, list[list[float]]] = {}
         for r in records:
             sid = r["satellite_id"]
             visible = bool(r["visible"])
@@ -523,6 +540,21 @@ def universe_snapshot(engines: dict[str, "ConstellationEngine"],
                 node["aos_in_sec"] = _echo_aos(engine, idx_by_id.get(sid), now, elev)
             nodes.append(node)
             positions[sid] = tuple(r["sat_ecef_km"])
+            si = idx_by_id.get(sid)
+            if si is not None and si < len(engine.specs):
+                pno = int(engine.specs[si].get("plane", 0))
+                plane_pts.setdefault(pno, []).append(list(r["sat_ecef_km"]))
+        for pno, pts in sorted(plane_pts.items()):
+            nrm = _plane_normal(pts)
+            if nrm is None:
+                continue
+            mean_r = sum(math.sqrt(p[0] ** 2 + p[1] ** 2 + p[2] ** 2) for p in pts) / len(pts)
+            orbit_planes.append({
+                "orbit": key,
+                "plane": pno,
+                "normal": [round(v, 6) for v in nrm],
+                "radius_km": round(mean_r, 1),
+            })
         coverages[key] = engine.coverage()
         for e in engine.isl_edges:
             km = engine._distance(positions[e["a"]], positions[e["b"]])
@@ -543,6 +575,9 @@ def universe_snapshot(engines: dict[str, "ConstellationEngine"],
         "echo_count": len(echoes),
         "visible_by_orbit": visible_by_orbit,
         "satellites_by_orbit": {k: len(e.specs) for k, e in engines.items()},
+        # 轨道面几何（法线 + 平均半径）：公开的轨道事实，不含卫星身份/位置，
+        # 供前端画与卫星位置严格重合的轨道环；scope=visible 裁剪时也保留。
+        "orbit_planes": orbit_planes,
     }
     # 常驻通信链路：每颗星按位置自选到地面站的回传路径，所有路径的并集。
     # 放这里是为了 /api/universe、/api/topology?orbit=all 等入口拿到同一份事实。

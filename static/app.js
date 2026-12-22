@@ -528,8 +528,8 @@ function initBackboneObjects() {
     netGroup.add(line);
     return line;
   };
-  backboneIslLine = mk(BACKBONE_MAX_ISL, 0x3fd3ff, 0.42);
-  backboneGsLine = mk(BACKBONE_MAX_GS, 0xffc46b, 0.66);
+  backboneIslLine = mk(BACKBONE_MAX_ISL, 0x3fd3ff, 0.26);
+  backboneGsLine = mk(BACKBONE_MAX_GS, 0xffc46b, 0.4);
   const dotGeo = new THREE.BufferGeometry();
   dotGeo.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(BACKBONE_MAX_DOTS * 3), 3));
   dotGeo.setAttribute("color", new THREE.Float32BufferAttribute(new Float32Array(BACKBONE_MAX_DOTS * 3), 3));
@@ -763,7 +763,7 @@ function rebuildBridgeISLEdges() {
   geo.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(verts), 3));
   geo.setDrawRange(0, 0);
   bridgeIsl = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({
-    color: 0x63b6dd, transparent: true, opacity: 0.34,
+    color: 0x63b6dd, transparent: true, opacity: 0.16,
   }));
   bridgeIsl.frustumCulled = false;
   bridgeGroup.add(bridgeIsl);
@@ -954,7 +954,7 @@ function renderBridgeScene(view) {
     }
     bridgeIsl.geometry.attributes.position.needsUpdate = true;
     bridgeIsl.geometry.setDrawRange(0, k / 3);
-    bridgeIsl.material.opacity = sel ? 0.06 : 0.2;
+    bridgeIsl.material.opacity = sel ? 0.05 : 0.12;
   }
 
   // 探针回传的链路用亮青色弧线单独画，和暗色底网区分开。
@@ -2251,31 +2251,70 @@ scene.add(gsLabel);
 /* 多地面站（全球 6 站：西安主攻 + 斯瓦尔巴/马德里/哈特比斯特胡克/堪培拉/库鲁）
    由服务端 ground_stations 驱动，renderGroundStationMarkers() 动态生成与刷新。 */
 
-/* 三条轨道环：LEO / MEO / GEO 不同半径与倾角。只随星座在作战视图显示，
-   让"卫星在轨道上跑"一眼可见——这是之前 UI 最缺的部分。 */
-const orbitRings = [];
-for (const [key, radius, tilt, color, op] of [
-  ["leo", 1.12, 51.6, 0x57e2ff, 0.38],
-  ["meo", 1.42, 55.0, 0xc792ea, 0.3],
-  ["geo", 1.62, 0.0, 0xffb454, 0.26],
-]) {
-  const pts = [];
-  const N = 160;
-  const t = tilt * Math.PI / 180;
-  for (let i = 0; i <= N; i++) {
-    const a = (i / N) * Math.PI * 2;
-    const x = Math.cos(a) * radius;
-    const y = Math.sin(a) * radius;
-    pts.push(new THREE.Vector3(x, y * Math.cos(t), y * Math.sin(t)));
+/* 轨道面：后端按每个轨道面给出法线与真实轨道半径（ECEF），前端用与卫星同一套
+   toScene 对数压缩画成虚线圆环——环一定穿过该轨道面的卫星。
+   LEO/MEO 各 2 个轨道面，GEO 1 个赤道面。
+   视觉约定：虚线环 = 轨道；带流动光点的实线 = 通信链路，两者不再混用同一画法。 */
+const orbitGroup = new THREE.Group();
+scene.add(orbitGroup);
+const ORBIT_RING_COLOR = { leo: 0x57e2ff, meo: 0xc792ea, geo: 0xffb454 };
+const ORBIT_RING_OPACITY = { leo: 0.5, meo: 0.54, geo: 0.66 };
+let orbitRingKey = "";
+
+function updateOrbitRings() {
+  const planes = (topology && topology.orbit_planes)
+    || (universe && universe.orbit_planes) || [];
+  const key = planes.map((p) => {
+    const n = Array.isArray(p.normal) ? p.normal : [];
+    return `${p.orbit}:${p.plane}:${p.radius_km}:${n.map((v) => Number(v).toFixed(3)).join(",")}`;
+  }).join("|");
+  if (!key || key === orbitRingKey) return;
+  orbitRingKey = key;
+  for (const c of [...orbitGroup.children]) {
+    orbitGroup.remove(c);
+    if (c.geometry) c.geometry.dispose();
+    if (c.material) c.material.dispose();
   }
-  const ring = new THREE.Line(
-    new THREE.BufferGeometry().setFromPoints(pts),
-    new THREE.LineBasicMaterial({ color, transparent: true, opacity: op,
-      blending: THREE.AdditiveBlending, depthWrite: false })
-  );
-  ring.userData.orbit = key;
-  bridgeGroup.add(ring);
-  orbitRings.push(ring);
+  for (const p of planes) {
+    const n = Array.isArray(p.normal) ? p.normal : null;
+    const radius = Number(p.radius_km);
+    if (!n || n.length !== 3 || !(radius > 0)) continue;
+    const nv = new THREE.Vector3(n[0], n[1], n[2]);
+    if (nv.lengthSq() < 1e-9) continue;
+    nv.normalize();
+    // 平面内正交基：seed × n 得 u，w = n × u
+    const seed = Math.abs(nv.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+    const u = new THREE.Vector3().crossVectors(seed, nv).normalize();
+    const w = new THREE.Vector3().crossVectors(nv, u).normalize();
+    const pts = [];
+    const N = 192;
+    for (let i = 0; i <= N; i++) {
+      const a = (i / N) * Math.PI * 2;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const p3 = [
+        (u.x * ca + w.x * sa) * radius,
+        (u.y * ca + w.y * sa) * radius,
+        (u.z * ca + w.z * sa) * radius,
+      ];
+      pts.push(toScene(p3));
+    }
+    const ring = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(pts),
+      new THREE.LineDashedMaterial({
+        color: ORBIT_RING_COLOR[p.orbit] ?? 0x57e2ff,
+        transparent: true,
+        opacity: ORBIT_RING_OPACITY[p.orbit] ?? 0.5,
+        dashSize: 0.07,
+        gapSize: 0.045,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    ring.computeLineDistances();
+    ring.renderOrder = 3;
+    ring.userData.orbit = p.orbit;
+    orbitGroup.add(ring);
+  }
 }
 
 function buildSatellite() {
@@ -2563,6 +2602,7 @@ function renderWelcomeScene(view) {
 function update3D() {
   const view = effectiveMetrics();
   const isBridge = document.body.dataset.view === "bridge";
+  updateOrbitRings();
   if (isBridge) renderBridgeScene(view);
   else renderWelcomeScene(view);
 
