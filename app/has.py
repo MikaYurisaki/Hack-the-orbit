@@ -56,6 +56,31 @@ DEPLOYED: dict[str, dict] = {
         "attach_name": "flag.tar.gz",
         "attach_label": "flag.tar.gz",
     },
+    "basic-handoff": {
+        "kind": "nc", "port": 17204,
+        "attach_name": "",
+        "attach_label": "",
+    },
+    "verizon": {
+        "kind": "nc", "port": 17205,
+        "attach_name": "telemetry.xtce",
+        "attach_label": "telemetry.xtce（XTCE 遥测定义）",
+    },
+    "spacebook": {
+        "kind": "nc", "port": 17206,
+        "attach_name": "test.txt",
+        "attach_label": "test.txt（星表）",
+    },
+    "centroids": {
+        "kind": "nc", "port": 17207,
+        "attach_name": "",
+        "attach_label": "",
+    },
+    "jackson": {
+        "kind": "nc", "port": 17208,
+        "attach_name": "stations.txt",
+        "attach_label": "stations.txt（卫星 TLE 列表）",
+    },
 }
 
 _LOCK = threading.Lock()
@@ -80,7 +105,12 @@ def _persist() -> None:
     with _LOCK:
         payload = {
             token: {
-                slug: {"seed": st["seed"], "flag": st["flag"], "team_id": st.get("team_id")}
+                slug: {
+                    "seed": st["seed"],
+                    "flag": st["flag"],
+                    "team_id": st.get("team_id"),
+                    "solved": bool(st.get("solved")),
+                }
                 for slug, st in per.items()
             }
             for token, per in _STATE.items()
@@ -213,6 +243,18 @@ def _attitude_catalog(seed: str) -> Path:
     return out
 
 
+def _spacebook_catalog(seed: str) -> Path:
+    """按官方 generator 同一逻辑，用同一 SEED 生成 spacebook 星表 test.txt。"""
+    ATTACH_CACHE.mkdir(parents=True, exist_ok=True)
+    out = ATTACH_CACHE / f"spacebook_{seed}.txt"
+    if out.exists():
+        return out
+    gen = HAS_DIR / "spacebook" / "gen_catalog.py"
+    env = dict(os.environ, SEED=seed, HAS_CATALOG_OUT=str(out))
+    subprocess.run([sys.executable, str(gen)], env=env, check=True, timeout=120)
+    return out
+
+
 def _basic_file_tar(flag: str) -> bytes:
     """等价官方 basic-file generator：tar.gz 里放一个 flag.txt。"""
     buf = io.BytesIO()
@@ -248,4 +290,20 @@ def attachment_response(token: str, slug: str, team_id: int):
         blob = _basic_file_tar(st["flag"])
         return Response(blob, media_type="application/gzip",
                         headers={"Content-Disposition": 'attachment; filename="flag.tar.gz"'})
+    if slug == "spacebook":
+        try:
+            p = _spacebook_catalog(st["seed"])
+        except Exception:
+            return Response(status_code=503)
+        return FileResponse(p, filename="test.txt", media_type="text/plain")
+    if slug == "verizon":
+        p = HAS_DIR / "verizon" / "static" / "telemetry.xtce"
+        if not p.exists():
+            return Response(status_code=404)
+        return FileResponse(p, filename="telemetry.xtce", media_type="application/xml")
+    if slug == "jackson":
+        p = HAS_DIR / "jackson" / "static" / "stations.txt"
+        if not p.exists():
+            return Response(status_code=404)
+        return FileResponse(p, filename="stations.txt", media_type="text/plain")
     return Response(status_code=404)

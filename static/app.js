@@ -446,9 +446,11 @@ async function hasOpenChallenge(ch) {
     }
     $("hd-verify").textContent = info.solved
       ? "✅ 这道题你已经解出（仍可重新作答）。"
-      : isNc
-        ? "已开题：连上后先发首行 TEAM，再按题面交互；flag 会打印在题目输出里。"
-        : "已开题：下载附件并分析，找出 flag 后提交。";
+      : info.slug === "basic-handoff"
+        ? "已开题：连上后先发首行 TEAM，按它给出的 http 地址用浏览器打开页面，在页面里拿 flag。"
+        : isNc
+          ? "已开题：连上后先发首行 TEAM，再按题面交互；flag 会打印在题目输出里。"
+          : "已开题：下载附件并分析，找出 flag 后提交。";
   } catch (e) {
     $("hd-verify").textContent = `开题失败：${e.message}`;
   }

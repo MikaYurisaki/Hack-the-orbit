@@ -49,6 +49,42 @@ def build_routes(antenna_port: int):
             "cwd": os.path.join(BASE, "basic-service", "challenge"),
             "cmd": [os.path.join(BASE, "basic-service", "challenge", "challenge")],
         },
+        "basic-handoff": {
+            "port": 17204,
+            "cwd": os.path.join(BASE, "basic-handoff"),
+            "cmd": [py, "-u", "challenge.py"],
+            "env": {
+                # 临时 HTTP 落地页走 Lighthouse 已放行的 17250-17299 段
+                "PUBLIC_HOST": os.environ.get("RANGE_PUBLIC_HOST", "119.45.187.186"),
+                "HANDOFF_PORT_MIN": "17250",
+                "HANDOFF_PORT_MAX": "17299",
+                "HANDOFF_TIMEOUT": os.environ.get("RANGE_HANDOFF_TIMEOUT", "180"),
+            },
+        },
+        "verizon": {
+            "port": 17205,
+            "cwd": os.path.join(BASE, "verizon"),
+            "cmd": [py, "-u", "challenge.py"],
+            "env": {"TIMEOUT": "600"},
+        },
+        "spacebook": {
+            "port": 17206,
+            "cwd": os.path.join(BASE, "spacebook", "challenge"),
+            "cmd": [py, "-u", "challenge.py"],
+            "env": {"TIMEOUT": "300"},
+        },
+        "centroids": {
+            "port": 17207,
+            "cwd": os.path.join(BASE, "centroids", "challenge"),
+            "cmd": [py, "-u", "challenge.py"],
+            "env": {"TIMEOUT": "300"},
+        },
+        "jackson": {
+            "port": 17208,
+            "cwd": os.path.join(BASE, "jackson", "challenge"),
+            "cmd": [py, "-u", "challenge.py"],
+            "env": {"TIMEOUT": "600"},
+        },
     }
 
 
@@ -117,7 +153,8 @@ async def handle_client(route, client_r, client_w):
 
         cmd = [c.replace("{PY}", sys.executable) for c in route["cmd"]]
         env = dict(os.environ, SEED=seed, FLAG=flag)
-        env.pop("TRAILS", None)  # attitude challenge 要求缺省整数 20
+        env.update(route.get("env") or {})
+        env.pop("TRAILS", None)  # attitude/spacebook/centroids 要求缺省轮数
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdin=asyncio.subprocess.PIPE,

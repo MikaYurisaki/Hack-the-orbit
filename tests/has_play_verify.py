@@ -44,7 +44,7 @@ async def main():
                 return "EXC:" + str(res["exceptionDetails"].get("text"))
             return res.get("result", {}).get("value")
 
-        check("版本 v=9b", "v=9b" in str(await ev("document.querySelector('script[type=module]').src")))
+        check("版本 v=9c", "v=9c" in str(await ev("document.querySelector('script[type=module]').src")))
         # 真实注册
         name = "hasui" + time.strftime("%H%M%S")
         await ev("document.getElementById('team-name').value='%s';document.getElementById('team-pass').value='test1234';document.getElementById('btn-register').click()" % name)
@@ -53,8 +53,8 @@ async def main():
         await ev("document.querySelector('.nav-tab[data-view=has]').click()")
         await asyncio.sleep(1)
         check("进入真题靶场", await ev("document.body.dataset.view") == "has")
-        check("可做题卡片 4 道", await ev("document.querySelectorAll('.hc-deploy.ready').length") == 4)
-        check("待部署卡片 30 道", await ev("document.querySelectorAll('.hc-deploy.pending').length") == 30)
+        check("可做题卡片 9 道", await ev("document.querySelectorAll('.hc-deploy.ready').length") == 9)
+        check("待部署卡片 25 道", await ev("document.querySelectorAll('.hc-deploy.pending').length") == 25)
         await ev("document.querySelectorAll('.has-card').forEach(b=>{if(b.querySelector('.hc-slug')?.textContent==='antenna')b.click()})")
         await asyncio.sleep(2)
         check("详情弹窗打开", await ev("!document.getElementById('has-detail').hidden"))
@@ -84,10 +84,24 @@ async def main():
                 break
             await asyncio.sleep(0.5)
         check("basic-file 附件已填", "slug=basic-file" in attach_href, attach_href)
-        # 待部署题不出现做题区矛盾
+        # 新部署题：verizon 同时有 nc 与附件
         await ev("document.querySelector('.has-detail-close').click()")
         await asyncio.sleep(0.4)
         await ev("document.querySelectorAll('.has-card').forEach(b=>{if(b.querySelector('.hc-slug')?.textContent==='verizon')b.click()})")
+        await asyncio.sleep(2.5)
+        check("verizon 已部署且同时给出连接与附件", await ev("!document.getElementById('hd-play').hidden && document.getElementById('hd-pending').hidden && !document.getElementById('hd-step-connect').hidden && !document.getElementById('hd-step-attach').hidden"))
+        vhref = ""
+        for _ in range(10):
+            vhref = str(await ev("document.getElementById('hd-attach').href"))
+            if "slug=verizon" in vhref:
+                break
+            await asyncio.sleep(0.5)
+        check("verizon 附件链接已填", "slug=verizon" in vhref, vhref)
+        check("verizon 开题回执", "已开题" in str(await ev("document.getElementById('hd-verify').textContent")))
+        # 待部署题不出现做题区矛盾
+        await ev("document.querySelector('.has-detail-close').click()")
+        await asyncio.sleep(0.4)
+        await ev("document.querySelectorAll('.has-card').forEach(b=>{if(b.querySelector('.hc-slug')?.textContent==='goose')b.click()})")
         await asyncio.sleep(0.6)
         check("待部署题显示待部署且隐藏做题区", await ev("!document.getElementById('hd-pending').hidden && document.getElementById('hd-play').hidden"))
         check("待部署提示列出已上线题目", "Track the Sat" in str(await ev("document.getElementById('hd-deployed-list').textContent")))
