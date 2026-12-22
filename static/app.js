@@ -340,21 +340,21 @@ function openHasDetail(cat, ch) {
           <div class="hd-block"><span class="hd-label">解法提示</span><p id="hd-detail">--</p></div>
           <div class="hd-block hd-slug"><span class="hd-label">官方内部代号</span><code id="hd-slug">--</code></div>
           <div class="hd-play" id="hd-play" hidden>
-            <div class="hd-play-head"><span class="hd-label">开始做题</span><span class="hd-live" id="hd-live">● 官方题容器已部署</span></div>
+            <div class="hd-play-head"><span class="hd-label">开始做题</span><span class="hd-live" id="hd-live">● 已部署到本靶场</span></div>
             <div class="hd-steps">
-              <div class="hd-step"><span>1 · 下载附件</span><a id="hd-attach" href="#" download>examples.tar.gz（TLE + 历史样例） ↓</a></div>
-              <div class="hd-step"><span>2 · 连接题目</span><code id="hd-connect">nc ...</code><button class="hd-copy" id="hd-copy" type="button">复制</button></div>
-              <div class="hd-step hd-step-first"><span>连接后首行发送</span><code id="hd-firstline">TEAM ...</code></div>
+              <div class="hd-step" id="hd-step-attach"><span>下载附件</span><a id="hd-attach" href="#" download>附件 ↓</a></div>
+              <div class="hd-step" id="hd-step-connect"><span>连接题目</span><code id="hd-connect">nc ...</code><button class="hd-copy" id="hd-copy" type="button">复制</button></div>
+              <div class="hd-step hd-step-first" id="hd-step-first"><span>连接后首行发送</span><code id="hd-firstline">TEAM ...</code></div>
             </div>
             <div class="hd-submit">
-              <input id="hd-flag" placeholder="SATCTF{...} 从题目输出里拿到 flag" autocomplete="off" spellcheck="false">
+              <input id="hd-flag" placeholder="SATCTF{...} 在题目输出/附件里拿到 flag" autocomplete="off" spellcheck="false">
               <button id="hd-submit-btn" class="btn-primary" type="button">提交判分</button>
             </div>
             <div class="hd-verify" id="hd-verify">--</div>
           </div>
           <div class="hd-pending" id="hd-pending" hidden>
             <span class="hd-pending-tag">待部署</span>
-            <span>这道题的官方容器尚未部署到本靶场，当前仅展示题面。已上线题目：<b>Track the Sat (antenna)</b>。</span>
+            <span>这道题尚未部署到本靶场，当前仅展示题面。已上线题目：<b id="hd-deployed-list">--</b>。</span>
           </div>
         </div>
         <div class="hd-foot">
@@ -381,9 +381,20 @@ function openHasDetail(cat, ch) {
   const play = $("hd-play"), pending = $("hd-pending");
   play.hidden = !ch.deployed;
   pending.hidden = !!ch.deployed;
-  if (ch.deployed) {
-    $("hd-verify").textContent = "点「开题」后即可下载附件、连接题目。";
+  if (!ch.deployed) {
+    const names = [];
+    HAS_CATEGORIES.forEach((c) => c.challenges.forEach((x) => {
+      if (x.deployed) names.push(`${x.name} (${x.slug})`);
+    }));
+    const dl = $("hd-deployed-list");
+    if (dl) dl.textContent = names.join("、");
+  } else {
+    $("hd-verify").textContent = "正在准备题目…";
     $("hd-flag").value = "";
+    $("hd-connect").textContent = "正在分配…";
+    $("hd-firstline").textContent = "TEAM ...";
+    $("hd-attach").textContent = "附件 ↓";
+    $("hd-attach").href = "#";
     $("hd-submit-btn").onclick = () => hasSubmitFlag(ch);
     $("hd-copy").onclick = () => {
       const t = $("hd-connect").textContent;
@@ -409,18 +420,35 @@ function copyText(text) {
 }
 
 async function hasOpenChallenge(ch) {
-  if (!team) { $("hd-verify").textContent = "请先在任务首页建立身份。"; return; }
+  if (!team) {
+    $("hd-verify").textContent = "请先在任务首页建立身份。";
+    ["hd-step-attach", "hd-step-connect", "hd-step-first"].forEach((id) => { $(id).hidden = true; });
+    return;
+  }
   try {
     const info = await api("/api/has/open", {
       method: "POST",
-      body: JSON.stringify({ token: team.token }),
+      body: JSON.stringify({ token: team.token, slug: ch.slug }),
     });
-    $("hd-connect").textContent = info.connect_command || `nc ${location.hostname} 17200`;
-    $("hd-firstline").textContent = info.first_line || "TEAM <你的 token>";
-    $("hd-attach").href = info.attachment || "#";
+    const hasAttach = !!info.attachment;
+    const isNc = info.kind === "nc";
+    $("hd-step-attach").hidden = !hasAttach;
+    $("hd-step-connect").hidden = !isNc;
+    $("hd-step-first").hidden = !isNc;
+    if (hasAttach) {
+      $("hd-attach").href = info.attachment;
+      $("hd-attach").textContent = `${info.attach_label || info.attach_name || "附件"} ↓`;
+      $("hd-attach").setAttribute("download", info.attach_name || "");
+    }
+    if (isNc) {
+      $("hd-connect").textContent = info.connect_command || `nc ${location.hostname} ${info.port}`;
+      $("hd-firstline").textContent = info.first_line || `TEAM ${team.token}`;
+    }
     $("hd-verify").textContent = info.solved
-      ? "✅ 这道题你已经解出。"
-      : "已开题：连上后先发首行，再按题面提交解法；flag 会打印在题目输出里。";
+      ? "✅ 这道题你已经解出（仍可重新作答）。"
+      : isNc
+        ? "已开题：连上后先发首行 TEAM，再按题面交互；flag 会打印在题目输出里。"
+        : "已开题：下载附件并分析，找出 flag 后提交。";
   } catch (e) {
     $("hd-verify").textContent = `开题失败：${e.message}`;
   }
@@ -433,7 +461,7 @@ async function hasSubmitFlag(ch) {
   try {
     const res = await api("/api/has/submit", {
       method: "POST",
-      body: JSON.stringify({ token: team.token, flag }),
+      body: JSON.stringify({ token: team.token, flag, slug: ch.slug }),
     });
     if (res.ok) {
       $("hd-verify").textContent = "✅ 正确！这道题已解出。";
@@ -5101,6 +5129,11 @@ function flyToSlug(slug) {
 animate();
 const initialView = ["has", "bridge", "attack"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "welcome";
 setView(initialView);
+// 同标签页内改 hash（或深链跳转）时同步切换视图；replaceState 不会再次触发 hashchange
+window.addEventListener("hashchange", () => {
+  const h = location.hash.slice(1);
+  if (["welcome", "has", "bridge", "attack"].includes(h) && document.body.dataset.view !== h) setView(h);
+});
 updateBridgeStats();
 setInterval(() => {
   const el = $("bridge-clock");

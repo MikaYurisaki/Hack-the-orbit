@@ -1259,18 +1259,19 @@ async def has_open(request: Request):
     except Exception:
         body = {}
     token = (body.get("token") or "") if isinstance(body, dict) else ""
+    slug = (body.get("slug") or "antenna") if isinstance(body, dict) else "antenna"
     team = team_by_token(token)
     if team is None:
         return JSONResponse(status_code=401, content={"error": "invalid token"})
-    return has.issue(team["id"], token)
+    return has.issue(team["id"], token, slug)
 
 
 @app.get("/api/has/status")
-async def has_status(token: str = ""):
+async def has_status(token: str = "", slug: str = "antenna"):
     team = team_by_token(token)
     if team is None:
         return JSONResponse(status_code=401, content={"error": "invalid token"})
-    return has.status(team["id"], token)
+    return has.status(team["id"], token, slug)
 
 
 @app.post("/api/has/submit")
@@ -1282,26 +1283,23 @@ async def has_submit(request: Request):
         body = {}
     token = (body.get("token") or "") if isinstance(body, dict) else ""
     flag = (body.get("flag") or "") if isinstance(body, dict) else ""
+    slug = (body.get("slug") or "antenna") if isinstance(body, dict) else "antenna"
     team = team_by_token(token)
     if team is None:
         return JSONResponse(status_code=401, content={"error": "invalid token"})
-    result = has.submit(team["id"], token, flag)
+    result = has.submit(team["id"], token, flag, slug)
     if result.get("ok"):
-        add_event("has_solved", json.dumps({"team": team["id"], "challenge": "antenna"}))
+        add_event("has_solved", json.dumps({"team": team["id"], "challenge": slug}))
     return result
 
 
 @app.get("/api/has/attachment")
-async def has_attachment(token: str = ""):
-    """官方题附件（TLE + 历史示例解法），供选手下载分析。"""
+async def has_attachment(token: str = "", slug: str = "antenna"):
+    """按队按题下发附件（用该队 SEED/FLAG 生成，等价官方 generator 产物）。"""
     team = team_by_token(token)
     if team is None:
         return JSONResponse(status_code=401, content={"error": "invalid token"})
-    path = has.attachment_path()
-    if path is None:
-        return JSONResponse(status_code=404, content={"error": "attachment_missing"})
-    return FileResponse(str(path), filename="antenna_examples.tar.gz",
-                        media_type="application/gzip")
+    return has.attachment_response(token, slug, team["id"])
 
 
 _INTERNAL_ACTIONS = {

@@ -11,6 +11,7 @@ data/*.db
 data/*.db-shm
 data/*.db-wal
 data/has_seed_map.json
+data/has_attach/
 data/*.bak
 flags/
 logs/
@@ -26,3 +27,6 @@ node_modules/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# 服务器上现编的 C 题可执行文件
+targets/has-2020/basic-service/challenge/challenge

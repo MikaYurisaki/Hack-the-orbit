@@ -44,7 +44,7 @@ async def main():
                 return "EXC:" + str(res["exceptionDetails"].get("text"))
             return res.get("result", {}).get("value")
 
-        check("版本 v=8z", "v=8z" in str(await ev("document.querySelector('script[type=module]').src")))
+        check("版本 v=9b", "v=9b" in str(await ev("document.querySelector('script[type=module]').src")))
         # 真实注册
         name = "hasui" + time.strftime("%H%M%S")
         await ev("document.getElementById('team-name').value='%s';document.getElementById('team-pass').value='test1234';document.getElementById('btn-register').click()" % name)
@@ -53,8 +53,8 @@ async def main():
         await ev("document.querySelector('.nav-tab[data-view=has]').click()")
         await asyncio.sleep(1)
         check("进入真题靶场", await ev("document.body.dataset.view") == "has")
-        check("可做题卡片 1 道", await ev("document.querySelectorAll('.hc-deploy.ready').length") == 1)
-        check("待部署卡片 33 道", await ev("document.querySelectorAll('.hc-deploy.pending').length") == 33)
+        check("可做题卡片 4 道", await ev("document.querySelectorAll('.hc-deploy.ready').length") == 4)
+        check("待部署卡片 30 道", await ev("document.querySelectorAll('.hc-deploy.pending').length") == 30)
         await ev("document.querySelectorAll('.has-card').forEach(b=>{if(b.querySelector('.hc-slug')?.textContent==='antenna')b.click()})")
         await asyncio.sleep(2)
         check("详情弹窗打开", await ev("!document.getElementById('has-detail').hidden"))
@@ -67,6 +67,30 @@ async def main():
         await asyncio.sleep(1)
         check("错误 flag 有回执", "不正确" in str(await ev("document.getElementById('hd-verify').textContent")))
         check("提交按钮可点", await ev("document.getElementById('hd-submit-btn').tagName") == "BUTTON")
+        # 关闭弹窗后页面必须恢复可点（回归：CSS display 盖掉 [hidden] 导致透明遮罩拦截点击）
+        await ev("document.querySelector('.has-detail-close').click()")
+        await asyncio.sleep(0.5)
+        check("关闭后弹窗真正隐藏", await ev("document.getElementById('has-detail').hidden"))
+        hit = await ev("(() => { const el = document.elementFromPoint(innerWidth/2, innerHeight/2); return el ? (el.closest('#has-detail') ? 'modal' : el.tagName) : 'none'; })()")
+        check("关闭后页面不再被遮罩挡住", hit != "modal", hit)
+        await ev("document.querySelectorAll('.has-card').forEach(b=>{if(b.querySelector('.hc-slug')?.textContent==='basic-file')b.click()})")
+        await asyncio.sleep(2.5)
+        check("关闭后能再次点开其他题", await ev("!document.getElementById('has-detail').hidden && document.getElementById('hd-name').textContent.includes('Data')"))
+        check("basic-file 走附件形态（无 nc 行）", await ev("document.getElementById('hd-step-connect').hidden && document.getElementById('hd-step-first').hidden"))
+        attach_href = ""
+        for _ in range(10):
+            attach_href = str(await ev("document.getElementById('hd-attach').href"))
+            if "slug=basic-file" in attach_href:
+                break
+            await asyncio.sleep(0.5)
+        check("basic-file 附件已填", "slug=basic-file" in attach_href, attach_href)
+        # 待部署题不出现做题区矛盾
+        await ev("document.querySelector('.has-detail-close').click()")
+        await asyncio.sleep(0.4)
+        await ev("document.querySelectorAll('.has-card').forEach(b=>{if(b.querySelector('.hc-slug')?.textContent==='verizon')b.click()})")
+        await asyncio.sleep(0.6)
+        check("待部署题显示待部署且隐藏做题区", await ev("!document.getElementById('hd-pending').hidden && document.getElementById('hd-play').hidden"))
+        check("待部署提示列出已上线题目", "Track the Sat" in str(await ev("document.getElementById('hd-deployed-list').textContent")))
 
         try: await send("Page.close")
         except Exception: pass

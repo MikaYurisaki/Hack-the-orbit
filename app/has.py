@@ -2,50 +2,88 @@
 
 官方题容器是 stdin/stdout 服务，缺 ticket-taker（官方不开源）来做
 "按队发题 + 动态 flag + 判分"。本模块补上这一层：
-  - 每个队伍首次开题分配一个稳定 SEED → 题目（卫星/地面站/时间）由官方源码算出
-  - FLAG 由 SEED 经服务端密钥派生，只有服务端和题容器知道
-  - nc 连接由 targets/has-2020/antenna/has_bridge.py 路由到官方 challenge.py
-  - 选手把 nc 输出里的 flag 拿到本页提交，服务端恒定判分
+  - 每个队伍、每道题首次开题分配稳定 SEED → 题目由官方源码按 SEED 生成
+  - FLAG 由 (slug, SEED) 经服务端密钥派生，只有服务端和题容器知道
+  - nc 连接由 targets/has-2020/antenna/has_bridge.py 按端口路由到各题官方 challenge
+  - 选手把 flag 拿到题目页提交，服务端恒定判分
 
 状态以 TEAM token 为 key 持久化到 data/has_seed_map.json（bridge 同读）：
   - 服务重启后恢复已发题目，选手做到一半不会换 flag
-  - seed 由 team_id 派生，同一队重开题仍是同一道题
+  - seed 由 (team_id, slug) 派生，同一队重开题仍是同一道题
 """
 from __future__ import annotations
 
 import hashlib
 import hmac
+import io
 import json
 import os
+import subprocess
+import sys
+import tarfile
 import threading
 from pathlib import Path
+
+from fastapi import Response
+from fastapi.responses import FileResponse
 
 from . import config
 
 SEED_MAP_PATH = config.DATA_DIR / "has_seed_map.json"
-ATTACH_DIR = config.ROOT / "targets" / "has-2020" / "antenna" / "static"
-ATTACH_NAME = "examples.tar.gz"
+HAS_DIR = config.ROOT / "targets" / "has-2020"
+ATTACH_DIR = HAS_DIR / "antenna" / "static"
+ATTACH_CACHE = config.DATA_DIR / "has_attach"
+
+# 已部署到本靶场的题（slug -> 形态）。port 要与 has_bridge.py 的路由一致。
+DEPLOYED: dict[str, dict] = {
+    "antenna": {
+        "kind": "nc", "port": 17200,
+        "attach_name": "examples.tar.gz",
+        "attach_label": "examples.tar.gz（TLE + 历史样例）",
+    },
+    "attitude": {
+        "kind": "nc", "port": 17202,
+        "attach_name": "test.txt",
+        "attach_label": "test.txt（星表）",
+    },
+    "basic-service": {
+        "kind": "nc", "port": 17203,
+        "attach_name": "",
+        "attach_label": "",
+    },
+    "basic-file": {
+        "kind": "file", "port": None,
+        "attach_name": "flag.tar.gz",
+        "attach_label": "flag.tar.gz",
+    },
+}
 
 _LOCK = threading.Lock()
-_STATE: dict[str, dict] = {}   # token -> {seed, flag, team_id, solved}
+# token -> { slug -> {seed, flag, team_id, solved} }
+_STATE: dict[str, dict[str, dict]] = {}
 
 
-def _flag_for(seed: str) -> str:
-    digest = hmac.new(config.FLAG_SECRET.encode(), f"has2020-antenna:{seed}".encode(), hashlib.sha256).hexdigest()
+def _flag_for(slug: str, seed: str) -> str:
+    digest = hmac.new(config.FLAG_SECRET.encode(), f"has2020-{slug}:{seed}".encode(), hashlib.sha256).hexdigest()
     return f"SATCTF{{{digest[:20]}}}"
 
 
-def _seed_for(team_id: int) -> str:
-    digest = hashlib.sha256(f"has2020-antenna-seed:{team_id}:{config.FLAG_SECRET}".encode()).hexdigest()
-    return str(int(digest[:18], 16))
+def _seed_for(team_id: int, slug: str) -> str:
+    digest = hashlib.sha256(f"has2020-{slug}-seed:{team_id}:{config.FLAG_SECRET}".encode()).hexdigest()
+    # basic-service 的 C 代码用 strtoul 解析 SEED（unsigned long，64 位），
+    # 取 60 位（≤ 2^60）保证所有题都装得下，同时仍足够随机。
+    return str(int(digest[:15], 16))
 
 
 def _persist() -> None:
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     with _LOCK:
         payload = {
-            token: {"seed": st["seed"], "flag": st["flag"], "team_id": st.get("team_id")}
-            for token, st in _STATE.items()
+            token: {
+                slug: {"seed": st["seed"], "flag": st["flag"], "team_id": st.get("team_id")}
+                for slug, st in per.items()
+            }
+            for token, per in _STATE.items()
         }
     tmp = SEED_MAP_PATH.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
@@ -53,7 +91,7 @@ def _persist() -> None:
 
 
 def load() -> None:
-    """服务启动时恢复已发题目。"""
+    """服务启动时恢复已发题目。兼容旧的单题（antenna）格式。"""
     if not SEED_MAP_PATH.exists():
         return
     try:
@@ -62,71 +100,91 @@ def load() -> None:
         return
     with _LOCK:
         for token, entry in data.items():
-            if not isinstance(entry, dict) or "seed" not in entry or "flag" not in entry:
+            if not isinstance(entry, dict):
+                continue
+            if "seed" in entry and "flag" in entry:
+                per = {"antenna": entry}   # 旧格式：顶层就是 antenna 的 seed/flag
+            else:
+                per = {k: v for k, v in entry.items() if isinstance(v, dict) and "seed" in v and "flag" in v}
+            if not per:
                 continue
             _STATE[token] = {
-                "seed": str(entry["seed"]),
-                "flag": str(entry["flag"]),
-                "team_id": entry.get("team_id"),
-                "solved": False,
+                slug: {
+                    "seed": str(v["seed"]),
+                    "flag": str(v["flag"]),
+                    "team_id": v.get("team_id"),
+                    "solved": bool(v.get("solved")),
+                }
+                for slug, v in per.items()
             }
 
 
-def issue(team_id: int, token: str) -> dict:
-    """开题：分配（或复用）该队 SEED/FLAG，返回连接信息。"""
+def _get(team_id: int, token: str, slug: str) -> dict | None:
+    st = _STATE.get(token, {}).get(slug)
+    if st is None:
+        for per in _STATE.values():
+            cand = per.get(slug)
+            if cand and cand.get("team_id") == team_id:
+                return cand
+    return st
+
+
+def issue(team_id: int, token: str, slug: str = "antenna") -> dict:
+    """开题：分配（或复用）该队该题的 SEED/FLAG，返回连接信息。"""
+    meta = DEPLOYED.get(slug)
+    if meta is None:
+        return {"deployed": False, "slug": slug}
     with _LOCK:
-        st = _STATE.get(token)
+        per = _STATE.setdefault(token, {})
+        st = _get(team_id, token, slug)
         if st is None:
-            # 同一 team_id 若已有条目（旧 token）则复用其题，避免换 token 换题
-            for old in _STATE.values():
-                if old.get("team_id") == team_id:
-                    st = old
-                    break
-            if st is None:
-                seed = _seed_for(team_id)
-                st = {"seed": seed, "flag": _flag_for(seed),
-                      "team_id": team_id, "solved": False}
-                _STATE[token] = st
-            else:
-                _STATE[token] = st
+            seed = _seed_for(team_id, slug)
+            st = {"seed": seed, "flag": _flag_for(slug, seed), "team_id": team_id, "solved": False}
+            per[slug] = st
+        else:
+            if token not in _STATE:
+                _STATE[token] = {}
+            _STATE[token].setdefault(slug, st)
         st["team_id"] = team_id
         seed, flag, solved = st["seed"], st["flag"], bool(st.get("solved"))
     _persist()
-    port = int(os.environ.get("RANGE_HAS_BRIDGE_PORT", "17200"))
     host = config.SERVER_PUBLIC_HOST
-    return {
-        "seed": seed,
-        "port": port,
-        "connect_command": f"nc {host} {port}",
-        "first_line": f"TEAM {token}",
-        "attachment": f"/api/has/attachment?token={token}",
+    out = {
+        "slug": slug,
+        "deployed": True,
+        "kind": meta["kind"],
+        "attach_name": meta["attach_name"] or "",
+        "attach_label": meta["attach_label"] or "",
         "solved": solved,
-        "status": "READY",
     }
+    if meta["kind"] == "nc":
+        # 线上 Lighthouse 防火墙只放行了 17200 入口，因此所有 nc 题统一暴露在
+        # 17200，用首行第三段 slug 做单端口复用（17202/17203 仍保留可直连）。
+        port = int(os.environ.get("RANGE_HAS_BRIDGE_PORT", "17200"))
+        out.update({
+            "seed": seed,
+            "port": port,
+            "connect_command": f"nc {host} {port}",
+            "first_line": f"TEAM {token} {slug}" if slug != "antenna" else f"TEAM {token}",
+        })
+    if meta["attach_name"]:
+        from urllib.parse import quote
+        out["attachment"] = f"/api/has/attachment?token={quote(token)}&slug={quote(slug)}"
+    return out
 
 
-def status(team_id: int, token: str = "") -> dict:
+def status(team_id: int, token: str = "", slug: str = "antenna") -> dict:
     with _LOCK:
-        st = _STATE.get(token) if token else None
-        if st is None:
-            for old in _STATE.values():
-                if old.get("team_id") == team_id:
-                    st = old
-                    break
+        st = _get(team_id, token, slug) if token else None
     if not st:
         return {"opened": False, "solved": False}
     return {"opened": True, "solved": bool(st.get("solved")), "seed": st["seed"]}
 
 
-def submit(team_id: int, token: str, flag: str) -> dict:
+def submit(team_id: int, token: str, flag: str, slug: str = "antenna") -> dict:
     """判定 flag。正确则标记 solved（幂等）。"""
     with _LOCK:
-        st = _STATE.get(token)
-        if st is None:
-            for old in _STATE.values():
-                if old.get("team_id") == team_id:
-                    st = old
-                    break
+        st = _get(team_id, token, slug)
         if not st:
             return {"ok": False, "error": "not_opened"}
         correct = hmac.compare_digest(str(flag).strip(), st["flag"])
@@ -139,5 +197,55 @@ def submit(team_id: int, token: str, flag: str) -> dict:
 
 
 def attachment_path() -> Path | None:
-    p = ATTACH_DIR / ATTACH_NAME
+    p = ATTACH_DIR / "examples.tar.gz"
     return p if p.exists() else None
+
+
+def _attitude_catalog(seed: str) -> Path:
+    """按官方 generator 的逻辑，用同一 SEED 生成星表 test.txt（附件）。"""
+    ATTACH_CACHE.mkdir(parents=True, exist_ok=True)
+    out = ATTACH_CACHE / f"attitude_{seed}.txt"
+    if out.exists():
+        return out
+    gen = HAS_DIR / "attitude" / "gen_catalog.py"
+    env = dict(os.environ, SEED=seed, HAS_CATALOG_OUT=str(out))
+    subprocess.run([sys.executable, str(gen)], env=env, check=True, timeout=60)
+    return out
+
+
+def _basic_file_tar(flag: str) -> bytes:
+    """等价官方 basic-file generator：tar.gz 里放一个 flag.txt。"""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        data = (flag + "\n").encode()
+        info = tarfile.TarInfo("flag.txt")
+        info.size = len(data)
+        info.mode = 0o644
+        tf.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def attachment_response(token: str, slug: str, team_id: int):
+    """返回某队某题的专属附件（用该队 SEED/FLAG 生成）。"""
+    if slug not in DEPLOYED or not DEPLOYED[slug].get("attach_name"):
+        return Response(status_code=404)
+    with _LOCK:
+        st = _get(team_id, token, slug)
+    if not st:
+        return Response(status_code=404)
+    if slug == "antenna":
+        p = attachment_path()
+        if not p:
+            return Response(status_code=404)
+        return FileResponse(p, filename="examples.tar.gz", media_type="application/gzip")
+    if slug == "attitude":
+        try:
+            p = _attitude_catalog(st["seed"])
+        except Exception:
+            return Response(status_code=503)
+        return FileResponse(p, filename="test.txt", media_type="text/plain")
+    if slug == "basic-file":
+        blob = _basic_file_tar(st["flag"])
+        return Response(blob, media_type="application/gzip",
+                        headers={"Content-Disposition": 'attachment; filename="flag.tar.gz"'})
+    return Response(status_code=404)

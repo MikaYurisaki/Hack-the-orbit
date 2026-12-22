@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Hack-a-Sat 2020 antenna 题的 TCP 桥：把 nc 连接接到官方题容器。
+"""Hack-a-Sat 2020 真题靶场的 TCP 桥：按端口路由到各题的官方 challenge。
 
-官方 challenge.py 是 stdin/stdout 服务（打印题面 → 读解法 → 判对错 → 打印 flag）。
-本桥为每个 TCP 连接起一个一次性容器（--rm -i），注入该队的 SEED/FLAG，
-把 socket 与容器的 stdin/stdout 双向转发。等价于官方 ticket-taker 的会话部分。
+每题一个监听端口（见 ROUTES），选手 nc 连接后首行发 `TEAM <token>`，
+桥按 token 从 data/has_seed_map.json 查该队该题的 SEED/FLAG 并起官方题进程，
+把 socket 与子进程 stdin/stdout 双向转发。等价于官方 ticket-taker 的会话部分。
 
-用法：
-  python has_bridge.py --listen 17200 --image has2020/antenna:challenge \
-      --seed-map /path/seed_map.json --host 0.0.0.0
-seed_map.json: {"<team_token>": {"seed": "123", "flag": "SATCTF{...}"}}
-没有映射时用一个默认 seed（演示用）。
+用法（systemd 里就是这么起的）：
+  python has_bridge.py --listen 17200 --health 17201 \
+      --seed-map /path/data/has_seed_map.json
+seed_map.json: {"<team_token>": {"<slug>": {"seed": "...", "flag": "..."}}}
+（兼容旧的 {"<token>": {"seed","flag"}} 写法，按 antenna 处理）
 """
 import argparse
 import asyncio
@@ -18,18 +18,41 @@ import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BASE = os.path.dirname(HERE)  # targets/has-2020
 
 SEED_MAP = {}
 SEED_MAP_PATH = ""
-DEFAULT_SEED = "28600234639240994175"
+DEFAULT_SEED = "1234567890"
 DEFAULT_FLAG = "SATCTF{has2020_antenna_demo}"
-IMAGE = "has2020/antenna:challenge"
-ACTIVE = {}          # token -> set(writer)
-LOCK = threading.Lock()
 
 
-def issue_for(token):
+def build_routes(antenna_port: int):
+    """slug -> {port, cwd, cmd}。端口与 app/has.py DEPLOYED 保持一致。"""
+    py = sys.executable
+    return {
+        "antenna": {
+            "port": antenna_port,
+            "cwd": HERE,
+            "cmd": [py, "-u", os.path.join(HERE, "challenge.py"),
+                    "--tle-file", os.path.join(HERE, "active.txt"),
+                    "--groundstation-file", os.path.join(HERE, "worldcities_agg.csv")],
+        },
+        "attitude": {
+            "port": 17202,
+            "cwd": os.path.join(BASE, "attitude", "challenge"),
+            "cmd": [py, "-u", "challenge.py"],
+        },
+        "basic-service": {
+            "port": 17203,
+            "cwd": os.path.join(BASE, "basic-service", "challenge"),
+            "cmd": [os.path.join(BASE, "basic-service", "challenge", "challenge")],
+        },
+    }
+
+
+def issue_for(token, slug):
     # 每次连接都重读 seed map：FastAPI 开题时会动态写入新队伍的 token。
     m = dict(SEED_MAP)
     if SEED_MAP_PATH and os.path.exists(SEED_MAP_PATH):
@@ -39,7 +62,13 @@ def issue_for(token):
         except Exception:
             pass
     entry = m.get(token or "", {})
-    return str(entry.get("seed", DEFAULT_SEED)), str(entry.get("flag", DEFAULT_FLAG))
+    if slug == "antenna" and "seed" in entry:  # 旧格式
+        sub = entry
+    elif isinstance(entry, dict):
+        sub = entry.get(slug, {}) if isinstance(entry.get(slug), dict) else {}
+    else:
+        sub = {}
+    return str(sub.get("seed", DEFAULT_SEED)), str(sub.get("flag", DEFAULT_FLAG))
 
 
 async def pipe_reader(reader, writer, label):
@@ -59,38 +88,42 @@ async def pipe_reader(reader, writer, label):
             pass
 
 
-async def handle_client(client_r, client_w):
+async def handle_client(route, client_r, client_w):
     peer = client_w.get_extra_info("peername")
     token = ""
+    slug = None
     try:
-        first = await asyncio.wait_for(client_r.read(4096), timeout=5)
+        first = await asyncio.wait_for(client_r.read(4096), timeout=20)
+        if not first:
+            return
         text = first.decode("utf-8", "replace")
         lines = text.split("\n", 1)
         head = lines[0].strip()
         rest = lines[1].encode() if len(lines) > 1 else b""
         if head.upper().startswith("TEAM "):
-            token = head[5:].strip()
+            parts = head.split()
+            token = parts[1] if len(parts) > 1 else ""
+            # 单端口复用：首行可写 "TEAM <token> <slug>" 指定题目；
+            # 只写 "TEAM <token>" 时按该监听端口对应的默认题（port 17200 = antenna）。
+            if len(parts) > 2 and parts[2] in ROUTES:
+                slug = parts[2]
+                route = ROUTES[slug]
         else:
-            # 没有 TEAM 首行：整段都是数据，回退给容器
             rest = first
-        seed, flag = issue_for(token)
-        print(f"[bridge] {peer} token={token!r} seed={seed}", flush=True)
+        if slug is None:
+            slug = route["slug"]
+        seed, flag = issue_for(token, slug)
+        print(f"[bridge:{slug}] {peer} token={token!r} seed={seed}", flush=True)
 
-        # 直接用官方 challenge.py（服务器 venv 已装 skyfield/attrs/numpy1.x），
-        # 不依赖 Docker 镜像；等价于官方容器里跑同一份源码。
-        here = os.path.dirname(os.path.abspath(__file__))
-        cmd = [
-            sys.executable, "-u", os.path.join(here, "challenge.py"),
-            "--tle-file", os.path.join(here, "active.txt"),
-            "--groundstation-file", os.path.join(here, "worldcities_agg.csv"),
-        ]
+        cmd = [c.replace("{PY}", sys.executable) for c in route["cmd"]]
         env = dict(os.environ, SEED=seed, FLAG=flag)
+        env.pop("TRAILS", None)  # attitude challenge 要求缺省整数 20
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=env, cwd=here,
+            env=env, cwd=route["cwd"],
         )
         assert proc.stdin and proc.stdout and proc.stderr
         if rest:
@@ -98,10 +131,11 @@ async def handle_client(client_r, client_w):
             await proc.stdin.drain()
         t1 = asyncio.create_task(pipe_reader(client_r, proc.stdin, "c2p"))
         t2 = asyncio.create_task(pipe_reader(proc.stdout, client_w, "p2c"))
+
         async def drain_err():
             try:
                 async for line in proc.stderr:
-                    print(f"[bridge] stderr: {line.decode('utf-8','replace').rstrip()}", flush=True)
+                    print(f"[bridge:{slug}] stderr: {line.decode('utf-8','replace').rstrip()}", flush=True)
             except Exception:
                 pass
         t3 = asyncio.create_task(drain_err())
@@ -112,7 +146,7 @@ async def handle_client(client_r, client_w):
             proc.kill()
         t3.cancel()
     except Exception as e:
-        print(f"[bridge] error {peer}: {e!r}", flush=True)
+        print(f"[bridge:{slug}] error {peer}: {e!r}", flush=True)
     finally:
         try:
             client_w.close()
@@ -122,7 +156,7 @@ async def handle_client(client_r, client_w):
 
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
-        body = json.dumps({"ok": True, "image": IMAGE, "active": len(ACTIVE)}).encode()
+        body = json.dumps({"ok": True, "routes": ROUTE_SUMMARY, "active": len(ACTIVE)}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -133,29 +167,50 @@ class HealthHandler(BaseHTTPRequestHandler):
         pass
 
 
+ACTIVE = {}
+ROUTE_SUMMARY = []
+ROUTES = {}
+
+
 async def main():
-    global IMAGE, SEED_MAP, SEED_MAP_PATH
+    global SEED_MAP, SEED_MAP_PATH, ROUTE_SUMMARY
     ap = argparse.ArgumentParser()
-    ap.add_argument("--listen", type=int, default=17200)
+    ap.add_argument("--listen", type=int, default=17200, help="antenna 题监听端口")
     ap.add_argument("--host", default="0.0.0.0")
-    ap.add_argument("--image", default=IMAGE)
     ap.add_argument("--seed-map", default="")
     ap.add_argument("--health", type=int, default=17201)
     args = ap.parse_args()
 
-    IMAGE = args.image
     SEED_MAP_PATH = args.seed_map
     if args.seed_map and os.path.exists(args.seed_map):
         with open(args.seed_map, encoding="utf-8") as f:
             SEED_MAP = json.load(f)
 
+    global ROUTES
+    routes = build_routes(args.listen)
+    ROUTES = {}
+    for sl, rt in routes.items():
+        ROUTES[sl] = dict(rt, slug=sl)
+    ROUTE_SUMMARY = [{"slug": s, "port": r["port"]} for s, r in routes.items()]
+
     srv = ThreadingHTTPServer(("0.0.0.0", args.health), HealthHandler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
-    server = await asyncio.start_server(handle_client, args.host, args.listen)
-    print(f"[bridge] listening on {args.host}:{args.listen} image={IMAGE} health={args.health}", flush=True)
-    async with server:
-        await server.serve_forever()
+    servers = []
+    for sname, route in routes.items():
+        def make_handler(sl):
+            async def _h(r, w):
+                ACTIVE[sl] = ACTIVE.get(sl, 0) + 1
+                try:
+                    await handle_client(ROUTES[sl], r, w)
+                finally:
+                    ACTIVE[sl] = ACTIVE.get(sl, 1) - 1
+            return _h
+        s = await asyncio.start_server(make_handler(sname), args.host, route["port"])
+        servers.append(s)
+        print(f"[bridge] {sname} listening on {args.host}:{route['port']} cwd={route['cwd']}", flush=True)
+
+    await asyncio.gather(*(s.serve_forever() for s in servers))
 
 
 if __name__ == "__main__":
