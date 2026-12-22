@@ -384,6 +384,17 @@ def target_info(slug: str | None) -> dict | None:
     return gsmod.info(slug)
 
 
+def is_relay_satellite(slug: str | None) -> bool:
+    """是否星图上的纯中继星（有轨道、有 ISL，但没有载荷题/flag）。"""
+    if not slug or REGISTRY.get(slug) or gsmod.is_gs(slug):
+        return False
+    return any(
+        spec.get("id") == slug
+        for specs in config.CONSTELLATIONS.values()
+        for spec in specs
+    )
+
+
 def captured_sat_ids(team_id: int) -> set[str]:
     assert DB is not None
     rows = DB.execute(
@@ -858,6 +869,29 @@ def connect_command(slug: str, port: int) -> str:
     return nc_command(port)
 
 
+_OPS_PROBE: dict[str, float | bool] = {"ts": 0.0, "ok": False}
+
+
+async def ops_target_reachable() -> bool:
+    """G05 真机靶标的存活探测，结果缓存 15s（health 会被前端反复调用）。"""
+    now = time.time()
+    if now - float(_OPS_PROBE["ts"]) < 15:
+        return bool(_OPS_PROBE["ok"])
+    ext = config.EXTERNAL_TARGETS.get("ground-ops")
+    ok = False
+    if ext:
+        try:
+            _, writer = await asyncio.wait_for(
+                asyncio.open_connection(ext["host"], int(ext["port"])), 1.0
+            )
+            writer.close()
+            ok = True
+        except Exception:
+            ok = False
+    _OPS_PROBE.update(ts=now, ok=ok)
+    return ok
+
+
 @app.get("/api/health")
 async def health():
     # 磁盘写满会让 SQLite 直接拒绝写入并连带建队/判分失败，这里提前暴露
@@ -890,6 +924,11 @@ async def health():
         # critical 时建队/判分随时可能 503，需要立刻腾空间而不是开演示。
         "disk_level": "critical" if free_mb < 512 else ("warn" if free_mb < 2048 else "ok"),
         "satos": await satnet.SATNET.stats(),
+        "ops_target": {
+            "host": config.EXTERNAL_TARGETS.get("ground-ops", {}).get("host"),
+            "port": config.EXTERNAL_TARGETS.get("ground-ops", {}).get("port"),
+            "reachable": await ops_target_reachable(),
+        },
     }
 
 
@@ -1718,6 +1757,12 @@ async def select_challenge(body: ChallengeIn):
     team = team_by_token(body.token)
     if team is None:
         return JSONResponse(status_code=401, content={"error": "invalid token"})
+    if is_relay_satellite(body.slug):
+        return JSONResponse(
+            status_code=400,
+            content={"error": "not_a_mission_target",
+                     "detail": f"{body.slug} 是纯中继星，只参与 ISL 路由、没有可攻击载荷"},
+        )
     slug = resolve_target(body.slug)
     if slug is None:
         return JSONResponse(status_code=400, content={"error": "unknown challenge"})

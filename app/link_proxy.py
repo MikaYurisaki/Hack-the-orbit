@@ -428,14 +428,21 @@ class LinkProxy:
         gate_ok, _ = self.contact_gate(metrics)
         target_writer: asyncio.StreamWriter | None = None
         try:
-            # 接触窗口外直接重置连接：和真实链路一致，客户端不会收到平台提示。
+            # 接触窗口外不能静默断线：nc 用户只会看到 Connection closed，
+            # 无从判断是目标没上线还是链路没窗口。这里给一行 ASCII 回执，
+            # 避免在 Windows 终端里出现 UTF-8 中文乱码。
             if not gate_ok:
+                writer.write(
+                    f"[LINK DOWN] {gate_reason or 'no_contact'}: target outside contact window; "
+                    "wait for AOS / route.\n".encode()
+                )
+                await writer.drain()
                 return
             if container:
                 # 首次接入要等星上容器起来（几秒）。先回一行链路事件，
                 # 别让选手以为端口没通；措辞按真实上行同步写。
                 try:
-                    writer.write(b"[LINK] \xe4\xb8\x8a\xe8\xa1\x8c\xe5\x90\x8c\xe6\xad\xa5\xe4\xb8\xad ...\n")
+                    writer.write(b"[LINK] uplink sync ...\n")
                     await writer.drain()
                 except Exception:
                     pass

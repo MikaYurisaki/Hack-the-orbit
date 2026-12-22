@@ -1193,6 +1193,12 @@ function isGsSlug(slug) {
   return /^GS-\d+$/.test(String(slug || ""));
 }
 
+/* 20 星里只有 8 颗有载荷题，其余是纯中继。选中中继星时不能进入攻击终端，
+   否则服务端会回 unknown challenge——界面上必须先把这件事说清楚。 */
+function isMissionTarget(slug) {
+  return !!slug && (isGsSlug(slug) || !!challengeBySlug[slug]);
+}
+
 function gsList() {
   return (accessInfo && accessInfo.ground_stations)
     || (universe && universe.ground_stations) || [];
@@ -1749,6 +1755,7 @@ function updateIntel() {
   }
   const c = selectedSlug ? challengeBySlug[selectedSlug] : null;
   const solved = selectedSlug ? solvedSlugs.has(selectedSlug) : false;
+  const relay = !!selectedSlug && !isMissionTarget(selectedSlug);
   const idEl = $("bi-sat");
   if (idEl) {
     idEl.textContent = selectedSlug || "--";
@@ -1789,20 +1796,20 @@ function updateIntel() {
   const selIsActive = !!selectedSlug && selectedSlug === m.target_satellite_id;
   const selVisible = selIsActive ? !noContact : !!(tel && tel.visible);
   if (btn) {
-    const blocked = !selectedSlug || (known && !!echo);
+    const blocked = !selectedSlug || relay || (known && !!echo);
     const uplinkOk = selVisible && !noRoute && attState !== "LOST" && attMargin >= -8;
     btn.disabled = blocked;
     btn.classList.toggle("is-off", blocked);
     btn.textContent = !selectedSlug ? "选择目标星 →"
-      : !team ? "先建立身份 →"
-        : !known ? `发探测包 ${selectedSlug} →`
-          : echo ? `${selectedSlug} 在雷达回波区`
-            : uplinkOk ? `建立链路 ${selectedSlug} →`
-              : `查看目标 ${selectedSlug} →`;
+      : relay ? `${selectedSlug} 纯中继 · 无载荷`
+        : !team ? "先建立身份 →"
+          : !known ? `探测并进入 ${selectedSlug} →`
+            : echo ? `${selectedSlug} 在雷达回波区`
+              : `进入攻击终端 ${selectedSlug} →`;
   }
   const engageHint = $("screen-engage");
   if (engageHint) {
-    engageHint.textContent = selectedSlug ? "SELECTED" : "NO TARGET";
+    engageHint.textContent = !selectedSlug ? "NO TARGET" : relay ? "RELAY" : "SELECTED";
   }
   const view = effectiveMetrics();
   setMetric("screen-target", selectedSlug || (discoveredIds.has(view.target_satellite_id)
@@ -1824,8 +1831,9 @@ function updateIntel() {
   setMetric("bridge-orbit-track", c
     ? `${String(c.orbit).toUpperCase()} · ${c.satellite_label || ""}`.trim() : "--");
   setMetric("bridge-payload", !selectedSlug ? "--"
-    : !known ? "未识别"
-      : echo ? "雷达回波" : "已识别");
+    : relay ? "纯中继星"
+      : !known ? "未识别"
+        : echo ? "雷达回波" : "已识别");
   renderMissionPanel(view);
 }
 
@@ -1875,6 +1883,9 @@ async function engageSelected() {
   pendingDeepAttack = false;
   const slug = selectedSlug;
   if (!slug) return toast("先在星图上点选一颗卫星", "warn");
+  if (!isMissionTarget(slug)) {
+    return toast(`${slug} 是纯中继星，只参与 ISL 路由、没有可攻击载荷；请选 8 颗任务星或 5 个敌方站`, "warn");
+  }
   if (!team) {
     setView("welcome");
     toast("先建立身份：有了账号才能对星发探测包", "warn");
