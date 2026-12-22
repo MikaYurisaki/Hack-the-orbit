@@ -487,6 +487,15 @@ body[data-view="bridge"] { overflow: hidden; }
 .mp-gs-row.open .gs-dot { background: #c792ea; box-shadow: 0 0 7px rgba(199, 146, 234, .6); }
 .mp-gs-row.locked .gs-dot { background: #5b7083; }
 .mp-gs-range { flex-basis: 100%; font-family: var(--font-tech); font-size: 10px; letter-spacing: .02em; color: #ffd166; opacity: .88; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: 15px; }
+/* 我方入口站 GS-01：不是攻击按钮，青色常亮；敌方站被站控 IDS 封禁时标红 */
+.mp-gs-row.own { cursor: default; border-left-color: var(--cyan); background: rgba(87, 226, 255, .06); }
+.mp-gs-row.own:hover { background: rgba(87, 226, 255, .09); }
+.mp-gs-row.own b { color: var(--cyan); }
+.mp-gs-row.own .gs-dot, .mp-gs-row.own .gs-dot.geo { background: var(--cyan); box-shadow: 0 0 7px rgba(87, 226, 255, .7); }
+.mp-gs-row.ids { opacity: .82; }
+.mp-gs-row.ids b { color: var(--red); }
+.mp-gs-row.ids .gs-dot { background: #5b7083; }
+.sat-badge.entry { color: var(--cyan); border-color: rgba(87, 226, 255, .55); background: rgba(87, 226, 255, .08); }
 .gs-dot, .lg { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .gs-dot.leo { background: #57e2ff; } .gs-dot.meo { background: #c792ea; } .gs-dot.geo { background: #ffb454; }
 .mp-legend { margin-top: auto; border-top: 1px dashed rgba(87, 226, 255, .16); padding-top: 9px; gap: 7px; }

@@ -83,14 +83,10 @@ def main() -> None:
     team = api("/api/register", {"name": name, "password": "orbit123"})
     token = team["token"]
     sat = "G01"
-    # 门控开启时默认目标是西安地面站，其他星未解锁。测试先用本队 GS-01 flag 打通主攻站，
-    # 再从解锁的题星里挑一颗（优先 GEO，控制积分权重高），让占领/蓝军回归可在默认配置下跑。
+    # 门控开启时 GS-01 是我方入口站：它当前直视的题星开局即解锁，直接从可攻击目标里挑一颗
+    # （优先 GEO，控制积分权重高），让占领/蓝军回归可在默认配置下跑。
     health = api("/api/health")
     if health.get("access_gate"):
-        flag_file = pathlib.Path(__file__).resolve().parents[1] / "flags" / f"{team['id']}_GS-01.txt"
-        if flag_file.exists():
-            api("/api/submit", {"token": token, "flag": flag_file.read_text().strip(),
-                                "challenge": "GS-01"})
         acc = api("/api/access?token=" + urllib.parse.quote(token))
         sats = [x["slug"] for x in acc.get("targets", []) if x.get("kind") == "satellite"]
         sats.sort(key=lambda x: (0 if x.startswith("G") else 1 if x.startswith("M") else 2, x))

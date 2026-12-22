@@ -197,12 +197,7 @@ def main() -> None:
     token, port = team["token"], team["proxy_port"]
     quote = urllib.parse.quote
     gated = bool(health.get("access_gate"))
-    if gated:
-        # 门控开启：先打下西安主攻站，拿到它视野内的可访问题星，后续才能做锁定/探针/解题回归。
-        gf = pathlib.Path(layout.__file__).resolve().parents[1] / "flags" / f"{team['id']}_GS-01.txt"
-        if gf.exists():
-            api("/api/submit", {"token": token, "challenge": "GS-01",
-                                "flag": gf.read_text(encoding="utf-8").strip()})
+    # 门控开启时 GS-01 是我方入口站，其当前直视的题星开局即可访问，无需先攻破任何站点。
 
     def accessible_sats() -> set[str]:
         if not gated:
@@ -337,7 +332,8 @@ def main() -> None:
             print("[PASS] flags are isolated per satellite")
 
         st = api("/api/state?token=" + quote(token))
-        expect = (100 if gated else 0) + 100 * len(flags)
+        # 入口站 GS-01 不判分：门控开启时开局没有预置分数，得分只来自已解出的题星。
+        expect = 100 * len(flags)
         assert st["team"]["score"] == expect, (st["team"], expect)
         assert all(c["solved"] for c in st["challenges"] if c["slug"] in flags), st["challenges"]
         # 进度表只包含已识别卫星，不能把整张题库发给选手。

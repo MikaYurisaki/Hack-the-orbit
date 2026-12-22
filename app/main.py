@@ -27,7 +27,7 @@ from . import access as accessmod
 from . import blue as satblue
 from . import bus as satbus
 from . import capture as satcapture
-from . import challenges, config, gs as gsmod, ipnet, rf, satnet
+from . import challenges, config, gs as gsmod, gsblue, ipnet, rf, satnet
 from .challenges import DEFAULT_BY_FAMILY, ORDERED, REGISTRY, resolve
 from .link_proxy import LinkProxy
 from .orbit import ConstellationEngine, universe_probe, universe_snapshot
@@ -228,15 +228,18 @@ def init_db() -> sqlite3.Connection:
              item["family"], item["orbit"], item["satellite_id"]),
         )
 
-    # 老队伍的当前目标可能落在被删掉的中继星上：统一回落到主攻入口。
+    # 老队伍的当前目标可能落在被删掉的中继星 / 已改成入口站的 GS-01 上：
+    # 先统一回落到一个题星，等轨道引擎起来后再按"入口站直视范围"校正。
     valid_targets = set(valid_slugs) | set(gsmod.ids())
-    fallback = config.PRIMARY_GS if config.ACCESS_GATE_ENABLED else (valid_slugs[0] if valid_slugs else "L01-01")
+    fallback = valid_slugs[0] if valid_slugs else "L01-01"
     for team in conn.execute("SELECT id, active_challenge FROM teams").fetchall():
         if team["active_challenge"] not in valid_targets:
             conn.execute(
                 "UPDATE teams SET active_challenge=? WHERE id=?",
                 (fallback, team["id"]),
             )
+    # GS-01 已改为红方入口站：不再有可攻破记录与判分行。
+    conn.execute("DELETE FROM gs_progress WHERE gs_id=?", (config.PRIMARY_GS,))
 
     # 为每支队伍、每颗卫星建立独立的判分与 flag 记录。
     for team in conn.execute("SELECT id FROM teams").fetchall():
@@ -263,7 +266,7 @@ def init_db() -> sqlite3.Connection:
                 (team["id"], item["id"], flag_hash),
             )
 
-    # 每支队伍每个地面站一条独立记录与独立 flag。
+    # 每支队伍每个敌方地面站（不含入口站 GS-01）一条独立记录与独立 flag。
     for team in conn.execute("SELECT id FROM teams").fetchall():
         _ensure_gs_rows(conn, int(team["id"]))
     conn.commit()
@@ -281,7 +284,7 @@ def new_gs_flag(team_id: int | str, gs_id: str) -> str:
 
 
 def _ensure_gs_rows(conn: sqlite3.Connection, team_id: int) -> None:
-    """为某队补齐 6 个地面站的 flag 文件与判分记录（幂等）。"""
+    """为某队补齐 5 个敌方地面站的 flag 文件与判分记录（幂等；GS-01 是入口站不判分）。"""
     config.FLAGS_DIR.mkdir(parents=True, exist_ok=True)
     for gid in gsmod.ids():
         row = conn.execute(
@@ -391,9 +394,11 @@ def captured_sat_ids(team_id: int) -> set[str]:
 
 
 def captured_gs_ids(team_id: int) -> set[str]:
+    """已攻破的敌方地面站（入口站 GS-01 不算攻破目标）。"""
     assert DB is not None
     rows = DB.execute(
-        "SELECT gs_id FROM gs_progress WHERE team_id=? AND solved=1", (team_id,)
+        "SELECT gs_id FROM gs_progress WHERE team_id=? AND solved=1 AND gs_id<>?",
+        (team_id, config.PRIMARY_GS),
     ).fetchall()
     return {r["gs_id"] for r in rows}
 
@@ -441,11 +446,22 @@ def access_targets(team_id: int, gate: dict) -> list[dict]:
 
 def access_payload(team_id: int, gate: dict | None = None) -> dict:
     gate = gate or access_gate(team_id)
+    blue_map = gsblue.REGISTRY.brief_map(team_id)
+    stations: list[dict] = []
+    for st in gate["ground_stations"]:
+        item = dict(st)
+        if item.get("own"):
+            item["blue"] = None
+        else:
+            item["blue"] = blue_map.get(item["id"], {"threat": "NOMINAL", "locked": False,
+                                                       "lock_left_sec": 0.0, "ids": True})
+        stations.append(item)
     return {
         "enabled": config.ACCESS_GATE_ENABLED,
-        "rule": "攻破即可访问下一跳：已攻破卫星解锁其 ISL 相邻卫星；已攻破地面站解锁其当前直视卫星；"
-                "已攻破卫星飞临的地面站可被攻击；西安 GS-01 始终可攻击。",
-        "ground_stations": gate["ground_stations"],
+        "rule": "西安 GS-01 是我方入口站（开局即控，其直视卫星可直接攻击）；"
+                "已攻破卫星解锁其 ISL 相邻下一跳；已攻破卫星飞临的敌方地面站可被攻击；"
+                "攻破敌方地面站（GS-02..GS-06，配站控蓝军 IDS）解锁它当前直视卫星。",
+        "ground_stations": stations,
         "accessible_ground": gate["accessible_ground"],
         "accessible_satellites": gate["accessible_satellites"],
         "captured_ground": gate["captured_ground"],
@@ -454,7 +470,8 @@ def access_payload(team_id: int, gate: dict | None = None) -> dict:
         "counts": {
             "challenge_satellites": len(ORDERED),
             "satellites_captured": len(gate["captured_satellites"]),
-            "ground_stations": len(config.GROUND_STATIONS),
+            "ground_stations": len(gsmod.ids()),
+            "ground_total": len(config.GROUND_STATIONS),
             "ground_captured": len(gate["captured_ground"]),
         },
     }
@@ -606,6 +623,11 @@ async def tick() -> None:
         # 姿态动力学比轨道慢一个量级：真实卫星从控制发散到轮子饱和要几分钟，
         # 这里保留同样的"慢慢偏出去"的节奏，否则玩家还没看清链路就断了。
         satbus.REGISTRY.tick(0.5 * config.SIM_SPEED * 0.25)
+        # 地面站站控 IDS 的遏制/封禁/恢复计时：与交付形态无关，两种形态都跑。
+        try:
+            gsblue.REGISTRY.tick()
+        except Exception:
+            pass
         # 蓝军在占领判定之前行动：FDIR 遏制/复位会改变排他性与三舱状态，
         # 红队必须持续维持控制，而不是打穿一次就永久标记。
         if config.edition_feature("blue"):
@@ -657,9 +679,11 @@ async def lifespan(app: FastAPI):
     satcapture.REGISTRY.bind_event_hook(add_event)
     satcapture.REGISTRY.load()
     satblue.REGISTRY.bind_event_hook(add_event)
+    gsblue.REGISTRY.bind_event_hook(add_event)
     ORBITS.update({key: ConstellationEngine(key) for key in config.ORBIT_DEFS})
     refresh_state()
     update_events()
+    reconcile_team_targets()
 
     satbus.REGISTRY.bind_stage_hook(award_bus_stage)
     PROXY = LinkProxy(lambda: STATE["current"], challenge_getter, resolve_upstream)
@@ -848,6 +872,8 @@ async def health():
         "challenges": len(ORDERED),
         "access_gate": config.ACCESS_GATE_ENABLED,
         "ground_stations": len(config.GROUND_STATIONS),
+        "ground_attackable": len(gsmod.ids()),
+        "gs_blue_mode": config.GS_BLUE_MODE,
         "max_isl_hops": config.MAX_ISL_HOPS,
         "contact_gate": config.CONTACT_GATE_ENABLED,
         "ipnet": {"network": ipnet.GROUND_NET, "space": ipnet.SPACE_NET,
@@ -960,9 +986,12 @@ async def access_status(token: str | None = None):
             "enabled": config.ACCESS_GATE_ENABLED,
             "ground_stations": [
                 {**{k: v for k, v in gsmod.info(g["id"]).items()
-                    if k in ("id", "name", "label", "lat_deg", "lon_deg", "primary", "region")},
-                 "captured": False, "accessible": g["id"] == config.PRIMARY_GS,
-                 "direct_range": None, "direct_now": None, "direct_count": None, "solved": False}
+                    if k in ("id", "name", "label", "lat_deg", "lon_deg", "region",
+                             "primary", "own", "attackable", "blue")},
+                 "captured": bool(g.get("primary")),
+                 "accessible": bool(g.get("primary")),
+                 "direct_range": None, "direct_now": None, "direct_count": None,
+                 "solved": bool(g.get("primary"))}
                 for g in config.GROUND_STATIONS
             ],
             "targets": [],
@@ -1350,14 +1379,19 @@ async def capture_release(body: ProbeIn):
 
 @app.get("/api/blue")
 async def blue_status(token: str, satellite: str | None = None):
-    """蓝军态势：威胁等级、FDIR 动作与下一响应窗口。"""
-    blocked = edition_guard("blue")
-    if blocked:
-        return blocked
+    """蓝军态势：卫星 FDIR（range 形态）与敌方地面站站控 IDS（两种形态都开）。"""
     assert DB is not None
     team = team_by_token(token)
     if team is None:
         return JSONResponse(status_code=401, content={"error": "invalid token"})
+    # 地面站 IDS 是站点仿真的组成部分（不是占领/计分蓝军），CTF 形态同样启用。
+    if satellite and gsmod.is_gs(satellite):
+        if gsmod.is_own(satellite):
+            return JSONResponse(status_code=400, content={"error": "ground_station_owned"})
+        return gsblue.REGISTRY.status(team["id"], satellite)
+    blocked = edition_guard("blue")
+    if blocked:
+        return blocked
     if satellite and satellite not in REGISTRY:
         return JSONResponse(status_code=400, content={"error": "unknown_satellite"})
     return satblue.REGISTRY.status(team["id"], satellite)
@@ -1528,10 +1562,15 @@ def verify_password(password: str, salt: str, expected: str) -> bool:
 
 
 def _initial_target() -> str:
-    """建队时的默认目标：门控开启从西安主攻站开始，关闭则回落到可见/可达的题星。"""
-    if config.ACCESS_GATE_ENABLED:
-        return config.PRIMARY_GS
+    """建队时的默认目标：门控开启时取我方入口站 GS-01 当前直视的题星（开局即可攻击）。"""
     challenge_ids = set(challenges.REGISTRY)
+    if config.ACCESS_GATE_ENABLED:
+        snap = universe_snapshot(ORBITS) if ORBITS else {"nodes": [], "edges": []}
+        gate = accessmod.evaluate(set(), set(), snap)
+        acc = set(gate.get("accessible_satellites") or [])
+        for item in ORDERED:
+            if item["slug"] in acc:
+                return item["slug"]
     visible_ids = [
         sat["id"]
         for snapshot in STATE["all"].values()
@@ -1544,6 +1583,23 @@ def _initial_target() -> str:
                  if r.get("status") == "ok" and sid in challenge_ids]
     fallback = ORDERED[0]["slug"] if ORDERED else "L01-04"
     return (visible_ids or reachable or [fallback])[0]
+
+
+def reconcile_team_targets() -> None:
+    """启动后校正各队当前目标：入口站/中继星/当前不可访问的旧目标 → 我方入口站直视的题星。"""
+    assert DB is not None
+    if not config.ACCESS_GATE_ENABLED:
+        return
+    fallback = _initial_target()
+    changed = 0
+    for team in DB.execute("SELECT id, active_challenge FROM teams").fetchall():
+        slug = team["active_challenge"]
+        if slug in REGISTRY and slug in (access_gate(team["id"]).get("accessible_satellites") or []):
+            continue
+        DB.execute("UPDATE teams SET active_challenge=? WHERE id=?", (fallback, team["id"]))
+        changed += 1
+    if changed:
+        DB.commit()
 
 
 def _active_orbit_for(item: dict | None, slug: str) -> str:
@@ -1559,7 +1615,7 @@ async def spawn_team(name: str, password: str | None) -> dict:
     token = secrets.token_urlsafe(16)
     pwd_hash, pwd_salt = hash_password(password) if password else ("", "")
     port = alloc_proxy_port()
-    # 门控开启时开局目标是西安主攻站；否则沿用"地面站此刻真正看得见的一颗星"。
+    # 门控开启时开局目标是我方入口站 GS-01 当前直视的一道题星（GS-01 本身不需攻击）。
     initial = _initial_target()
     cur = DB.execute(
         "INSERT INTO teams(name,token,port,created_at,flag_hash,active_challenge,"
@@ -1672,9 +1728,16 @@ async def select_challenge(body: ChallengeIn):
     is_gs = gsmod.is_gs(slug)
 
     if config.ACCESS_GATE_ENABLED:
-        # 跳板门控：只能锁定此刻真的可访问的目标——西安主站、已攻破地面站的
-        # 直视卫星、已攻破卫星在 ISL 上的下一跳、或已攻破卫星飞临的站点。
+        # 跳板门控：只能锁定此刻真的可访问的目标——已攻破卫星的 ISL 下一跳、
+        # 我方入口站/已攻破敌方站直视的卫星、已攻破卫星飞临的敌方站点。
+        # 我方入口站 GS-01 本身不是攻击目标。
         gate = access_gate(team["id"])
+        if gsmod.is_own(slug):
+            return JSONResponse(
+                status_code=403,
+                content={"error": "ground_station_owned",
+                         "detail": "GS-01 是我方入口站，无需攻击；它当前直视的卫星已直接解锁"},
+            )
         if not accessmod.can_access_target(slug, gate):
             reason = accessmod.reason_for(slug, gate)
             return JSONResponse(
@@ -1752,6 +1815,8 @@ def _gs_submission(team: dict, gs_id: str, raw_flag: str) -> dict | None:
         )
         DB.execute("UPDATE teams SET score=? WHERE id=?", (total_score(team["id"]), team["id"]))
         add_event("gs_capture", f"team#{team['id']} captured {gs_id}")
+        # 站被攻破后站控蓝军离线（不再封禁控制台）。
+        gsblue.REGISTRY.stand_down(team["id"], gs_id)
         # 攻破站点立刻解锁它的直视范围，侦察表同步收录。
         record_discovery(team["id"])
         message = f"correct, +{score} points ({gs_id})"
@@ -1772,6 +1837,12 @@ async def submit(body: SubmitIn):
         return JSONResponse(status_code=401, content={"error": "invalid token"})
     raw = (body.challenge or "").strip()
     target = resolve_target(raw) or challenge_getter(team["id"])
+    if gsmod.is_own(target):
+        return JSONResponse(
+            status_code=400,
+            content={"error": "ground_station_owned",
+                     "detail": "GS-01 是我方入口站，无需提交 flag"},
+        )
     if gsmod.is_gs(target):
         result = _gs_submission(team, target, body.flag)
         if result is None:
@@ -1817,6 +1888,12 @@ async def reset(body: ResetIn):
         return JSONResponse(status_code=401, content={"error": "invalid token"})
     raw = (body.challenge or "").strip()
     slug = resolve_target(raw) or challenge_getter(team["id"])
+    if gsmod.is_own(slug):
+        return JSONResponse(
+            status_code=400,
+            content={"error": "ground_station_owned",
+                     "detail": "GS-01 是我方入口站，不判分、无需重置"},
+        )
     if gsmod.is_gs(slug):
         row = gs_row(team["id"], slug)
         if row is None:
@@ -1837,6 +1914,7 @@ async def reset(body: ResetIn):
             PROXY.clear_checkpoint(team["id"])
         if TARGETS is not None:
             TARGETS.invalidate(team["id"], slug)
+        gsblue.REGISTRY.reset(team["id"], slug)
         add_event("reset", f"team#{team['id']} reset {slug}")
         return {"ok": True, "message": f"new flag issued for {slug}, old flag invalidated"}
     progress = progress_row(team["id"], slug)
@@ -1951,6 +2029,8 @@ async def cleanup_test_teams(request: Request):
             DB.execute(f"DELETE FROM {table} WHERE team_id IN ({ph})", victims)
         DB.execute(f"DELETE FROM teams WHERE id IN ({ph})", victims)
         DB.commit()
+        for tid in victims:
+            gsblue.REGISTRY.drop_team(tid)
     return {"ok": True, "removed": len(victims),
             "restart_needed": bool(victims)}
 
@@ -2007,10 +2087,12 @@ async def teacher_export():
                     for r in capture_rows
                     if r["sat_id"] == item["slug"]),
             ])
-        # 全球地面站（地面段）也计入导出：独立 100 分，按队按站。
+        # 敌方地面站（GS-02..GS-06）计入导出：独立 100 分，按队按站；入口站 GS-01 不判分。
         gs_rows = {r["gs_id"]: r for r in DB.execute(
             "SELECT * FROM gs_progress WHERE team_id=?", (team["id"],)).fetchall()}
         for g in config.GROUND_STATIONS:
+            if g.get("primary"):
+                continue
             r = gs_rows.get(g["id"])
             st = gsmod.info(g["id"]) or {}
             attempts = DB.execute(
@@ -2059,15 +2141,17 @@ async def teacher_summary():
         per_family[family] = {"solved": row["solved"]}
     ground = {
         "captured": DB.execute(
-            "SELECT COUNT(*) AS n FROM gs_progress WHERE solved=1"
+            "SELECT COUNT(*) AS n FROM gs_progress WHERE solved=1 AND gs_id<>?",
+            (config.PRIMARY_GS,),
         ).fetchone()["n"],
         "stations": [
-            {"id": g["id"], "name": g["name"],
-             "captured": DB.execute(
+            {"id": g["id"], "name": g["name"], "own": bool(g.get("primary")),
+             "captured": 0 if g.get("primary") else DB.execute(
                  "SELECT COUNT(*) AS n FROM gs_progress WHERE gs_id=? AND solved=1",
                  (g["id"],)).fetchone()["n"]}
             for g in config.GROUND_STATIONS
         ],
+        "blue": gsblue.REGISTRY.global_status(),
     }
     return {
         "teams": teams, "handovers": handovers,

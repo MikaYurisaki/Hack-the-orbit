@@ -83,14 +83,10 @@ def main() -> None:
     team = api("/api/register", {"name": f"blue-{int(time.time())}", "password": "orbit123"})
     token = team["token"]
     sat = team["active_challenge"]
-    # 门控开启时默认目标是西安地面站；蓝军三舱只作用于题星，
-    # 先用本队 GS-01 flag 解锁主攻站，再选一颗已解锁的 GEO/MEO 题星。
+    # 门控开启时 GS-01 是我方入口站：它当前直视的题星开局即解锁，
+    # 直接选一颗已解锁的 GEO/MEO 题星做蓝军三舱回归。
     health0 = api("/api/health")
     if health0.get("access_gate"):
-        flag_file = pathlib.Path(__file__).resolve().parents[1] / "flags" / f"{team['id']}_GS-01.txt"
-        if flag_file.exists():
-            api("/api/submit", {"token": token, "flag": flag_file.read_text().strip(),
-                                "challenge": "GS-01"})
         acc = api("/api/access?token=" + urllib.parse.quote(token))
         sats = [x["slug"] for x in acc.get("targets", []) if x.get("kind") == "satellite"]
         sats.sort(key=lambda x: (0 if x.startswith("G") else 1 if x.startswith("M") else 2, x))

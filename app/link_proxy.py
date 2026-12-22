@@ -14,7 +14,7 @@ import random
 import time
 
 from . import bus as satbus
-from . import challenges, config, gs as gs_mod, satnet
+from . import challenges, config, gs as gs_mod, gsblue, satnet
 
 
 class LinkProxy:
@@ -174,6 +174,9 @@ class LinkProxy:
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, team_id: int) -> None:
         slug = self.challenge_getter(team_id) or "L01-01"
         family = "ground-console" if gs_mod.is_gs(slug) else challenges.family_of(slug)
+        if gs_mod.is_attackable(slug):
+            # 站控 IDS 的流量侧检测：短时多次重连记 WATCH（只审计，不掐连接）。
+            gsblue.REGISTRY.observe_connect(team_id, slug)
         # 两条裸透传通道：真实主机（G05）与星上容器（sat-os）。
         # 容器里跑的是完整 OS，平台不往里塞自己的提示文本。
         if challenges.backend_of(slug) == "tcp" or satnet.SATNET.covers(family):

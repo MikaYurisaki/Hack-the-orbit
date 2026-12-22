@@ -5,12 +5,13 @@
   2. 本队已解出的卫星（flag 已提交）与已攻破的地面站。
 
 规则（与服务端所有入口保持一致）：
+  * 我方入口站 GS-01 开局即控：它当前直视的卫星可直接访问（不泄露其它站范围）。
   * 已攻破卫星 → 它在 ISL 图上直接相邻的下一跳卫星可访问；一次只放一跳，
     沿 1-3-5-7 链路时，打下 1 只能到 3，到不了 5/7。
-  * 已攻破地面站 → 它此刻直视的卫星全部可访问（"打穿地面站才拿得到直连范围"）。
-  * 已攻破卫星 → 它此刻飞临的地面站可访问（于是能继续打这个站，解锁该站视野）。
-  * 西安 GS-01 始终可访问（主攻入口）。
-未攻破的地面站不向选手暴露 direct_range（返回 null）。
+  * 已攻破敌方地面站（GS-02..GS-06）→ 它此刻直视的卫星全部可访问
+    （"打穿地面站才拿得到直连范围"）。
+  * 已攻破卫星 → 它此刻飞临的敌方地面站可访问（于是能继续打这个站，解锁该站视野）。
+  * GS-01 是我方入口，不作为攻击目标；未攻破的敌方站不暴露 direct_range（null）。
 """
 
 from __future__ import annotations
@@ -81,28 +82,34 @@ def satellite_neighbors(snapshot: dict) -> dict[str, set[str]]:
 
 def evaluate(solved_sats, captured_gs, snapshot: dict) -> dict:
     """把两份状态 + 轨道快照算成一对门控集合。"""
+    own_gs = config.PRIMARY_GS
     solved_sats = {s for s in (solved_sats or set()) if s}
-    captured_gs = {g for g in (captured_gs or set()) if g}
+    captured_gs = {g for g in (captured_gs or set()) if g and g != own_gs}
     gs_vis = gs_visibility(snapshot)
     adj = satellite_neighbors(snapshot)
 
-    # 1) 已攻破地面站 → 它当前直视的卫星；2) 已攻破卫星 → 直接相邻下一跳。
+    # 1) 我方入口站 GS-01 与已攻破敌方站 → 它们当前直视的卫星；
+    # 2) 已攻破卫星 → 直接相邻下一跳。
     accessible_sats: set[str] = set(solved_sats)
-    for gid in captured_gs:
+    for gid in captured_gs | {own_gs}:
         accessible_sats |= set(gs_vis.get(gid, []))
     for sid in solved_sats:
         accessible_sats |= set(adj.get(sid, set()))
 
-    # 可攻击的地面站：主站 + 已攻破的 + 有已攻破卫星正在其视野内的站。
-    accessible_ground: set[str] = {config.PRIMARY_GS} | set(captured_gs)
+    # 可攻击的敌方地面站：已攻破的 + 有已攻破卫星正在其视野内的站。
+    # 我方入口站不列入攻击目标。
+    accessible_ground: set[str] = set(captured_gs)
     for gid, visible in gs_vis.items():
+        if gid == own_gs:
+            continue
         if solved_sats & set(visible):
             accessible_ground.add(gid)
 
     stations: list[dict] = []
     for gs in config.GROUND_STATIONS:
         gid = gs["id"]
-        captured = gid in captured_gs
+        is_own = gid == own_gs
+        captured = is_own or gid in captured_gs
         direct = gs_vis.get(gid, [])
         stations.append({
             "id": gid,
@@ -110,14 +117,16 @@ def evaluate(solved_sats, captured_gs, snapshot: dict) -> dict:
             "label": gs["label"],
             "lat_deg": gs["lat_deg"],
             "lon_deg": gs["lon_deg"],
-            "primary": bool(gs.get("primary")),
             "region": gs.get("region", ""),
+            "primary": bool(gs.get("primary")),
+            "own": is_own,
+            "attackable": not is_own,
             "captured": captured,
-            "accessible": gid in accessible_ground,
-            # 未攻破不暴露直连范围；攻破后返回当前直视卫星列表。
-            "direct_range": list(direct) if captured else None,
-            "direct_now": list(direct) if captured else None,
-            "direct_count": len(direct) if captured else None,
+            "accessible": is_own or gid in accessible_ground,
+            # 我方入口站的范围天然可见（它就是我们的跳板）；敌方站未攻破不暴露 direct_range。
+            "direct_range": list(direct) if (is_own or gid in captured_gs) else None,
+            "direct_now": list(direct) if (is_own or gid in captured_gs) else None,
+            "direct_count": len(direct) if (is_own or gid in captured_gs) else None,
             "solved": captured,
         })
 
@@ -143,8 +152,8 @@ def can_access_target(target: str | None, gate: dict) -> bool:
 
 
 def reason_for(target: str | None, gate: dict) -> str:
-    """拒绝原因：地面站目标与卫星目标用不同的错误码，前端据此给出准确提示。"""
+    """拒绝原因：我方入口站 / 敌方地面站 / 卫星用不同的错误码，前端据此给出准确提示。"""
     from . import gs as gs_mod
     if gs_mod.is_gs(target):
-        return "ground_station_not_accessible"
+        return "ground_station_owned" if gs_mod.is_own(target) else "ground_station_not_accessible"
     return "satellite_not_accessible"

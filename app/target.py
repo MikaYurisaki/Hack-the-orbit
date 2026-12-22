@@ -138,26 +138,41 @@ class GroundConsoleSession(Session):
         )
 
     def dispatch(self, cmd: str) -> str:
+        from . import gs as gs_mod
+        from . import gsblue
+        defended = gs_mod.is_gs(self.challenge) and not gs_mod.is_own(self.challenge)
+        if defended:
+            verdict = gsblue.REGISTRY.observe(self.team_id, self.challenge, cmd)
+            if not verdict.get("allow", True):
+                return verdict.get("note") or "[IDS] 403 request rejected"
         upper = cmd.upper()
         if upper == "HELP":
             return ("HELP | STATUS | LOG | TRACK <user> <az> <el> | CAL <hex> | EXIT\n"
                     "TRACK queues an antenna pointing job through /usr/local/bin/rotctl.")
         if upper == "STATUS":
             st = self.station
-            return json.dumps({
+            payload = {
                 "station": st["id"], "name": st["name"],
                 "rotator": "READY", "mode": "STANDBY",
                 "auth": "guest", "pass": 0,
                 "qth": [st["lat_deg"], st["lon_deg"]],
                 "keys": "restricted",
-            }, ensure_ascii=False)
+            }
+            if defended:
+                payload["ids"] = gsblue.REGISTRY.brief(self.team_id, self.challenge)["threat"]
+            return json.dumps(payload, ensure_ascii=False)
         if upper == "LOG":
-            return ("2026-12-21T14:02Z AOS  M01-01 az=114.2 el=14.6\n"
+            text = ("2026-12-21T14:02Z AOS  M01-01 az=114.2 el=14.6\n"
                     "2026-12-21T14:05Z WARN rotctl wrapper: TRACK args passed to "
                     "/bin/sh -c without quoting\n"
                     "2026-12-21T14:11Z NOTE station key /var/lib/antctrl/station.key "
                     "loaded to rotator env\n"
                     "2026-12-21T14:12Z LOS  M01-01 link closed")
+            if defended:
+                text += ("\n--- station IDS audit ---\n"
+                         + "\n".join(gsblue.REGISTRY.audit_lines(
+                             self.team_id, self.challenge, 5)))
+            return text
         if upper.startswith("TRACK"):
             raw = cmd[5:].strip()
             low = raw.lower()

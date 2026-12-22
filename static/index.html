@@ -6,7 +6,7 @@
 <title>HACK THE ORBIT // 卫星网络安全靶场</title>
 <link rel="preload" href="/static/fonts/Rajdhani-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/static/fonts/ChakraPetch-500.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/style.css?v=8t">
+<link rel="stylesheet" href="/static/style.css?v=8u">
 </head>
 <body data-view="welcome">
 <div class="fx-grid" aria-hidden="true"></div>
@@ -167,7 +167,7 @@
       <aside class="mission-panel" id="mission-panel">
         <div class="mp-head">
           <span>MISSION BOARD</span>
-          <b id="mp-progress">0 / 14</b>
+          <b id="mp-progress">0 / 13</b>
         </div>
         <div class="mp-section">
           <span class="mp-k">当前目标</span>
@@ -184,7 +184,7 @@
           <div class="mp-chain" id="mp-chain"><span class="mp-chain-empty">尚未攻破任何卫星</span></div>
         </div>
         <div class="mp-section mp-gs">
-          <span class="mp-k">地面站 · 攻破解锁直连</span>
+          <span class="mp-k">地面站 · 入口与敌方站</span>
           <div class="mp-gs-list" id="mp-gs-list"></div>
         </div>
         <div class="mp-section mp-legend">
@@ -192,7 +192,7 @@
           <span><i class="lg up"></i>上行指令</span>
           <span><i class="lg down"></i>下行遥测</span>
           <span><i class="lg hw"></i>硬件接口星</span>
-          <span><i class="lg gs"></i>地面站</span>
+          <span><i class="lg gs"></i>地面站 · GS-01 入口</span>
         </div>
       </aside>
       <div class="main-screen" id="main-screen" role="button" tabindex="0" aria-label="星图：点击卫星锁定目标">
@@ -613,6 +613,6 @@
   }
 }
 </script>
-<script type="module" src="/static/app.js?v=8t"></script>
+<script type="module" src="/static/app.js?v=8u"></script>
 </body>
 </html>

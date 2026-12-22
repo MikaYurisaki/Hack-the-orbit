@@ -11,8 +11,9 @@ STATIC_DIR = ROOT / "static"
 GS_LAT_DEG = 34.3416
 GS_LON_DEG = 108.9398
 
-# 地面站：全球分布 6 个站，主攻目标是西安。每个站有自己的经纬度，
-# 可见卫星按真实轨道几何分别计算；攻破一个站才会解锁它当前直连的卫星。
+# 地面站：全球分布 6 个站。西安 GS-01 是红方自己的入口站（不需要攻击，
+# 开局即控，它当前直视的卫星就是第一批可攻击目标）；GS-02..GS-06 是敌方站，
+# 各有站控蓝军（IDS/封禁），需要先打下飞临该站的卫星才能把它列为攻击目标。
 # 注意：GS_LAT_DEG/GS_LON_DEG 仍被轨道引擎当作"默认主场"（西安），保留兼容。
 PRIMARY_GS = "GS-01"
 GROUND_STATIONS = (
@@ -95,6 +96,15 @@ BLUE_RECOVER_SEC = float(os.environ.get("RANGE_BLUE_RECOVER_SEC", "60"))
 if BLUE_MODE == "hard":
     BLUE_CONTAIN_SEC = float(os.environ.get("RANGE_BLUE_HARD_CONTAIN_SEC", "8"))
     BLUE_RECOVER_SEC = float(os.environ.get("RANGE_BLUE_HARD_RECOVER_SEC", "16"))
+
+# 地面站蓝军（站控 IDS）：只配在敌方地面站（GS-02..GS-06），卫星不配。
+# 复用蓝军协议语义（NOMINAL/WATCH/ALERT + 检测/遏制/恢复 + 事件审计）：
+#   * WATCH 只进审计，不打断会话；
+#   * ALERT 立即阻断当前请求，经过 CONTAIN_SEC 后封禁控制台 LOCK_SEC 秒，到期自动恢复。
+# 留活口：IDS 只对 TRACK 的 az/el 位置参数做元字符扫描，operator 字段仅异步审计（WATCH）。
+GS_BLUE_MODE = os.environ.get("RANGE_GS_BLUE_MODE", "active").lower()
+GS_BLUE_CONTAIN_SEC = float(os.environ.get("RANGE_GS_BLUE_CONTAIN_SEC", "4"))
+GS_BLUE_LOCK_SEC = float(os.environ.get("RANGE_GS_BLUE_LOCK_SEC", "12"))
 
 # 交付形态：同一套仿真内核的两种产品形态，切换只靠环境变量。
 # ctf   = 公开免费版，只保留侦察/解题/判分；不跑占领与蓝军，也不暴露教师端。
