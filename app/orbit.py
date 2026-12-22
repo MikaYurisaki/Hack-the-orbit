@@ -532,7 +532,7 @@ def universe_snapshot(engines: dict[str, "ConstellationEngine"],
     edges.extend(_cross_orbit_links(positions, {k: e.specs for k, e in engines.items()}))
     direct = sorted(n["id"] for n in nodes if n["direct"])
     echoes = sorted(n["id"] for n in nodes if n.get("radar") and not n["direct"])
-    return {
+    snapshot = {
         "ts": now.isoformat(),
         "nodes": nodes,
         "edges": edges,
@@ -544,6 +544,15 @@ def universe_snapshot(engines: dict[str, "ConstellationEngine"],
         "visible_by_orbit": visible_by_orbit,
         "satellites_by_orbit": {k: len(e.specs) for k, e in engines.items()},
     }
+    # 常驻通信链路：每颗星按位置自选到地面站的回传路径，所有路径的并集。
+    # 放这里是为了 /api/universe、/api/topology?orbit=all 等入口拿到同一份事实。
+    try:
+        from . import backbone as backbone_mod
+        snapshot["backbone"] = backbone_mod.build(snapshot)
+    except Exception:
+        snapshot["backbone"] = {"enabled": False, "isl_links": [], "downlinks": [],
+                                "routes": {}, "stations": {}, "stats": {}}
+    return snapshot
 
 
 def _universe_adjacency(snapshot: dict) -> dict[str, list[tuple[str, float]]]:

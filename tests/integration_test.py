@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import pathlib
 import re
 import socket
 import sys
@@ -195,12 +196,27 @@ def main() -> None:
     team = api("/api/team", {"name": "regression"})
     token, port = team["token"], team["proxy_port"]
     quote = urllib.parse.quote
+    gated = bool(health.get("access_gate"))
+    if gated:
+        # 门控开启：先打下西安主攻站，拿到它视野内的可访问题星，后续才能做锁定/探针/解题回归。
+        gf = pathlib.Path(layout.__file__).resolve().parents[1] / "flags" / f"{team['id']}_GS-01.txt"
+        if gf.exists():
+            api("/api/submit", {"token": token, "challenge": "GS-01",
+                                "flag": gf.read_text(encoding="utf-8").strip()})
+
+    def accessible_sats() -> set[str]:
+        if not gated:
+            return set(c["slug"] for c in all_challenges)
+        acc = api("/api/access?token=" + quote(token))
+        return {t["slug"] for t in acc.get("targets", []) if t.get("kind") == "satellite"}
 
     # 账号体系：建立身份 / 重复代号 / 错误口令 / 正确登录
     callsign = f"auth-{int(time.time())}"
     fresh = api("/api/register", {"name": callsign, "password": "orbit123"})
     assert fresh["token"] and fresh["proxy_port"], fresh
-    assert fresh["discovered_ids"], fresh
+    # 门控开启时开局只能打西安主攻站，还没有任何已识别的题星
+    if not health.get("access_gate"):
+        assert fresh["discovered_ids"], fresh
     for path, payload, want in (
         ("/api/register", {"name": callsign, "password": "another"}, 409),
         ("/api/login", {"name": callsign, "password": "wrong-pass"}, 401),
@@ -219,7 +235,8 @@ def main() -> None:
 
     # 未识别的星不能当靶子：服务端必须挡住"直接调接口"这条绕过路径。
     known = set(api("/api/state?token=" + quote(token))["discovered_ids"])
-    unknown = [c["slug"] for c in all_challenges if c["slug"] not in known]
+    reachable = accessible_sats()
+    unknown = [c["slug"] for c in all_challenges if c["slug"] not in known and c["slug"] not in reachable]
     if unknown:
         try:
             select(token, unknown[0])
@@ -241,14 +258,16 @@ def main() -> None:
 
     def direct_ids() -> list[str]:
         uni = api("/api/universe?token=" + quote(token))
+        acc = accessible_sats()
         return [n["id"] for n in uni["nodes"]
-                if n.get("direct") and n["id"] in challenge_slugs]
+                if n.get("direct") and n["id"] in challenge_slugs and n["id"] in acc]
 
     def direct_by_orbit() -> dict[str, list[str]]:
         uni = api("/api/universe?token=" + quote(token))
+        acc = accessible_sats()
         out: dict[str, list[str]] = {}
         for node in uni["nodes"]:
-            if node.get("direct") and node["id"] in challenge_slugs:
+            if node.get("direct") and node["id"] in challenge_slugs and node["id"] in acc:
                 out.setdefault(node["orbit"], []).append(node["id"])
         return out
 
@@ -318,8 +337,8 @@ def main() -> None:
             print("[PASS] flags are isolated per satellite")
 
         st = api("/api/state?token=" + quote(token))
-        expect = 100 * len(flags)
-        assert st["team"]["score"] == expect, st["team"]
+        expect = (100 if gated else 0) + 100 * len(flags)
+        assert st["team"]["score"] == expect, (st["team"], expect)
         assert all(c["solved"] for c in st["challenges"] if c["slug"] in flags), st["challenges"]
         # 进度表只包含已识别卫星，不能把整张题库发给选手。
         assert set(c["slug"] for c in st["challenges"]) <= set(st["discovered_ids"]), st["challenges"]

@@ -995,6 +995,22 @@ async def universe(token: str | None = None, scope: str = ""):
             ids = {n["id"] for n in data["nodes"]}
             data["edges"] = [e for e in data["edges"] if e["a"] in ids and e["b"] in ids]
             data["filtered"] = True
+            # 常驻链路同样按可见范围裁剪：链路两端都必须是已知/可见目标，
+            # 不能借 backbone 把雷达圈外卫星的身份或位置漏出去。
+            bb = data.get("backbone")
+            if isinstance(bb, dict) and bb.get("enabled", True):
+                gs_ids = {g["id"] for g in config.GROUND_STATIONS}
+                bb["isl_links"] = [l for l in (bb.get("isl_links") or [])
+                                   if l.get("a") in ids and l.get("b") in ids]
+                bb["downlinks"] = [d for d in (bb.get("downlinks") or [])
+                                   if d.get("sat") in ids and d.get("gs") in gs_ids]
+                bb["routes"] = {
+                    k: v for k, v in (bb.get("routes") or {}).items()
+                    if k in ids and all(p in ids or p in gs_ids for p in (v.get("path") or []))
+                }
+                for st in (bb.get("stations") or {}).values():
+                    st["served"] = [s for s in (st.get("served") or []) if s in ids]
+                    st["visible"] = [s for s in (st.get("visible") or []) if s in ids]
         # 姿态是每队独立的：同一颗星，被你打坏之后在你的图上就是失控的。
         for node in data["nodes"]:
             node["attitude"] = satbus.REGISTRY.quality(team["id"], node["id"])

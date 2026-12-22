@@ -21,6 +21,8 @@ let challengeBySlug = {};
 let solvedSlugs = new Set();
 let gsSolvedIds = new Set();
 let accessInfo = null;
+let backboneData = null;
+let backboneSwitchSeen = null;
 let challengeSwitchBusy = false;
 let ws = null;
 let activeOrbit = "leo";
@@ -480,6 +482,162 @@ const bridgeDownFlow = new THREE.Mesh(
 bridgeDownFlow.visible = false;
 bridgeGroup.add(bridgeDownFlow);
 
+/* ---------------- 常驻通信链路：卫星自选回传路径，不依赖选中 ----------------
+   数据来自 /api/universe 的 backbone：每颗星按当前位置选一条到地面站的
+   最小时延路径，路径并集（ISL 树 + 星地出口）就是"此刻在通信的链路"。
+   netGroup 同时挂在 welcome 与 bridge 场景里，每帧按最新星位重画；
+   弧线上有光点朝地面站方向流动，出口站切换由服务端开关计数驱动。 */
+const netGroup = new THREE.Group();
+const BACKBONE_SEG = 10;
+const BACKBONE_MAX_ISL = 96;
+const BACKBONE_MAX_GS = 32;
+const BACKBONE_MAX_DOTS = 160;
+let backboneIslLine = null;
+let backboneGsLine = null;
+let backboneDots = null;
+let backboneFlows = [];
+const gsScenePosCache = new Map();
+
+function backboneGsPos(gid) {
+  if (gid === "GS-01") return gsPosition;
+  const cached = gsScenePosCache.get(gid);
+  if (cached) return cached;
+  const list = (accessInfo && accessInfo.ground_stations)
+    || (universe && universe.ground_stations) || [];
+  const g = list.find((x) => x.id === gid);
+  if (!g) return gsPosition;
+  const la = Number(g.lat_deg) * Math.PI / 180;
+  const lo = Number(g.lon_deg) * Math.PI / 180;
+  const nrm = toScene([Math.cos(la) * Math.cos(lo), Math.cos(la) * Math.sin(lo), Math.sin(la)], 1).normalize();
+  const p = nrm.multiplyScalar(1.015);
+  gsScenePosCache.set(gid, p);
+  return p;
+}
+
+function initBackboneObjects() {
+  const mk = (max, color, opacity) => {
+    const geo = new THREE.BufferGeometry();
+    const verts = max * BACKBONE_SEG * 2 * 3;
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(verts), 3));
+    geo.setDrawRange(0, 0);
+    const line = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({
+      color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    line.frustumCulled = false;
+    line.renderOrder = 4;
+    netGroup.add(line);
+    return line;
+  };
+  backboneIslLine = mk(BACKBONE_MAX_ISL, 0x3fd3ff, 0.42);
+  backboneGsLine = mk(BACKBONE_MAX_GS, 0xffc46b, 0.66);
+  const dotGeo = new THREE.BufferGeometry();
+  dotGeo.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(BACKBONE_MAX_DOTS * 3), 3));
+  dotGeo.setAttribute("color", new THREE.Float32BufferAttribute(new Float32Array(BACKBONE_MAX_DOTS * 3), 3));
+  dotGeo.setDrawRange(0, 0);
+  backboneDots = new THREE.Points(dotGeo, new THREE.PointsMaterial({
+    size: 0.055, map: spriteDotTexture, transparent: true, opacity: 1,
+    vertexColors: true, blending: THREE.AdditiveBlending, depthWrite: false,
+    sizeAttenuation: true,
+  }));
+  backboneDots.frustumCulled = false;
+  backboneDots.renderOrder = 8;
+  netGroup.add(backboneDots);
+}
+
+function drawBackboneNetwork(satPos) {
+  if (!backboneIslLine) initBackboneObjects();
+  const bb = backboneData;
+  const links = (bb && bb.enabled !== false && Array.isArray(bb.isl_links)) ? bb.isl_links : [];
+  const downs = (bb && Array.isArray(bb.downlinks)) ? bb.downlinks : [];
+  if (!links.length && !downs.length) {
+    backboneIslLine.visible = false;
+    backboneGsLine.visible = false;
+    backboneDots.visible = false;
+    return;
+  }
+  const get = (id) => (satPos instanceof Map ? satPos.get(id) : satPos[id]);
+  const writeSeg = (arr, k, cap, buf) => {
+    for (let i = 0; i < buf.length - 1 && k + 6 <= cap; i++) {
+      const p = buf[i], q = buf[i + 1];
+      arr[k++] = p.x; arr[k++] = p.y; arr[k++] = p.z;
+      arr[k++] = q.x; arr[k++] = q.y; arr[k++] = q.z;
+    }
+    return k;
+  };
+  backboneFlows = [];
+
+  // 星间回传链路：光点朝地面站方向流（from → to）
+  const islArr = backboneIslLine.geometry.attributes.position.array;
+  let k = 0;
+  for (const l of links) {
+    if (k + 6 > islArr.length) break;
+    const pa = get(l.a), pb = get(l.b);
+    if (!pa || !pb) continue;
+    const from = get(l.from) || pa;
+    const to = get(l.to) || pb;
+    const buf = [];
+    pushArc(buf, from, to, BACKBONE_SEG, 0.055);
+    k = writeSeg(islArr, k, islArr.length, buf);
+    if (backboneFlows.length < BACKBONE_MAX_DOTS) {
+      backboneFlows.push({
+        pts: buf, c: [0.36, 0.86, 1.0],
+        off: (backboneFlows.length * 0.137) % 1, speed: 0.30,
+      });
+    }
+  }
+  backboneIslLine.geometry.attributes.position.needsUpdate = true;
+  backboneIslLine.geometry.setDrawRange(0, k / 3);
+  backboneIslLine.visible = k > 0;
+
+  // 星地出口链路：卫星 → 自选地面站，闭环的最后一段
+  const gsArr = backboneGsLine.geometry.attributes.position.array;
+  let gk = 0;
+  for (const d of downs) {
+    if (gk + 6 > gsArr.length) break;
+    const pa = get(d.sat);
+    const pg = backboneGsPos(d.gs);
+    if (!pa || !pg) continue;
+    const buf = [];
+    pushArc(buf, pa, pg, BACKBONE_SEG, 0.03);
+    gk = writeSeg(gsArr, gk, gsArr.length, buf);
+    if (backboneFlows.length < BACKBONE_MAX_DOTS) {
+      backboneFlows.push({
+        pts: buf, c: [1.0, 0.78, 0.42],
+        off: (backboneFlows.length * 0.211) % 1, speed: 0.46,
+      });
+    }
+  }
+  backboneGsLine.geometry.attributes.position.needsUpdate = true;
+  backboneGsLine.geometry.setDrawRange(0, gk / 3);
+  backboneGsLine.visible = gk > 0;
+
+  // 流动光点：沿每条活跃链路从起点滑向终点
+  const now = performance.now() / 1000;
+  const dp = backboneDots.geometry.attributes.position.array;
+  const dc = backboneDots.geometry.attributes.color.array;
+  let n = 0;
+  for (const fl of backboneFlows) {
+    if (n >= BACKBONE_MAX_DOTS) break;
+    const pts = fl.pts;
+    const segs = pts.length - 1;
+    if (segs < 1) continue;
+    const t = (now * fl.speed + fl.off) % 1;
+    const x = t * segs;
+    const i = Math.min(segs - 1, Math.floor(x));
+    const fr = x - i;
+    const a = pts[i], b = pts[i + 1];
+    dp[n * 3] = a.x + (b.x - a.x) * fr;
+    dp[n * 3 + 1] = a.y + (b.y - a.y) * fr;
+    dp[n * 3 + 2] = a.z + (b.z - a.z) * fr;
+    dc[n * 3] = fl.c[0]; dc[n * 3 + 1] = fl.c[1]; dc[n * 3 + 2] = fl.c[2];
+    n++;
+  }
+  backboneDots.geometry.attributes.position.needsUpdate = true;
+  backboneDots.geometry.attributes.color.needsUpdate = true;
+  backboneDots.geometry.setDrawRange(0, n);
+  backboneDots.visible = n > 0;
+}
+
 function bridgeSatList(view) {
   const telemetry = new Map(
     (Array.isArray(view.satellites) ? view.satellites : []).map((s) => [s.id, s])
@@ -584,7 +742,9 @@ function occludedByEarth(p) {
 }
 
 function rebuildBridgeISLEdges() {
-  const key = topology ? `${topology.orbit}:${(topology.edges || []).length}` : "none";
+  const edges = (topology && topology.edges) || [];
+  const availN = edges.filter((e) => e.available !== false).length;
+  const key = topology ? `${topology.orbit}:${edges.length}:${availN}` : "none";
   if (key === bridgeIslKey) return;
   bridgeIslKey = key;
   if (bridgeIsl) {
@@ -594,8 +754,10 @@ function rebuildBridgeISLEdges() {
     bridgeIsl = null;
   }
   bridgeIslEdges = [];
-  if (!topology || !topology.edges || !topology.edges.length) return;
-  bridgeIslEdges = topology.edges.map((e) => [e.a, e.b]);
+  if (!edges.length) return;
+  // 每条边的可用性由服务端按该轨道自己的 ISL 距离上限算好（GEO 85000km / LEO 9500km），
+  // 前端不能再用 LEO 的 6800km 一把尺子过滤，否则 GEO 星间路由会被误判为不可达。
+  bridgeIslEdges = edges.filter((e) => e.available !== false).map((e) => [e.a, e.b]);
   const geo = new THREE.BufferGeometry();
   const verts = bridgeIslEdges.length * ARC_SEG_ISL * 2 * 3;
   geo.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(verts), 3));
@@ -611,19 +773,20 @@ function rebuildBridgeISLEdges() {
 function bridgeRoute(view) {
   const src = view.satellite_id;
   const dst = selectedSlug;
+  // 地面站是本地控制链路，不参与星上 ISL 拓扑寻路
+  if (isGsSlug(src) || isGsSlug(dst)) return [];
   // 目标星就是接入星时是本地直连，0 跳；必须先判，不能被侦察历史路径覆盖。
   if (src && dst && src === dst) return [src];
   if (probeRoute.length && probeRoute.includes(src) && probeRoute.includes(dst)) return probeRoute;
   if (!src || !dst || !bridgePositions.has(src) || !bridgePositions.has(dst)) return [];
-  const maxKm = (topology && topology.max_range_km) || 6800;
   const adj = new Map();
   for (const id of bridgePositions.keys()) adj.set(id, []);
   for (const [a, b] of bridgeIslEdges) {
     const pa = bridgePositions.get(a);
     const pb = bridgePositions.get(b);
     if (!pa || !pb) continue;
+    // 边已经按服务端 available 过滤（各轨道自己的 ISL 预算），这里直接用弧长做权重
     const km = pa.distanceTo(pb) * EARTH_RADIUS_KM;
-    if (km > maxKm) continue;
     adj.get(a).push([b, km]);
     adj.get(b).push([a, km]);
   }
@@ -665,12 +828,36 @@ function bridgeRouteCached(view) {
   return bridgeRouteCache.path;
 }
 
-/* 让 HUD 显示"被点中那颗星"的通路，而不是题目默认通路 */
-function syncBridgeRouteUI(path) {
+/* 把一条"接入星→目标星"的通路补成闭环文本：GS-01 → … → 目标星 → 自选回传 → 出口站 */
+function closedLoopText(route) {
+  if (!route || !route.length) return "";
+  const sel = selectedSlug || route[route.length - 1];
+  const ret = backboneData && backboneData.routes && backboneData.routes[sel];
+  const parts = ["GS-01", ...route];
+  let hops = route.length;
+  if (ret && Array.isArray(ret.path) && ret.path.length > 1) {
+    for (let i = 1; i < ret.path.length; i++) parts.push(ret.path[i]);
+    hops += ret.path.length - 1;
+  } else {
+    parts.push("GS-01");
+    hops += 1;
+  }
+  return `${parts.join(" › ")} · 闭环 ${hops} 跳`;
+}
+
+/* 让 HUD 显示"被点中那颗星"的闭环通路：接入站 → 逐跳 → 目标星 → 自选回传 → 出口站 */
+function syncBridgeRouteUI(path, loopIds = null) {
   const view = effectiveMetrics();
   // 没有接触就没有当前链路；预案路线不能冒充已建立的链路。
   const fallback = view.visible ? (view.route || []).join(" › ") : "";
-  const text = path.length ? `${path.join(" › ")} · ${path.length - 1} 跳` : (fallback || "--");
+  const sel = selectedSlug;
+  let text = fallback || "--";
+  if (sel && isGsSlug(sel)) {
+    text = "GROUND LINK · 本地控制专线";
+  } else if (path && path.length) {
+    const labels = (loopIds && loopIds.length) ? loopIds : ["GS-01", ...path];
+    text = `${labels.join(" › ")} · 闭环 ${Math.max(0, labels.length - 1)} 跳`;
+  }
   const routeEl = $("bi-route");
   if (routeEl && routeEl.textContent !== text) routeEl.textContent = text;
   const screenEl = $("screen-route");
@@ -699,7 +886,7 @@ function renderBridgeScene(view) {
     bridgeSatSprites.delete(id);
   }
 
-  const path = sel ? bridgeRouteCached(view) : [];
+  const path = (sel && !isGsSlug(sel)) ? bridgeRouteCached(view) : [];
   const pathSet = new Set(path);
   const directList = [];
   bridgeHits = [];
@@ -767,7 +954,7 @@ function renderBridgeScene(view) {
     }
     bridgeIsl.geometry.attributes.position.needsUpdate = true;
     bridgeIsl.geometry.setDrawRange(0, k / 3);
-    bridgeIsl.material.opacity = sel ? 0.07 : 0.34;
+    bridgeIsl.material.opacity = sel ? 0.06 : 0.2;
   }
 
   // 探针回传的链路用亮青色弧线单独画，和暗色底网区分开。
@@ -806,15 +993,34 @@ function renderBridgeScene(view) {
   }
   updateBridgeLabel(sel || "", camDist, sel && bridgePositions.get(sel) ? occludedByEarth(bridgePositions.get(sel)) : false);
 
-  // 路由也走弧线：地面站 → 逐跳 → 目标星
+  // 完整闭环：接入地面站 → 接入星 → … → 目标星 → 自选回传路径 → 出口地面站
   const pts = [];
+  const loopIds = [];
   if (path.length) {
-    let prev = gsPosition.clone();
+    let prev = backboneGsPos("GS-01").clone();
+    loopIds.push("GS-01");
     for (const id of path) {
       const p = bridgePositions.get(id);
       if (!p) continue;
       pushArc(pts, prev, p, ARC_SEG_PATH, 0.22);
       prev = p;
+      loopIds.push(id);
+    }
+    const ret = sel && backboneData && backboneData.routes && backboneData.routes[sel];
+    if (ret && Array.isArray(ret.path) && ret.path.length > 1) {
+      for (let i = 1; i < ret.path.length; i++) {
+        const rid = ret.path[i];
+        const isGs = String(rid).startsWith("GS-");
+        const p = isGs ? backboneGsPos(rid) : bridgePositions.get(rid);
+        if (!p) continue;
+        pushArc(pts, prev, p, ARC_SEG_PATH, isGs ? 0.06 : 0.22);
+        prev = p;
+        loopIds.push(rid);
+      }
+    } else {
+      const back = backboneGsPos("GS-01").clone();
+      pushArc(pts, prev, back, ARC_SEG_PATH, 0.22);
+      loopIds.push("GS-01");
     }
   }
   const arr2 = bridgePathGeo.attributes.position.array;
@@ -829,18 +1035,21 @@ function renderBridgeScene(view) {
   bridgePathLine.visible = n > 1;
   bridgeFlow.visible = n > 1;
   bridgeDownFlow.visible = n > 1;
-  syncBridgeRouteUI(path);
+  syncBridgeRouteUI(path, loopIds);
   if (n > 1) {
     const t = ((performance.now() / 2600) % 1) * (n - 1);
     const i = Math.min(n - 2, Math.floor(t));
     bridgeFlow.position.copy(pts[i]).lerp(pts[i + 1], t - i);
     bridgeFlow.scale.setScalar(Math.max(1, camDist * 0.012));
-    // 下行：从目标星一路跑回地面站，慢半拍，和上行区分开
-    const tb = ((performance.now() / 3400 + 0.5) % 1) * (n - 1);
+    // 下行：沿闭环反方向从出口地面站跑回，慢半拍，和上行区分开
+    const tb = (1 - ((performance.now() / 3400 + 0.5) % 1)) * (n - 1);
     const ib = Math.min(n - 2, Math.floor(tb));
     bridgeDownFlow.position.copy(pts[ib]).lerp(pts[ib + 1], tb - ib);
     bridgeDownFlow.scale.setScalar(Math.max(1, camDist * 0.011));
   }
+
+  // 常驻链路：所有星自己选的 ISL 回传树 + 星地出口，始终显示
+  drawBackboneNetwork(bridgePositions);
 
   // 投影到画布坐标，供鼠标点选
   const rect = canvas.getBoundingClientRect();
@@ -1435,7 +1644,7 @@ function renderMissionPanel(view) {
 
   const route = probeRoute.length ? probeRoute : (view.route || []);
   const routeTxt = route.join(" › ");
-  set("bi-route", routeTxt ? `${routeTxt} · ${Math.max(0, route.length - 1)} 跳`
+  set("bi-route", routeTxt ? closedLoopText(route)
     : solvedSlugs.size ? "未建立回传" : "未建立回传 · 先探测");
   const uplink = !!(m.visible && m.route_status !== "no_path");
   set("bi-up", uplink ? "UP" : "DOWN");
@@ -1686,6 +1895,7 @@ renderer.toneMappingExposure = 1.15;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x050912);
 scene.add(bridgeGroup);
+scene.add(netGroup);
 
 const camera = new THREE.PerspectiveCamera(42, canvas.width / canvas.height, 0.01, 200);
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -2305,6 +2515,8 @@ function renderWelcomeScene(view) {
     const idx = Math.min(segs - 1, Math.floor(t));
     flowDot.position.copy(path[idx]).lerp(path[idx + 1], t - idx);
   }
+  // 概览同样显示常驻通信链路（与指挥中心同一份 backbone 数据）
+  drawBackboneNetwork(new Map(Object.entries(positions)));
 }
 
 function update3D() {
@@ -2678,7 +2890,7 @@ function updateLinkUI() {
   setMetric("m-isl-km", knownRoute.length ? `${Math.round(view.isl_distance_km || 0)} km` : "--");
   setMetric("m-isl-delay", knownRoute.length ? `${Number(view.isl_delay_ms || 0).toFixed(2)} ms` : "--");
   setMetric("m-total-delay", `${Number(view.delay_one_way_ms || 0).toFixed(2)} ms`);
-  setMetric("m-route", knownRoute.length ? knownRoute.join(" → ") : "--");
+  setMetric("m-route", knownRoute.length ? closedLoopText(knownRoute) : "--");
   setMetric("m-challenge", view.challenge || "--");
   setMetric("m-next-sat", view.next_satellite
     ? `${view.next_satellite.label || view.next_satellite.id} ${Number(view.next_satellite.elevation_deg || 0).toFixed(1)}°`
@@ -2949,6 +3161,7 @@ async function loadTopology(orbit = "all") {
   const scope = team ? `&token=${encodeURIComponent(team.token)}&scope=visible` : "";
   const t = await api(`/api/topology?orbit=${orbit}${scope}`);
   topology = t;
+  if (t.backbone) applyBackbone(t.backbone);
   if (orbit === "all") {
     universe = t;
     setCoverages(t.coverages);
@@ -2962,12 +3175,24 @@ async function loadTopology(orbit = "all") {
   log(`拓扑 ${orbit}：${t.nodes.length} 颗星 / ${(t.edges || []).length} 条 ISL（${links} 条可用）`);
 }
 
+/* 常驻链路数据：后端每颗星自选回传路径的并集；切换出口站时留一条日志。 */
+function applyBackbone(bb) {
+  backboneData = bb;
+  const sw = Number(bb.switches || 0);
+  if (backboneSwitchSeen !== null && sw > backboneSwitchSeen && bb.handover) {
+    const h = bb.handover;
+    log(`[链路切换] ${h.sat} 回传出口 ${h.from} → ${h.to}（第 ${h.seq} 次）`);
+  }
+  backboneSwitchSeen = sw;
+}
+
 /* 地面站直连面板：服务端按仰角门限算出的当前可直连星数 */
 async function refreshUniverse() {
   try {
     const scope = team ? `token=${encodeURIComponent(team.token)}&scope=visible` : "";
     const u = await api(`/api/universe${scope ? `?${scope}` : ""}`);
     universe = u;
+    if (u.backbone) applyBackbone(u.backbone);
     if (u.access) applyAccess(u.access);
     else if (Array.isArray(u.ground_stations)) renderGroundStationMarkers();
     if (Array.isArray(u.hardware_interfaces) && u.hardware_interfaces.length) {
@@ -3359,6 +3584,8 @@ function logoutTeam(silent) {
   solvedSlugs = new Set();
   gsSolvedIds = new Set();
   accessInfo = null;
+  backboneData = null;
+  backboneSwitchSeen = null;
   updateBridgeStats();
   probeRoute = [];
   probeLinks = [];
@@ -4127,7 +4354,7 @@ loadTeacherSummary();
 setInterval(refreshState, 8000);
 setInterval(refreshCapture, 2000);
 setInterval(refreshBus, 5000);
-setInterval(refreshUniverse, 10000);
+setInterval(refreshUniverse, 3000);
 /* 网络攻防视图：仅在该视图可见时轮询，避免无谓开销 */
 setInterval(() => { if (document.body.dataset.view === "net") refreshNetTopology(); }, 4000);
 setInterval(() => { if (document.body.dataset.view === "net") refreshNetTelemetry(); }, 6000);
