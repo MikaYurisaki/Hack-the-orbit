@@ -9,10 +9,12 @@
 from __future__ import annotations
 
 import json
+import pathlib
 import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:18080"
@@ -79,8 +81,24 @@ def main() -> None:
     print("== capture state machine ==")
     name = f"cap-{int(time.time())}"
     team = api("/api/register", {"name": name, "password": "orbit123"})
-    token, sat = team["token"], team["active_challenge"]
-    check("registered with a discovered target", bool(sat and team["discovered_ids"]), team)
+    token = team["token"]
+    sat = "G01"
+    # 门控开启时默认目标是西安地面站，其他星未解锁。测试先用本队 GS-01 flag 打通主攻站，
+    # 再从解锁的题星里挑一颗（优先 GEO，控制积分权重高），让占领/蓝军回归可在默认配置下跑。
+    health = api("/api/health")
+    if health.get("access_gate"):
+        flag_file = pathlib.Path(__file__).resolve().parents[1] / "flags" / f"{team['id']}_GS-01.txt"
+        if flag_file.exists():
+            api("/api/submit", {"token": token, "flag": flag_file.read_text().strip(),
+                                "challenge": "GS-01"})
+        acc = api("/api/access?token=" + urllib.parse.quote(token))
+        sats = [x["slug"] for x in acc.get("targets", []) if x.get("kind") == "satellite"]
+        sats.sort(key=lambda x: (0 if x.startswith("G") else 1 if x.startswith("M") else 2, x))
+        if sats:
+            sat = sats[0]
+    else:
+        sat = team.get("active_challenge") or "G01"
+    check("registered team", bool(token), team.get("name"))
 
     before = api(f"/api/capture?token={token}&satellite={sat}")
     check("starts NOMINAL", before["state"] == "NOMINAL", before["state"])
@@ -138,10 +156,16 @@ def main() -> None:
     check("promoted to CAPTURED", held["state"] == "CAPTURED", held["state"])
     check("conditions still reported", held["conditions"]["ready"])
 
-    time.sleep(6)
-    scored = api(f"/api/state?token={token}")
-    check("control time accrues points", scored["capture"]["points"] > 0,
-          scored["capture"])
+    # 蓝军 active 模式下约 16s 后开安全模式遏制；在失守前轮询到第一分即可。
+    scored = {}
+    deadline = time.time() + 4.5
+    while time.time() < deadline:
+        scored = api(f"/api/state?token={token}")
+        if (scored.get("capture") or {}).get("points", 0) > 0:
+            break
+        time.sleep(0.25)
+    check("control time accrues points", (scored.get("capture") or {}).get("points", 0) > 0,
+          scored.get("capture"))
     check("team score includes capture", scored["team"]["score"] >= scored["capture"]["points"])
 
     # 运营方干预：总线复位 -> 凭据失效 -> 立刻失守。

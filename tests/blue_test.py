@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import json
+import pathlib
 import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:18080"
@@ -79,7 +81,21 @@ def wait_until(fn, seconds: float):
 def main() -> None:
     print("== blue team kernel ==")
     team = api("/api/register", {"name": f"blue-{int(time.time())}", "password": "orbit123"})
-    token, sat = team["token"], team["active_challenge"]
+    token = team["token"]
+    sat = team["active_challenge"]
+    # 门控开启时默认目标是西安地面站；蓝军三舱只作用于题星，
+    # 先用本队 GS-01 flag 解锁主攻站，再选一颗已解锁的 GEO/MEO 题星。
+    health0 = api("/api/health")
+    if health0.get("access_gate"):
+        flag_file = pathlib.Path(__file__).resolve().parents[1] / "flags" / f"{team['id']}_GS-01.txt"
+        if flag_file.exists():
+            api("/api/submit", {"token": token, "flag": flag_file.read_text().strip(),
+                                "challenge": "GS-01"})
+        acc = api("/api/access?token=" + urllib.parse.quote(token))
+        sats = [x["slug"] for x in acc.get("targets", []) if x.get("kind") == "satellite"]
+        sats.sort(key=lambda x: (0 if x.startswith("G") else 1 if x.startswith("M") else 2, x))
+        if sats:
+            sat = sats[0]
     status = api(f"/api/blue?token={token}&satellite={sat}")
     check("blue mode reported", status.get("mode") in ("off", "observe", "active", "hard"),
           status)

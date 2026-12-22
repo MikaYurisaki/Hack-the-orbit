@@ -11,17 +11,53 @@ STATIC_DIR = ROOT / "static"
 GS_LAT_DEG = 34.3416
 GS_LON_DEG = 108.9398
 
+# 地面站：全球分布 6 个站，主攻目标是西安。每个站有自己的经纬度，
+# 可见卫星按真实轨道几何分别计算；攻破一个站才会解锁它当前直连的卫星。
+# 注意：GS_LAT_DEG/GS_LON_DEG 仍被轨道引擎当作"默认主场"（西安），保留兼容。
+PRIMARY_GS = "GS-01"
+GROUND_STATIONS = (
+    {"id": "GS-01", "name": "西安", "label": "XI'AN", "lat_deg": 34.3416,
+     "lon_deg": 108.9398, "primary": True, "region": "CN"},
+    {"id": "GS-02", "name": "斯瓦尔巴", "label": "SVALBARD", "lat_deg": 78.2297,
+     "lon_deg": 15.4075, "primary": False, "region": "NO"},
+    {"id": "GS-03", "name": "马德里", "label": "MADRID", "lat_deg": 40.4168,
+     "lon_deg": -3.7038, "primary": False, "region": "ES"},
+    {"id": "GS-04", "name": "哈特比斯特胡克", "label": "HARTEBEESTHOEK",
+     "lat_deg": -25.8885, "lon_deg": 27.6883, "primary": False, "region": "ZA"},
+    {"id": "GS-05", "name": "堪培拉", "label": "CANBERRA", "lat_deg": -35.4014,
+     "lon_deg": 148.9817, "primary": False, "region": "AU"},
+    {"id": "GS-06", "name": "库鲁", "label": "KOUROU", "lat_deg": 5.1611,
+     "lon_deg": -52.6493, "primary": False, "region": "GF"},
+)
+GS_ALT_KM = 0.4
+
 # 硬件接口星：LEO / MEO / GEO 各留一颗，作为后续飞腾派替换后端的占位。
 # 虚拟端它们仍是普通 CTF 题；硬件接入时只换题目后端，不动上层 UI 与判分。
 HARDWARE_INTERFACE_SATS = ("L02-05", "M02-02", "G05")
 
-# 地面站：每站可见不同卫星，攻破后可解锁该站链路（虚拟端先展示可见统计）。
-GROUND_STATIONS = (
-    {"id": "GS-01", "name": "西安", "lat_deg": 34.3416, "lon_deg": 108.9398},
-    {"id": "GS-02", "name": "喀什", "lat_deg": 39.47, "lon_deg": 75.99},
-    {"id": "GS-03", "name": "三亚", "lat_deg": 18.25, "lon_deg": 109.51},
-)
-GS_ALT_KM = 0.4
+# 虚拟端第一版只上 8 道精品题（6~8 颗），其余卫星保留为轨道中继节点，
+# 没有 flag、不可被"占领"，只参与可见性、ISL 路由与探测拓扑。
+# 选择这 8 颗的方式：它们彼此通过 ISL 连成可逐跳推进的链路，
+# 且西安/斯瓦尔巴/马德里/哈特比斯特胡克/堪培拉/库鲁都能看到至少一颗。
+#   L02-01(通信) → L02-05(姿控/接口) → L02-04(载荷) → L01-04(载荷)
+#   G01(导航) → M02-02(姿控/接口)；G05 为真实主机 ground-ops(接口)
+# 指定每颗星的实际题型（覆盖 family_cycle，保证 6 个题型都覆盖到）。
+CHALLENGE_SATELLITES: dict[str, str] = {
+    "L01-04": "isl-route",
+    "L02-01": "ground-station",
+    "L02-04": "ccsds-overflow",
+    "L02-05": "nav-spoof",
+    "M01-01": "weak-prng",
+    "M02-02": "ground-station",
+    "G01": "nav-spoof",
+    "G05": "ground-ops",
+}
+CHALLENGE_SATELLITE_IDS = tuple(CHALLENGE_SATELLITES)
+
+# 攻防门控：只有已攻破的地面站 / 已打穿的卫星才允许访问下一跳。
+# 老回归测试可在本地用 RANGE_ACCESS_GATE=0 关掉（不影响线上默认行为）。
+ACCESS_GATE_ENABLED = os.environ.get("RANGE_ACCESS_GATE", "1") == "1"
+GS_CHALLENGE_POINTS = 100
 
 # 最低可用仰角。具体值由各轨道定义覆盖。
 MIN_ELEV_DEG = 10.0
@@ -110,6 +146,9 @@ TARGET_PORTS = {
     "weak-prng": 17003,
     "nav-spoof": 17004,
     "isl-route": 17005,
+    # 地面站控制台（天线/跟踪/遥测）：所有 GS 共用一个行式引擎端口，
+    # 由 handshake 里的 CHALLENGE GS-xx 区分站点与 flag。
+    "ground-console": 17006,
 }
 
 # 真实靶机后端：不再走 Python 模拟引擎，而是直接透传到一台真实主机。
@@ -146,6 +185,8 @@ FAMILY_LABELS = {
     "nav-spoof": "NAV",
     "isl-route": "ISL",
     "ground-ops": "OPS",
+    "ground-console": "GS-CTRL",
+    "relay": "RELAY",
 }
 
 FAMILY_COLORS = {
@@ -155,6 +196,8 @@ FAMILY_COLORS = {
     "nav-spoof": "#c792ea",
     "isl-route": "#ff8f70",
     "ground-ops": "#3ad0e0",
+    "ground-console": "#ffd166",
+    "relay": "#5b7083",
 }
 
 # 轨道定义。LEO 用真实 TLE/SGP4；MEO 用解析圆轨道；GEO 用固定经度轨道。
@@ -331,6 +374,16 @@ def build_constellation(key: str) -> list[dict]:
             })
     else:
         raise ValueError(f"unsupported orbit mode: {definition['mode']}")
+
+    # 最终裁定：只有 CHALLENGE_SATELLITES 里的 8 颗是题目星，其余全是中继。
+    for spec in specs:
+        fam = CHALLENGE_SATELLITES.get(spec["id"], "relay")
+        spec["family"] = fam
+        spec["payload"] = fam
+        spec["payload_label"] = FAMILY_LABELS[fam]
+        spec["color"] = FAMILY_COLORS[fam]
+        spec["is_challenge"] = fam != "relay"
+        spec["role"] = "challenge" if fam != "relay" else "relay"
     return specs
 
 
@@ -367,11 +420,12 @@ ISL_EDGES: dict[str, list[dict]] = {
     key: build_isl_edges(key) for key in ORBIT_DEFS
 }
 
-# 每类载荷的默认入口星，用于兼容旧版 family slug 选择。
+# 每类载荷的默认入口星（只在 8 颗题目星里取，中继星不算题目）。
 DEFAULT_CHALLENGE_BY_FAMILY: dict[str, str] = {}
 for _key, _specs in CONSTELLATIONS.items():
     for _s in _specs:
-        DEFAULT_CHALLENGE_BY_FAMILY.setdefault(_s["family"], _s["id"])
+        if _s.get("is_challenge", True):
+            DEFAULT_CHALLENGE_BY_FAMILY.setdefault(_s["family"], _s["id"])
 
 LEGACY_SLUG_TO_FAMILY = {
     "ground-station": "ground-station",

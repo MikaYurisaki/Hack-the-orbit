@@ -68,6 +68,9 @@ def _build_registry() -> tuple[dict[str, dict], list[dict]]:
     ordered: list[dict] = []
     for orbit in ORBIT_ORDER:
         for spec in config.CONSTELLATIONS[orbit]:
+            # 中继卫星只保留轨道与 ISL 拓扑，不挂题目、不可被占领。
+            if spec.get("role") == "relay":
+                continue
             family = spec["family"]
             definition = FAMILY_DEFS[family]
             slug = spec["id"]
@@ -89,6 +92,9 @@ def _build_registry() -> tuple[dict[str, dict], list[dict]]:
             }
             registry[slug] = item
             ordered.append(item)
+    # 8 颗题目星按全星座顺序编号（1-8），供界面和跳板链展示。
+    for i, item in enumerate(ordered, 1):
+        item["seq"] = i
     return registry, ordered
 
 

@@ -79,7 +79,7 @@ async def main():
         health = json.loads(urllib.request.urlopen(BASE + "/api/health", timeout=5).read())
         check("服务端形态为 range", health.get("edition") == "range", health.get("edition"))
         ver = await evaluate("document.querySelector('script[type=module]').src")
-        check("静态资源为 v=8p", "v=8p" in str(ver), ver)
+        check("静态资源为 v=8s", "v=8s" in str(ver), ver)
 
         # --- 1. 形态徽标可点 + 预览切换 ---
         badge_tag = await evaluate("document.getElementById('edition-badge').tagName")
@@ -135,7 +135,7 @@ async def main():
             exists = await evaluate(f"!!document.getElementById('{eid}')")
             check(f"告警弹窗元素存在 {eid}", exists is True, exists)
         # 从服务端拉源码，确认 checkLinkAlert 已挂进 updateLinkUI 且两种分支都在
-        src = urllib.request.urlopen(BASE + "/static/app.js?v=8p", timeout=5).read().decode("utf-8", "replace")
+        src = urllib.request.urlopen(BASE + "/static/app.js?v=8s", timeout=5).read().decode("utf-8", "replace")
         check("链路告警函数已定义", "function checkLinkAlert(view)" in src)
         check("告警挂进 updateLinkUI", "checkLinkAlert(view);" in src)
         check("含卫星不可达分支", "卫星已离开通信范围" in src)

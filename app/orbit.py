@@ -487,6 +487,10 @@ def universe_snapshot(engines: dict[str, "ConstellationEngine"],
     positions: dict[str, tuple[float, float, float]] = {}
     coverages: dict[str, dict] = {}
     visible_by_orbit: dict[str, int] = {}
+    seq_map: dict[str, int] = {}
+    for key in engines:
+        for spec in config.CONSTELLATIONS.get(key, []):
+            seq_map[spec["id"]] = len(seq_map) + 1
     for key, engine in engines.items():
         records = engine._snapshot(now)
         visible_by_orbit[key] = 0
@@ -501,6 +505,9 @@ def universe_snapshot(engines: dict[str, "ConstellationEngine"],
             # 不能随星图接口一起下发。
             node = {
                 "id": sid, "label": r["label"], "orbit": key,
+                "seq": seq_map.get(sid, 0),
+                "is_challenge": sid in config.CHALLENGE_SATELLITES,
+                "role": "challenge" if sid in config.CHALLENGE_SATELLITES else "relay",
                 "color": r["color"],
                 "elevation_deg": elev,
                 "visible": visible,
@@ -674,8 +681,8 @@ class ConstellationEngine:
         self._selected_since: datetime | None = None
         self.handover_seq = 0
         self.last_handover: dict = {}
-        first_family = self.specs[0]["family"]
-        self.active_challenge = config.DEFAULT_CHALLENGE_BY_FAMILY.get(first_family, self.specs[0]["id"])
+        first_spec = next((s for s in self.specs if s.get("is_challenge")), self.specs[0])
+        self.active_challenge = first_spec["id"]
         self.isl_edges = config.ISL_EDGES[key]
         self.c = self.definition["constellation"]
         self.isl_max_range = float(self.c["isl_max_range_km"])

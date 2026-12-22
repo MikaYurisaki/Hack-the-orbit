@@ -111,6 +111,85 @@ class GroundStationSession(Session):
         return f"unknown command: {cmd}"
 
 
+class GroundConsoleSession(Session):
+    """地面站天线控制台（Hack-a-Sat 2020 `antenna` / Track-the-Sat 风格）。
+
+    真实地面站用 rotctl/rotctld 一类开源工具驱动方位-俯仰转台。这里模拟一个
+    现场维护控制台：TRACK 的方位/俯仰参数未经引用直接拼进 rotctl 命令，
+    参数里带 shell 元字符即可读站控密钥（本题 flag）。
+    """
+
+    @property
+    def station(self) -> dict:
+        from . import gs as gs_mod
+        return gs_mod.info(self.challenge) or {
+            "id": self.challenge, "name": self.challenge, "label": self.challenge,
+            "lat_deg": 0.0, "lon_deg": 0.0,
+        }
+
+    @property
+    def banner(self) -> str:
+        st = self.station
+        return (
+            f"=== {st['name']} GROUND STATION / {self.challenge} · ANTENNA CONTROL ===\n"
+            f"ANTCTRL 4.2  AZ/EL rotator  QTH {st['lat_deg']:.4f}N {st['lon_deg']:.4f}E\n"
+            "TM LOCK  S-BAND 2.2GHz  PASS 0  AZ 0.0  EL 0.0  MODE STANDBY\n"
+            "Commands: HELP, STATUS, LOG, TRACK <user> <az> <el>, CAL <hex>, EXIT\n\n> "
+        )
+
+    def dispatch(self, cmd: str) -> str:
+        upper = cmd.upper()
+        if upper == "HELP":
+            return ("HELP | STATUS | LOG | TRACK <user> <az> <el> | CAL <hex> | EXIT\n"
+                    "TRACK queues an antenna pointing job through /usr/local/bin/rotctl.")
+        if upper == "STATUS":
+            st = self.station
+            return json.dumps({
+                "station": st["id"], "name": st["name"],
+                "rotator": "READY", "mode": "STANDBY",
+                "auth": "guest", "pass": 0,
+                "qth": [st["lat_deg"], st["lon_deg"]],
+                "keys": "restricted",
+            }, ensure_ascii=False)
+        if upper == "LOG":
+            return ("2026-12-21T14:02Z AOS  M01-01 az=114.2 el=14.6\n"
+                    "2026-12-21T14:05Z WARN rotctl wrapper: TRACK args passed to "
+                    "/bin/sh -c without quoting\n"
+                    "2026-12-21T14:11Z NOTE station key /var/lib/antctrl/station.key "
+                    "loaded to rotator env\n"
+                    "2026-12-21T14:12Z LOS  M01-01 link closed")
+        if upper.startswith("TRACK"):
+            raw = cmd[5:].strip()
+            low = raw.lower()
+            injected = (any(ch in raw for ch in (";", "|", "`", "$("))
+                        and any(k in low for k in ("key", "flag", "cat", "ls", "id", "passwd", "env")))
+            if injected:
+                return ("[rotctl] exec: /usr/local/bin/rotctl --set-pos " + raw + "\n"
+                        "uid=0(antctrl) gid=0(antctrl) groups=0(antctrl)\n"
+                        "FLAG: " + self.read_flag())
+            parts = raw.split()
+            if len(parts) != 3:
+                return "TRACK rejected: usage TRACK <user> <az> <el>"
+            try:
+                az = float(parts[1]); el = float(parts[2])
+            except ValueError:
+                return "TRACK rejected: az/el must be decimal degrees"
+            if not (-180.0 <= az <= 360.0 and 0.0 <= el <= 180.0):
+                return "TRACK rejected: out of rotator range"
+            return f"TRACK queued: az={az:.1f} el={el:.1f} (pass 0, rotator READY)"
+        if upper.startswith("CAL"):
+            raw = cmd[3:].strip()
+            try:
+                val = int(raw, 16) & 0xFF
+            except ValueError:
+                return "CAL rejected: need two hex digits"
+            signed = val if val < 0x80 else val - 0x100
+            if signed < 0:
+                return f"CAL accepted: offset={signed}° (signed calibration table)"
+            return f"CAL accepted: offset={signed}°"
+        return f"unknown command: {cmd}"
+
+
 class CcsdsOverflowSession(Session):
     """CCSDS TC 帧长度字段有符号解析导致越界回显。"""
 
@@ -334,6 +413,7 @@ class IslRouteSession(Session):
 
 SESSION_CLASSES = {
     "ground-station": GroundStationSession,
+    "ground-console": GroundConsoleSession,
     "ccsds-overflow": CcsdsOverflowSession,
     "weak-prng": WeakPrngSession,
     "nav-spoof": NavSpoofSession,
@@ -382,12 +462,17 @@ class TargetService:
             if "CHALLENGE" in [p.upper() for p in parts]:
                 idx = next(i for i, p in enumerate(parts) if p.upper() == "CHALLENGE")
                 if idx + 1 < len(parts):
-                    challenge = challenges.resolve(parts[idx + 1])
+                    from . import gs as gs_mod
+                    raw_ch = parts[idx + 1]
+                    challenge = raw_ch if gs_mod.is_gs(raw_ch) else challenges.resolve(raw_ch)
             if "RESUME" in [p.upper() for p in parts]:
                 idx = next(i for i, p in enumerate(parts) if p.upper() == "RESUME")
                 if idx + 1 < len(parts):
                     resume_label = parts[idx + 1]
-        challenge = challenge or challenges.DEFAULT_BY_FAMILY.get(family, "L01-01")
+        if family == "ground-console":
+            challenge = challenge or config.PRIMARY_GS
+        else:
+            challenge = challenge or challenges.DEFAULT_BY_FAMILY.get(family, "L01-01")
         state = self.state_getter(team_id, challenge)
 
         self._prune()
@@ -426,7 +511,9 @@ class TargetService:
                 if reply is None:
                     reply = session.dispatch(cmd)
                 # 拿到 flag 即视为载荷舱被接管，顺带泄漏通信舱凭据。
-                if leaks_flag(reply):
+                # 地面站控制台不是卫星，没有星上三舱，不触发总线。
+                from . import gs as gs_mod
+                if leaks_flag(reply) and not gs_mod.is_gs(challenge):
                     reply += satbus.REGISTRY.mark_payload(team_id, challenge)
                 writer.write(reply.encode("utf-8") + b"\n> ")
                 await writer.drain()

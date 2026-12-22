@@ -23,10 +23,11 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import access as accessmod
 from . import blue as satblue
 from . import bus as satbus
 from . import capture as satcapture
-from . import challenges, config, ipnet, rf, satnet
+from . import challenges, config, gs as gsmod, ipnet, rf, satnet
 from .challenges import DEFAULT_BY_FAMILY, ORDERED, REGISTRY, resolve
 from .link_proxy import LinkProxy
 from .orbit import ConstellationEngine, universe_probe, universe_snapshot
@@ -87,6 +88,17 @@ CREATE TABLE IF NOT EXISTS submissions (
   correct INTEGER NOT NULL,
   ts TEXT NOT NULL,
   challenge TEXT NOT NULL DEFAULT ''
+);
+-- 地面段：每个地面站是一道可攻破的独立目标（GS-01..GS-06），
+-- 攻破后解锁该站当前直视的卫星（见 app/access.py）。
+CREATE TABLE IF NOT EXISTS gs_progress (
+  team_id INTEGER NOT NULL,
+  gs_id TEXT NOT NULL,
+  flag_hash TEXT NOT NULL,
+  solved INTEGER NOT NULL DEFAULT 0,
+  score INTEGER NOT NULL DEFAULT 0,
+  solved_at TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (team_id, gs_id)
 );
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -177,10 +189,37 @@ def init_db() -> sqlite3.Connection:
         conn.execute("DELETE FROM challenges")
         conn.commit()
 
-    # 星座缩编后，旧 slug 对应的题库行必须清掉，否则教师端会看到已下线的星。
+    # 题库从 20 星缩到 8 道精品题：先按 slug 把旧 progress 重新映射到新 id，
+    # 否则重新编号后旧成绩会被算到别的卫星头上。
     valid_slugs = [item["slug"] for item in ORDERED]
-    placeholders = ",".join("?" for _ in valid_slugs)
-    conn.execute(f"DELETE FROM challenges WHERE slug NOT IN ({placeholders})", valid_slugs)
+    existing_rows = conn.execute("SELECT id, slug FROM challenges").fetchall()
+    if {r["slug"] for r in existing_rows} != set(valid_slugs):
+        old_map = {r["id"]: r["slug"] for r in existing_rows}
+        old_progress = conn.execute(
+            "SELECT team_id,challenge_id,flag_hash,hint_used,solved,score FROM progress"
+        ).fetchall()
+        conn.execute("DELETE FROM progress")
+        for r in old_progress:
+            item = REGISTRY.get(old_map.get(r["challenge_id"]) or "")
+            if item is None:
+                continue
+            conn.execute(
+                "INSERT OR REPLACE INTO progress"
+                "(team_id,challenge_id,flag_hash,hint_used,solved,score) VALUES(?,?,?,?,?,?)",
+                (r["team_id"], item["id"], r["flag_hash"], r["hint_used"],
+                 r["solved"], r["score"]),
+            )
+        for sub in conn.execute(
+            "SELECT id,challenge_id,challenge FROM submissions"
+        ).fetchall():
+            slug = sub["challenge"] or old_map.get(sub["challenge_id"])
+            item = REGISTRY.get(slug or "")
+            if item and sub["challenge_id"] != item["id"]:
+                conn.execute(
+                    "UPDATE submissions SET challenge_id=?, challenge=? WHERE id=?",
+                    (item["id"], item["slug"], sub["id"]),
+                )
+        conn.execute("DELETE FROM challenges")
     for item in ORDERED:
         conn.execute(
             "INSERT OR REPLACE INTO challenges(id,slug,title,port,family,orbit,satellite_id)"
@@ -188,6 +227,16 @@ def init_db() -> sqlite3.Connection:
             (item["id"], item["slug"], item["title"], item["port"],
              item["family"], item["orbit"], item["satellite_id"]),
         )
+
+    # 老队伍的当前目标可能落在被删掉的中继星上：统一回落到主攻入口。
+    valid_targets = set(valid_slugs) | set(gsmod.ids())
+    fallback = config.PRIMARY_GS if config.ACCESS_GATE_ENABLED else (valid_slugs[0] if valid_slugs else "L01-01")
+    for team in conn.execute("SELECT id, active_challenge FROM teams").fetchall():
+        if team["active_challenge"] not in valid_targets:
+            conn.execute(
+                "UPDATE teams SET active_challenge=? WHERE id=?",
+                (fallback, team["id"]),
+            )
 
     # 为每支队伍、每颗卫星建立独立的判分与 flag 记录。
     for team in conn.execute("SELECT id FROM teams").fetchall():
@@ -213,8 +262,52 @@ def init_db() -> sqlite3.Connection:
                 "INSERT INTO progress(team_id,challenge_id,flag_hash) VALUES(?,?,?)",
                 (team["id"], item["id"], flag_hash),
             )
+
+    # 每支队伍每个地面站一条独立记录与独立 flag。
+    for team in conn.execute("SELECT id FROM teams").fetchall():
+        _ensure_gs_rows(conn, int(team["id"]))
     conn.commit()
     return conn
+
+
+def gs_flag_path(team_id: str | int, gs_id: str):
+    return config.FLAGS_DIR / f"{team_id}_{gs_id}.txt"
+
+
+def new_gs_flag(team_id: int | str, gs_id: str) -> str:
+    msg = f"{team_id}:{gs_id}:{time.time_ns()}".encode()
+    mac = hmac.new(config.FLAG_SECRET.encode(), b"GS|" + msg, hashlib.sha256).hexdigest()[:16].upper()
+    return f"SATCTF{{GS_{mac}}}"
+
+
+def _ensure_gs_rows(conn: sqlite3.Connection, team_id: int) -> None:
+    """为某队补齐 6 个地面站的 flag 文件与判分记录（幂等）。"""
+    config.FLAGS_DIR.mkdir(parents=True, exist_ok=True)
+    for gid in gsmod.ids():
+        row = conn.execute(
+            "SELECT 1 FROM gs_progress WHERE team_id=? AND gs_id=?", (team_id, gid)
+        ).fetchone()
+        path = gs_flag_path(team_id, gid)
+        if row:
+            if not path.exists():
+                flag = new_gs_flag(team_id, gid)
+                path.write_text(flag + "\n", encoding="utf-8")
+                digest = hashlib.sha256(flag.encode()).hexdigest()
+                conn.execute(
+                    "UPDATE gs_progress SET flag_hash=? WHERE team_id=? AND gs_id=?",
+                    (digest, team_id, gid),
+                )
+            continue
+        if path.exists():
+            digest = hashlib.sha256(path.read_text(encoding="utf-8").strip().encode()).hexdigest()
+        else:
+            flag = new_gs_flag(team_id, gid)
+            path.write_text(flag + "\n", encoding="utf-8")
+            digest = hashlib.sha256(flag.encode()).hexdigest()
+        conn.execute(
+            "INSERT INTO gs_progress(team_id,gs_id,flag_hash) VALUES(?,?,?)",
+            (team_id, gid, digest),
+        )
 
 
 def add_event(event_type: str, payload: str) -> None:
@@ -270,6 +363,103 @@ def challenge_getter(team_id: int) -> str:
     return row["active_challenge"] if row else "L01-01"
 
 
+def resolve_target(raw: str | None) -> str | None:
+    """统一目标解析：卫星题 slug 或地面站 slug（GS-xx）。"""
+    if not raw:
+        return None
+    if gsmod.is_gs(raw):
+        return raw
+    return resolve(raw)
+
+
+def target_info(slug: str | None) -> dict | None:
+    if not slug:
+        return None
+    item = REGISTRY.get(slug)
+    if item:
+        return item
+    return gsmod.info(slug)
+
+
+def captured_sat_ids(team_id: int) -> set[str]:
+    assert DB is not None
+    rows = DB.execute(
+        "SELECT c.slug FROM progress p JOIN challenges c ON c.id=p.challenge_id "
+        "WHERE p.team_id=? AND p.solved=1", (team_id,)
+    ).fetchall()
+    return {r["slug"] for r in rows}
+
+
+def captured_gs_ids(team_id: int) -> set[str]:
+    assert DB is not None
+    rows = DB.execute(
+        "SELECT gs_id FROM gs_progress WHERE team_id=? AND solved=1", (team_id,)
+    ).fetchall()
+    return {r["gs_id"] for r in rows}
+
+
+def gs_row(team_id: int, gs_id: str):
+    assert DB is not None
+    return DB.execute(
+        "SELECT * FROM gs_progress WHERE team_id=? AND gs_id=?", (team_id, gs_id)
+    ).fetchone()
+
+
+def access_gate(team_id: int) -> dict:
+    """实时计算本队可访问目标集合（跳板门控唯一实现）。"""
+    snap = universe_snapshot(ORBITS) if ORBITS else {"nodes": [], "edges": []}
+    return accessmod.evaluate(captured_sat_ids(team_id), captured_gs_ids(team_id), snap)
+
+
+def access_targets(team_id: int, gate: dict) -> list[dict]:
+    """攻击终端下拉框的数据源：只列当前确实可攻击的目标（地面站 + 卫星）。"""
+    out: list[dict] = []
+    for gid in gate.get("accessible_ground") or []:
+        st = gsmod.info(gid) or {}
+        out.append({
+            "slug": gid, "id": gid, "kind": "ground", "orbit": "ground",
+            "orbit_label": "GROUND",
+            "satellite_id": gid, "satellite_label": f"{st.get('name', gid)} {gid}",
+            "label": st.get("label", gid), "color": "#ffd166",
+            "captured": gid in (gate.get("captured_ground") or []),
+        })
+    acc = set(gate.get("accessible_satellites") or [])
+    for item in ORDERED:
+        if item["slug"] not in acc:
+            continue
+        out.append({
+            "slug": item["slug"], "id": item["seq"], "kind": "satellite",
+            "orbit": item["orbit"],
+            "orbit_label": config.ORBIT_DEFS[item["orbit"]]["short"],
+            "satellite_id": item["satellite_id"],
+            "satellite_label": item["satellite_label"],
+            "label": item["satellite_label"], "color": item["color"],
+            "captured": item["slug"] in (gate.get("captured_satellites") or []),
+        })
+    return out
+
+
+def access_payload(team_id: int, gate: dict | None = None) -> dict:
+    gate = gate or access_gate(team_id)
+    return {
+        "enabled": config.ACCESS_GATE_ENABLED,
+        "rule": "攻破即可访问下一跳：已攻破卫星解锁其 ISL 相邻卫星；已攻破地面站解锁其当前直视卫星；"
+                "已攻破卫星飞临的地面站可被攻击；西安 GS-01 始终可攻击。",
+        "ground_stations": gate["ground_stations"],
+        "accessible_ground": gate["accessible_ground"],
+        "accessible_satellites": gate["accessible_satellites"],
+        "captured_ground": gate["captured_ground"],
+        "captured_satellites": gate["captured_satellites"],
+        "targets": access_targets(team_id, gate),
+        "counts": {
+            "challenge_satellites": len(ORDERED),
+            "satellites_captured": len(gate["captured_satellites"]),
+            "ground_stations": len(config.GROUND_STATIONS),
+            "ground_captured": len(gate["captured_ground"]),
+        },
+    }
+
+
 def discovered_ids(team_id: int) -> set[str]:
     assert DB is not None
     rows = DB.execute("SELECT sat_id FROM discovery WHERE team_id=?", (team_id,)).fetchall()
@@ -284,10 +474,15 @@ def record_discovery(team_id: int) -> set[str]:
     """
     assert DB is not None
     found: set[str] = set()
-    for snapshot in STATE["all"].values():
-        for sat in snapshot.get("satellites") or []:
-            if sat.get("visible"):
-                found.add(sat["id"])
+    if config.ACCESS_GATE_ENABLED:
+        # 门控开启时，"认识哪些星"只来自已经能访问的范围：
+        # 未攻破地面站前不广播它当前直视的卫星清单（否则等于泄露 direct range）。
+        found = set(access_gate(team_id).get("accessible_satellites") or [])
+    else:
+        for snapshot in STATE["all"].values():
+            for sat in snapshot.get("satellites") or []:
+                if sat.get("visible"):
+                    found.add(sat["id"])
     if not found:
         return discovered_ids(team_id)
     before = DB.total_changes
@@ -319,6 +514,8 @@ def record_probe(team_id: int, ids: set[str]) -> set[str]:
 
 def target_state(team_id: str | int, slug: str) -> dict:
     """靶标服务读取本队本题的链路视图，而不是全局默认视图。"""
+    if gsmod.is_gs(slug):
+        return LinkProxy._context(STATE["current"] or {}, slug)
     item = REGISTRY.get(slug)
     orbit = item["orbit"] if item else config.DEFAULT_ORBIT
     base = STATE["all"].get(orbit) or STATE["current"] or {}
@@ -597,11 +794,14 @@ def total_score(team_id: int) -> int:
     bus_row = DB.execute(
         "SELECT COALESCE(SUM(points),0) AS s FROM bus_progress WHERE team_id=?", (team_id,)
     ).fetchone()
+    gs_row_score = DB.execute(
+        "SELECT COALESCE(SUM(score),0) AS s FROM gs_progress WHERE team_id=?", (team_id,)
+    ).fetchone()
     # 控制度是持续积分，和一次性解题分并列计入总分。
     # CTF 公开版没有占领玩法，切换形态后也不把历史占领分带进公开榜。
     capture_points = (satcapture.REGISTRY.total_points(team_id)
                       if config.edition_feature("capture") else 0)
-    return int(row["s"]) + int(bus_row["s"]) + capture_points
+    return int(row["s"]) + int(bus_row["s"]) + capture_points + int(gs_row_score["s"])
 
 
 def award_bus_stage(team_id: int, sat_id: str, stage: str, points: int) -> None:
@@ -646,6 +846,8 @@ async def health():
         "orbits": list(config.ORBIT_DEFS),
         "satellites": {k: len(config.CONSTELLATIONS[k]) for k in config.ORBIT_DEFS},
         "challenges": len(ORDERED),
+        "access_gate": config.ACCESS_GATE_ENABLED,
+        "ground_stations": len(config.GROUND_STATIONS),
         "max_isl_hops": config.MAX_ISL_HOPS,
         "contact_gate": config.CONTACT_GATE_ENABLED,
         "ipnet": {"network": ipnet.GROUND_NET, "space": ipnet.SPACE_NET,
@@ -672,8 +874,13 @@ def _link_payload(base: dict, token: str | None = None, scope: str = "") -> dict
             slug = challenge_getter(team["id"])
             item = REGISTRY.get(slug)
             orbit = item["orbit"] if item else ACTIVE_ORBIT
-            base = LinkProxy._context(STATE["all"].get(orbit) or base, slug)
-            base = LinkProxy.attach_attitude(base, team["id"], slug)
+            if gsmod.is_gs(slug):
+                # 地面站目标没有星上姿态；保留当前轨道快照的其余字段给态势页。
+                gsnap = STATE["all"].get(orbit) or STATE["current"] or {}
+                base = {**gsnap, **LinkProxy._context(gsnap, slug)}
+            else:
+                base = LinkProxy._context(STATE["all"].get(orbit) or base, slug)
+                base = LinkProxy.attach_attitude(base, team["id"], slug)
             payload = {**base, **STATE["events"].get(orbit, {})}
             seen = record_discovery(team["id"])
             payload["discovered_ids"] = sorted(seen)
@@ -742,15 +949,41 @@ async def link(token: str | None = None, scope: str = ""):
     return _link_payload(STATE["current"], token, scope)
 
 
+@app.get("/api/access")
+async def access_status(token: str | None = None):
+    """跳板门控状态：可攻击目标、各站解锁情况、攻破后的直连范围。"""
+    team = team_by_token(token) if (token and DB is not None) else None
+    if token and DB is not None and team is None:
+        return JSONResponse(status_code=401, content={"error": "invalid token"})
+    if team is None:
+        return {
+            "enabled": config.ACCESS_GATE_ENABLED,
+            "ground_stations": [
+                {**{k: v for k, v in gsmod.info(g["id"]).items()
+                    if k in ("id", "name", "label", "lat_deg", "lon_deg", "primary", "region")},
+                 "captured": False, "accessible": g["id"] == config.PRIMARY_GS,
+                 "direct_range": None, "direct_now": None, "direct_count": None, "solved": False}
+                for g in config.GROUND_STATIONS
+            ],
+            "targets": [],
+        }
+    gate = access_gate(team["id"])
+    return {"enabled": config.ACCESS_GATE_ENABLED, **access_payload(team["id"], gate)}
+
+
 @app.get("/api/universe")
 async def universe(token: str | None = None, scope: str = ""):
     """三轨道混合星座快照：一次给出全部卫星、全部 ISL 与直连统计。"""
     data = universe_snapshot(ORBITS)
-    # 硬件接口星与多地面站：前端据此标注占位星、画三站，虚拟端不暴露更多语义。
+    # 硬件接口星与多地面站：前端据此标注占位星、画六站，虚拟端不暴露更多语义。
     data["hardware_interfaces"] = list(config.HARDWARE_INTERFACE_SATS)
     data["ground_stations"] = [dict(gs) for gs in config.GROUND_STATIONS]
+    data["access_gate"] = config.ACCESS_GATE_ENABLED
     team = team_by_token(token) if (token and DB is not None) else None
     if team is not None:
+        gate = access_gate(team["id"])
+        data["access"] = access_payload(team["id"], gate)
+        data["ground_stations"] = gate["ground_stations"]
         seen = discovered_ids(team["id"])
         if scope == "visible":
             # 只画"此刻在地面站眼里存在"的星：已侦察出来的，加上当前直连或雷达能照到的。
@@ -1027,12 +1260,15 @@ async def bus_status(token: str, sat: str | None = None):
 
 @app.post("/api/bus/reset")
 async def bus_reset(body: ResetIn):
-    """地面干预：把本队当前卫星的姿控舱复位。"""
+    """地面干预：把本队指定卫星（默认当前活跃目标）的姿控舱复位。"""
     assert DB is not None
     team = team_by_token(body.token)
     if team is None:
         return JSONResponse(status_code=401, content={"error": "invalid token"})
-    slug = challenge_getter(team["id"])
+    requested = resolve_target(body.challenge or "")
+    slug = requested or challenge_getter(team["id"])
+    if slug not in REGISTRY:
+        return JSONResponse(status_code=400, content={"error": "unknown_satellite"})
     satbus.REGISTRY.reset(team["id"], slug)
     # 地面干预会把总线凭据全部清掉：正在保持的占领必须立刻失守。
     satcapture.REGISTRY.release(team["id"], slug, "ground intervention: bus reset")
@@ -1065,6 +1301,8 @@ async def capture_claim(body: CaptureClaimIn):
     team = team_by_token(body.token)
     if team is None:
         return JSONResponse(status_code=401, content={"error": "invalid token"})
+    if body.satellite not in REGISTRY:
+        return JSONResponse(status_code=400, content={"error": "unknown_satellite"})
     if body.satellite not in discovered_ids(team["id"]):
         return JSONResponse(
             status_code=403,
@@ -1089,6 +1327,8 @@ async def capture_release(body: ProbeIn):
     team = team_by_token(body.token)
     if team is None:
         return JSONResponse(status_code=401, content={"error": "invalid token"})
+    if body.satellite not in REGISTRY:
+        return JSONResponse(status_code=400, content={"error": "unknown_satellite"})
     return satcapture.REGISTRY.release(team["id"], body.satellite, "voluntary release")
 
 
@@ -1109,7 +1349,7 @@ async def blue_status(token: str, satellite: str | None = None):
 
 @app.post("/api/probe")
 async def probe(body: ProbeIn):
-    """向一颗已知卫星发探测包，沿混合星座 ISL 回传多跳邻居身份与链路。"""
+    """向一颗可访问卫星发探测包，沿混合星座 ISL 回传多跳邻居身份与链路。"""
     assert DB is not None
     team = team_by_token(body.token)
     if team is None:
@@ -1117,16 +1357,36 @@ async def probe(body: ProbeIn):
     known = discovered_ids(team["id"])
     snap = universe_snapshot(ORBITS)
     visible = set(snap["direct_ids"])
-    # 雷达圈内的目标可以探测（回波），圈外的既看不见也打不到。
-    radar = {n["id"] for n in snap.get("nodes", []) if n.get("radar")}
-    if body.satellite not in known and body.satellite not in visible and body.satellite not in radar:
-        return JSONResponse(status_code=403, content={"error": "satellite_not_contactable"})
+    gate = access_gate(team["id"]) if config.ACCESS_GATE_ENABLED else None
+    if gate is not None:
+        # 门控开启：只能对已解锁（已攻破卫星的下一跳 / 已攻破站直视）的卫星发探测。
+        allowed = set(gate["accessible_satellites"]) | known
+        if body.satellite not in allowed:
+            return JSONResponse(
+                status_code=403,
+                content={"error": "satellite_not_accessible",
+                         "detail": "探测波束打不到：先攻破 ISL 上一跳或它视野内的地面站"},
+            )
+    else:
+        # 雷达圈内的目标可以探测（回波），圈外的既看不见也打不到。
+        radar = {n["id"] for n in snap.get("nodes", []) if n.get("radar")}
+        if body.satellite not in known and body.satellite not in visible and body.satellite not in radar:
+            return JSONResponse(status_code=403, content={"error": "satellite_not_contactable"})
 
     result = universe_probe(ORBITS, body.satellite)
     if not result.get("ok"):
         return JSONResponse(status_code=400, content=result)
-    ids = set(result["discovered"]) | set(result["path"]) | visible
-    ids.add(result["source_id"])
+    if gate is not None:
+        # 门控下探针回传只保留已解锁范围：不能借一包探测把整张星图点亮。
+        allow = set(gate["accessible_satellites"]) | known
+        result["discovered"] = sorted(set(result["discovered"]) & allow)
+        result["links"] = [l for l in result["links"] if l[0] in allow and l[1] in allow]
+        result["path"] = [p for p in result["path"] if p in allow]
+        result["neighbors"] = [p for p in result["neighbors"] if p in allow]
+        ids = set(result["discovered"]) | set(result["path"])
+    else:
+        ids = set(result["discovered"]) | set(result["path"]) | visible
+        ids.add(result["source_id"])
     result["discovered_ids"] = sorted(record_probe(team["id"], ids))
     return result
 
@@ -1203,7 +1463,8 @@ async def challenges_api(orbit: str | None = None, token: str | None = None):
             items = [c for c in items if c["slug"] in seen]
     return [
         {
-            "slug": c["slug"], "id": c["id"], "orbit": c["orbit"],
+            "slug": c["slug"], "id": c["id"], "seq": c.get("seq", c["id"]),
+            "orbit": c["orbit"],
             "satellite_id": c["satellite_id"], "satellite_label": c["satellite_label"],
             "color": c["color"],
         }
@@ -1251,16 +1512,30 @@ def verify_password(password: str, salt: str, expected: str) -> bool:
 
 
 def _initial_target() -> str:
+    """建队时的默认目标：门控开启从西安主攻站开始，关闭则回落到可见/可达的题星。"""
+    if config.ACCESS_GATE_ENABLED:
+        return config.PRIMARY_GS
+    challenge_ids = set(challenges.REGISTRY)
     visible_ids = [
         sat["id"]
         for snapshot in STATE["all"].values()
         for sat in (snapshot.get("satellites") or [])
-        if sat.get("visible")
+        if sat.get("visible") and sat.get("id") in challenge_ids
     ]
     snapshot = STATE["all"].get(config.DEFAULT_ORBIT, {})
     routes = snapshot.get("challenge_routes") or {}
-    reachable = [sid for sid, r in routes.items() if r.get("status") == "ok"]
-    return (visible_ids or reachable or ["L01-01"])[0]
+    reachable = [sid for sid, r in routes.items()
+                 if r.get("status") == "ok" and sid in challenge_ids]
+    fallback = ORDERED[0]["slug"] if ORDERED else "L01-04"
+    return (visible_ids or reachable or [fallback])[0]
+
+
+def _active_orbit_for(item: dict | None, slug: str) -> str:
+    """目标对应的展示轨道；地面站没有轨道，沿用当前活跃轨道。"""
+    orbit = (item or {}).get("orbit")
+    if orbit in config.ORBIT_DEFS:
+        return orbit
+    return ACTIVE_ORBIT
 
 
 async def spawn_team(name: str, password: str | None) -> dict:
@@ -1268,18 +1543,8 @@ async def spawn_team(name: str, password: str | None) -> dict:
     token = secrets.token_urlsafe(16)
     pwd_hash, pwd_salt = hash_password(password) if password else ("", "")
     port = alloc_proxy_port()
-    # 默认锁定地面站此刻真正看得见的一颗星（任意轨道）。开局即"已识别"，
-    # 不会出现"目标是颗没被侦察过的星"这种自相矛盾的状态。
-    visible_ids = [
-        sat["id"]
-        for snapshot in STATE["all"].values()
-        for sat in (snapshot.get("satellites") or [])
-        if sat.get("visible")
-    ]
-    snapshot = STATE["all"].get(config.DEFAULT_ORBIT, {})
-    routes = snapshot.get("challenge_routes") or {}
-    reachable = [sid for sid, r in routes.items() if r.get("status") == "ok"]
-    initial = (visible_ids or reachable or ["L01-01"])[0]
+    # 门控开启时开局目标是西安主攻站；否则沿用"地面站此刻真正看得见的一颗星"。
+    initial = _initial_target()
     cur = DB.execute(
         "INSERT INTO teams(name,token,port,created_at,flag_hash,active_challenge,"
         "password_hash,password_salt,last_login) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -1297,6 +1562,7 @@ async def spawn_team(name: str, password: str | None) -> dict:
             "INSERT INTO progress(team_id,challenge_id,flag_hash) VALUES(?,?,?)",
             (team_id, item["id"], flag_hash),
         )
+    _ensure_gs_rows(DB, team_id)
     DB.commit()
     await PROXY.start(port, team_id)
     add_event("team_created", f"{name}#{team_id}")
@@ -1308,7 +1574,7 @@ async def spawn_team(name: str, password: str | None) -> dict:
         "id": team_id, "name": name, "token": token, "proxy_port": port,
         "nc_command": connect_command(initial, port), "active_challenge": initial,
         "target_satellite_id": initial,
-        "orbit": (REGISTRY.get(initial) or {}).get("orbit") or config.DEFAULT_ORBIT,
+        "orbit": _active_orbit_for(REGISTRY.get(initial), initial),
         "score": 0, "solved": 0,
         "discovered_ids": sorted(discovered_ids(team_id)),
     }
@@ -1366,7 +1632,7 @@ async def login(body: LoginIn):
         "nc_command": connect_command(active, port),
         "active_challenge": active,
         "target_satellite_id": active,
-        "orbit": (REGISTRY.get(active) or {}).get("orbit") or config.DEFAULT_ORBIT,
+        "orbit": _active_orbit_for(REGISTRY.get(active), active),
         "score": total_score(team_id),
         "solved": int(row["solved"] or 0),
         "discovered_ids": sorted(discovered_ids(team_id)),
@@ -1380,16 +1646,30 @@ async def select_challenge(body: ChallengeIn):
     team = team_by_token(body.token)
     if team is None:
         return JSONResponse(status_code=401, content={"error": "invalid token"})
-    slug = resolve(body.slug)
+    slug = resolve_target(body.slug)
     if slug is None:
         return JSONResponse(status_code=400, content={"error": "unknown challenge"})
-    item = REGISTRY[slug]
+    item = target_info(slug)
+    if item is None:
+        return JSONResponse(status_code=400, content={"error": "unknown challenge"})
     old_slug = challenge_getter(team["id"])
+    is_gs = gsmod.is_gs(slug)
 
-    # 目标必须是"已经被识别出来"的星：直连可见，或者侦察过。
-    # 界面上的下拉开头就是这么筛的，服务端再挡一次，防止有人直接调接口
-    # 把 20 颗星全当靶子点着玩。
-    if slug != old_slug:
+    if config.ACCESS_GATE_ENABLED:
+        # 跳板门控：只能锁定此刻真的可访问的目标——西安主站、已攻破地面站的
+        # 直视卫星、已攻破卫星在 ISL 上的下一跳、或已攻破卫星飞临的站点。
+        gate = access_gate(team["id"])
+        if not accessmod.can_access_target(slug, gate):
+            reason = accessmod.reason_for(slug, gate)
+            return JSONResponse(
+                status_code=403,
+                content={"error": reason,
+                         "detail": "该目标尚未解锁：先攻破跳板链上的上一跳，或攻破其视野内的地面站"},
+            )
+    elif slug != old_slug:
+        # 门控关闭（兼容旧回归）：目标必须是已识别或直连可见的卫星。
+        if is_gs:
+            return JSONResponse(status_code=403, content={"error": "satellite_not_identified"})
         known = set(discovered_ids(team["id"]))
         direct = set(universe_snapshot(ORBITS)["direct_ids"])
         if slug not in known and slug not in direct:
@@ -1402,22 +1682,25 @@ async def select_challenge(body: ChallengeIn):
     DB.execute("UPDATE teams SET active_challenge=? WHERE id=?", (slug, team["id"]))
     DB.commit()
 
-    # 选题自动切到目标星所在轨道；态势页与数据通路同时跟随。
-    ACTIVE_ORBIT = item["orbit"]
-    STATE["active"] = ACTIVE_ORBIT
-    STATE["current"] = current_snapshot()
-    engine = ORBITS.get(ACTIVE_ORBIT)
-    if engine:
-        engine.set_target(slug)
+    # 地面站没有轨道：保持当前态势轨道不动，只切目标。
+    if not is_gs and item["orbit"] in config.ORBIT_DEFS:
+        ACTIVE_ORBIT = item["orbit"]
+        STATE["active"] = ACTIVE_ORBIT
+        STATE["current"] = current_snapshot()
+        engine = ORBITS.get(ACTIVE_ORBIT)
+        if engine:
+            engine.set_target(slug)
 
     if PROXY is not None:
         PROXY.clear_checkpoint(team["id"])
     if TARGETS is not None:
         for c in ORDERED:
             TARGETS.invalidate(team["id"], c["slug"])
+        for gid in gsmod.ids():
+            TARGETS.invalidate(team["id"], gid)
     add_event("challenge_switch", f"team#{team['id']} {old_slug} -> {slug} ({item['orbit']})")
     # 预拉起星上容器：选题时就开始冷启动，选手点"建立链路"时它已经在跑。
-    if satnet.SATNET.covers(item["family"]):
+    if not is_gs and satnet.SATNET.covers(item["family"]):
         asyncio.create_task(_warm_container(team["id"], slug, item["family"], item["orbit"]))
     return {
         "active_challenge": slug,
@@ -1428,13 +1711,57 @@ async def select_challenge(body: ChallengeIn):
     }
 
 
+def _gs_submission(team: dict, gs_id: str, raw_flag: str) -> dict | None:
+    """地面站提交：按队按站独立 flag 判分，结果写 gs_progress 与 submissions。"""
+    assert DB is not None
+    row = gs_row(team["id"], gs_id)
+    if row is None:
+        return None
+    flag = raw_flag.strip()
+    digest = hashlib.sha256(flag.encode()).hexdigest()
+    correct = hmac.compare_digest(digest, row["flag_hash"])
+    # 地面站不在 challenges 表里：用 101.. 固定段作为 submissions.challenge_id。
+    gs_seq = gsmod.ids().index(gs_id) if gs_id in gsmod.ids() else 0
+    DB.execute(
+        "INSERT INTO submissions(team_id,challenge_id,flag_hash,correct,ts,challenge)"
+        " VALUES(?,?,?,?,?,?)",
+        (team["id"], 101 + gs_seq, digest, int(correct), now_iso(), gs_id),
+    )
+    score = row["score"]
+    if correct and not row["solved"]:
+        score = config.GS_CHALLENGE_POINTS
+        DB.execute(
+            "UPDATE gs_progress SET solved=1,score=?,solved_at=? WHERE team_id=? AND gs_id=?",
+            (score, now_iso(), team["id"], gs_id),
+        )
+        DB.execute("UPDATE teams SET score=? WHERE id=?", (total_score(team["id"]), team["id"]))
+        add_event("gs_capture", f"team#{team['id']} captured {gs_id}")
+        # 攻破站点立刻解锁它的直视范围，侦察表同步收录。
+        record_discovery(team["id"])
+        message = f"correct, +{score} points ({gs_id})"
+    elif correct:
+        message = "correct, already solved"
+    else:
+        message = "incorrect flag"
+    DB.commit()
+    return {"correct": bool(correct), "message": message,
+            "score": total_score(team["id"]), "target": gs_id, "kind": "ground"}
+
+
 @app.post("/api/submit")
 async def submit(body: SubmitIn):
     assert DB is not None
     team = team_by_token(body.token)
     if team is None:
         return JSONResponse(status_code=401, content={"error": "invalid token"})
-    slug = resolve(body.challenge) or challenge_getter(team["id"])
+    raw = (body.challenge or "").strip()
+    target = resolve_target(raw) or challenge_getter(team["id"])
+    if gsmod.is_gs(target):
+        result = _gs_submission(team, target, body.flag)
+        if result is None:
+            return JSONResponse(status_code=400, content={"error": "unknown challenge"})
+        return result
+    slug = REGISTRY.get(target) and target or resolve(raw) or challenge_getter(team["id"])
     progress = progress_row(team["id"], slug)
     if progress is None:
         return JSONResponse(status_code=400, content={"error": "unknown challenge"})
@@ -1456,6 +1783,7 @@ async def submit(body: SubmitIn):
         DB.execute("UPDATE teams SET score=? WHERE id=?", (total_score(team["id"]), team["id"]))
         satbus.REGISTRY.mark_payload(team["id"], slug)
         add_event("solve", f"team#{team['id']} solved {slug}")
+        record_discovery(team["id"])
         message = f"correct, +{score} points ({slug})"
     elif correct:
         message = "correct, already solved"
@@ -1471,7 +1799,30 @@ async def reset(body: ResetIn):
     team = team_by_token(body.token)
     if team is None:
         return JSONResponse(status_code=401, content={"error": "invalid token"})
-    slug = resolve(body.challenge) or challenge_getter(team["id"])
+    raw = (body.challenge or "").strip()
+    slug = resolve_target(raw) or challenge_getter(team["id"])
+    if gsmod.is_gs(slug):
+        row = gs_row(team["id"], slug)
+        if row is None:
+            return JSONResponse(status_code=400, content={"error": "unknown challenge"})
+        flag = new_gs_flag(team["id"], slug)
+        flag_file = gs_flag_path(team["id"], slug)
+        flag_file.parent.mkdir(parents=True, exist_ok=True)
+        flag_file.write_text(flag + "\n", encoding="utf-8")
+        flag_hash = hashlib.sha256(flag.encode()).hexdigest()
+        DB.execute(
+            "UPDATE gs_progress SET score=0,solved=0,flag_hash=?,solved_at='' "
+            "WHERE team_id=? AND gs_id=?",
+            (flag_hash, team["id"], slug),
+        )
+        DB.execute("UPDATE teams SET score=? WHERE id=?", (total_score(team["id"]), team["id"]))
+        DB.commit()
+        if PROXY is not None:
+            PROXY.clear_checkpoint(team["id"])
+        if TARGETS is not None:
+            TARGETS.invalidate(team["id"], slug)
+        add_event("reset", f"team#{team['id']} reset {slug}")
+        return {"ok": True, "message": f"new flag issued for {slug}, old flag invalidated"}
     progress = progress_row(team["id"], slug)
     if progress is None:
         return JSONResponse(status_code=400, content={"error": "unknown challenge"})
@@ -1523,27 +1874,34 @@ async def state(token: str):
                 "solved": bool(row["solved"]), "score": row["score"],
             })
     events = DB.execute("SELECT ts,type,payload FROM events ORDER BY id DESC LIMIT 20").fetchall()
+    gate = access_gate(team["id"])
+    active = team["active_challenge"]
+    active_item = REGISTRY.get(active) or gsmod.info(active)
     return {
         **edition_payload(),
         "team": {
             "id": team["id"], "name": team["name"], "port": team["port"],
             "score": total_score(team["id"]),
             "solved": team["solved"],
-            "active_challenge": team["active_challenge"],
+            "active_challenge": active,
             # 上行地址随状态一起下发：刷新页面后本地存的命令可能已经丢了，
             # 没有它终端会空着，看起来像"没建链"。
-            "nc_command": connect_command(team["active_challenge"], team["port"]),
+            "nc_command": connect_command(active, team["port"]),
         },
         "active_challenge": {
-            "slug": team["active_challenge"],
-            "orbit": (REGISTRY.get(team["active_challenge"]) or {}).get("orbit"),
+            "slug": active,
+            "orbit": (active_item or {}).get("orbit"),
         },
         "challenges": progress,
         "known_count": len(seen),
-        "total_count": len(ORDERED),
+        "total_count": len(ORDERED) + len(gsmod.ids()),
         "submissions": submissions,
         "events": [dict(e) for e in events],
         "discovered_ids": sorted(seen),
+        "access_gate": config.ACCESS_GATE_ENABLED,
+        "access": access_payload(team["id"], gate),
+        "ground_stations": gate["ground_stations"],
+        "captured_ground": gate["captured_ground"],
         "capture": (satcapture.REGISTRY.status(team["id"])
                     if config.edition_feature("capture") else None),
         "blue": (satblue.REGISTRY.status(team["id"])
@@ -1565,14 +1923,15 @@ async def cleanup_test_teams(request: Request):
         return JSONResponse(status_code=403, content={"error": "ops only"})
     prefixes = ("preflight-", "regression", "auth-", "bus-chain-test", "contact-",
                 "satos-", "handover-test", "cap-", "blue-", "demo-walk-",
-                "ui-cap-", "diag-", "ui-")
+                "ui-cap-", "diag-", "ui-", "gate-")
     rows = DB.execute("SELECT id,name FROM teams").fetchall()
     victims = [r["id"] for r in rows
                if any(r["name"].startswith(p) for p in prefixes)]
     if victims:
         ph = ",".join("?" * len(victims))
         for table in ("submissions", "progress", "discovery",
-                      "bus_progress", "capture_state", "capture_events"):
+                      "bus_progress", "capture_state", "capture_events",
+                      "gs_progress"):
             DB.execute(f"DELETE FROM {table} WHERE team_id IN ({ph})", victims)
         DB.execute(f"DELETE FROM teams WHERE id IN ({ph})", victims)
         DB.commit()
@@ -1632,6 +1991,25 @@ async def teacher_export():
                     for r in capture_rows
                     if r["sat_id"] == item["slug"]),
             ])
+        # 全球地面站（地面段）也计入导出：独立 100 分，按队按站。
+        gs_rows = {r["gs_id"]: r for r in DB.execute(
+            "SELECT * FROM gs_progress WHERE team_id=?", (team["id"],)).fetchall()}
+        for g in config.GROUND_STATIONS:
+            r = gs_rows.get(g["id"])
+            st = gsmod.info(g["id"]) or {}
+            attempts = DB.execute(
+                "SELECT COUNT(*) AS n, COALESCE(SUM(correct),0) AS c "
+                "FROM submissions WHERE team_id=? AND challenge=?",
+                (team["id"], g["id"]),
+            ).fetchone()
+            writer.writerow([
+                team["id"], team["name"], g["id"], st.get("title", g["id"]),
+                "ground", "ground-console",
+                int(bool(r and r["solved"])), r["score"] if r else 0, 0,
+                attempts["n"], attempts["c"],
+                0, 0, 0, total, team["created_at"],
+                0, 0, 0, 0,
+            ])
     return Response(
         content="\ufeff" + buf.getvalue(),
         media_type="text/csv; charset=utf-8",
@@ -1663,9 +2041,22 @@ async def teacher_summary():
             "WHERE c.family=? AND p.solved=1", (family,),
         ).fetchone()
         per_family[family] = {"solved": row["solved"]}
+    ground = {
+        "captured": DB.execute(
+            "SELECT COUNT(*) AS n FROM gs_progress WHERE solved=1"
+        ).fetchone()["n"],
+        "stations": [
+            {"id": g["id"], "name": g["name"],
+             "captured": DB.execute(
+                 "SELECT COUNT(*) AS n FROM gs_progress WHERE gs_id=? AND solved=1",
+                 (g["id"],)).fetchone()["n"]}
+            for g in config.GROUND_STATIONS
+        ],
+    }
     return {
         "teams": teams, "handovers": handovers,
         "challenges": len(ORDERED), "orbits": per_orbit, "families": per_family,
+        "ground": ground,
         "capture": satcapture.REGISTRY.global_status(),
         "blue": satblue.REGISTRY.global_status(),
     }

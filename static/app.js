@@ -19,6 +19,9 @@ let universe = null;
 let challenges = [];
 let challengeBySlug = {};
 let solvedSlugs = new Set();
+let gsSolvedIds = new Set();
+let accessInfo = null;
+let challengeSwitchBusy = false;
 let ws = null;
 let activeOrbit = "leo";
 let framed = false;
@@ -940,14 +943,17 @@ function renderBridgeSlots() {
 }
 
 function updateBridgeStats() {
-  const total = challenges.length || 20;
-  const known = discoveredIds.size;
-  const captured = solvedSlugs.size;
+  const totalSats = (universe && universe.satellites_by_orbit)
+    ? Object.values(universe.satellites_by_orbit).reduce((a, b) => a + b, 0)
+    : (challenges.length || 20);
+  const total = (challenges.length || 8) + gsCount();
+  const known = discoveredIds.size + gsList().filter((g) => g.accessible).length;
+  const captured = solvedSlugs.size + gsSolvedIds.size;
   const score = team ? Number(team.score || 0) : 0;
-  setNixie("nixie-total", total, 2);
+  setNixie("nixie-total", totalSats, 2);
   setNixie("nixie-captured", captured, 2);
   setNixie("nixie-score", score, 4);
-  // 分母是"已识别的星"，不是题库总数：没侦察到的星不该出现在进度里。
+  // 分母是"已识别的星 / 已解锁站点"，不是题库总数：没侦察到的目标不该出现在进度里。
   setMetric("progress-count", `${captured}/${known}`);
   setMetric("bridge-score", String(score));
   const chip = $("bridge-status");
@@ -965,9 +971,126 @@ function orbitColor(key) {
   return (allOrbits[key] && allOrbits[key].color) || "#2f8f6b";
 }
 
+/* ---------------- 跳板门控 / 全球地面站 ---------------- */
+
+function isGsSlug(slug) {
+  return /^GS-\d+$/.test(String(slug || ""));
+}
+
+function gsList() {
+  return (accessInfo && accessInfo.ground_stations)
+    || (universe && universe.ground_stations) || [];
+}
+
+function gsAccess(slug) {
+  return gsList().find((g) => g.id === slug) || null;
+}
+
+/* 地面站直连范围只来自服务端的 direct_range 字段：未攻破时它是 null，
+   前端不自行推算，保证"攻破了才看得到范围"。 */
+function gsDirectRange(gs) {
+  return (gs && Array.isArray(gs.direct_range)) ? gs.direct_range : null;
+}
+
+function applyAccess(access) {
+  if (!access) return;
+  accessInfo = access;
+  // 地面站同步进 challengeBySlug，题库下拉框/目标卡片/描述统一取这里。
+  for (const k of Object.keys(challengeBySlug)) {
+    if (isGsSlug(k)) delete challengeBySlug[k];
+  }
+  for (const g of access.ground_stations || []) {
+    challengeBySlug[g.id] = {
+      slug: g.id, kind: "ground", orbit: "ground", orbit_label: "GROUND",
+      satellite_id: g.id, satellite_label: `${g.name} ${g.id}`, label: g.name,
+      color: "#ffd166",
+    };
+  }
+  gsSolvedIds = new Set((access.ground_stations || []).filter((g) => g.captured).map((g) => g.id));
+  renderGroundStationMarkers();
+  renderChallengeOptions();
+  if (team && team.active_challenge) updateChallengeDesc(team.active_challenge);
+  renderMissionPanel(effectiveMetrics());
+}
+
+function gsCount() {
+  return gsList().length || 6;
+}
+
+function gsStatusText(g) {
+  if (!g) return "未解锁";
+  if (g.captured) return `已攻破 · 直连 ${gsDirectRange(g) ? gsDirectRange(g).length : 0} 星`;
+  if (g.accessible) return "可攻击";
+  return "未解锁";
+}
+
+/* 地面站 3D 标记：由服务端 ground_stations 驱动，状态变化时刷新颜色/标签。 */
+const gsMarkerObjs = new Map();
+function renderGroundStationMarkers() {
+  const list = gsList();
+  for (const g of list) {
+    if (g.primary || g.id === "GS-01") continue;   // 主站西安已有专用光柱/波束
+    let obj = gsMarkerObjs.get(g.id);
+    if (!obj) {
+      const la = Number(g.lat_deg) * Math.PI / 180;
+      const lo = Number(g.lon_deg) * Math.PI / 180;
+      const nrm = toScene([Math.cos(la) * Math.cos(lo), Math.cos(la) * Math.sin(lo), Math.sin(la)], 1).normalize();
+      const pin = new THREE.Mesh(
+        new THREE.ConeGeometry(0.017, 0.054, 12),
+        new THREE.MeshStandardMaterial({ color: 0x8a98aa, emissive: 0x111821, roughness: 0.4 })
+      );
+      pin.position.copy(nrm.clone().multiplyScalar(1.042));
+      pin.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), nrm);
+      const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: spriteDotTexture, color: 0x8a98aa, transparent: true, opacity: 0.55,
+        blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false,
+      }));
+      glow.position.copy(nrm.clone().multiplyScalar(1.024));
+      glow.scale.setScalar(0.18);
+      const label = makeLabel(`${g.name} ${g.id}`, "#8a98aa");
+      label.position.copy(nrm.clone().multiplyScalar(1.14));
+      label.scale.set(0.46, 0.1, 1);
+      scene.add(pin); scene.add(glow); scene.add(label);
+      obj = { pin, glow, label, key: "" };
+      gsMarkerObjs.set(g.id, obj);
+    }
+    const key = `${g.captured ? "c" : g.accessible ? "a" : "l"}`;
+    if (obj.key === key) continue;
+    obj.key = key;
+    const color = g.captured ? 0xffd166 : g.accessible ? 0xc792ea : 0x5b7083;
+    obj.pin.material.color.setHex(color);
+    obj.pin.material.emissive.setHex(g.captured ? 0x6b4b00 : g.accessible ? 0x2a1d44 : 0x121821);
+    obj.pin.material.emissiveIntensity = g.captured ? 0.9 : g.accessible ? 0.6 : 0.15;
+    obj.glow.material.color.setHex(color);
+    obj.glow.material.opacity = g.captured ? 0.95 : g.accessible ? 0.7 : 0.35;
+    obj.glow.scale.setScalar(g.captured ? 0.3 : g.accessible ? 0.24 : 0.16);
+    const nextLabel = makeLabel(`${g.name} ${g.id}`, g.captured ? "#ffd166" : g.accessible ? "#c792ea" : "#8a98aa");
+    nextLabel.position.copy(obj.label.position);
+    nextLabel.scale.copy(obj.label.scale);
+    scene.remove(obj.label);
+    scene.add(nextLabel);
+    obj.label = nextLabel;
+  }
+}
+
 /* 把全局轨道快照投影成"本队选中题目"的视图 */
 function effectiveMetrics() {
   const slug = (team && team.active_challenge) || metrics.challenge || "L01-01";
+  if (isGsSlug(slug)) {
+    // 地面站走本地控制链路：没有星地几何、没有跳数，但控制台随时可连。
+    const g = gsAccess(slug) || challengeBySlug[slug] || {};
+    return {
+      ...metrics,
+      challenge: slug, target_satellite_id: slug, target_satellite: g.name || slug,
+      orbit: "ground", orbit_label: "GROUND", route: [], route_hops: 0,
+      route_status: "ok", visible: true, elevation_deg: 90, range_km: 0,
+      delay_one_way_ms: 18, total_one_way_ms: 18, doppler_hz: 0,
+      attitude_state: "NOMINAL", link_margin_db: 9, link_lost: false,
+      isl_distance_km: 0, isl_delay_ms: 0, handover_seq: 0,
+      challenge_routes: {},
+      satellites: Array.isArray(metrics.satellites) ? metrics.satellites : [],
+    };
+  }
   const item = challengeBySlug[slug];
   const baseOrbit = item ? item.orbit : activeOrbit;
   const base = (allOrbits[baseOrbit] && Object.keys(allOrbits[baseOrbit]).length)
@@ -1119,6 +1242,8 @@ async function probeSatellite(slug, options = {}) {
     const msg = String(e.message || "");
     if (msg.includes("satellite_not_contactable")) {
       if (!options.quiet) toast(`${slug} 在覆盖圈外，当前发不出探测包`, "warn");
+    } else if (msg.includes("satellite_not_accessible")) {
+      if (!options.quiet) toast(`${slug} 尚未解锁：先攻破它的 ISL 上一跳或视野内的地面站`, "warn");
     } else if (!msg.includes("invalid token")) {
       if (!options.quiet) toast(`探测失败：${msg}`, "bad");
     }
@@ -1146,7 +1271,7 @@ function pickSatellite(slug, options = {}) {
   refreshContact();
   renderSelectedCard();
   updateIntel();
-  if (options.fly) startFlight(slug);
+  if (options.fly && !isGsSlug(slug)) startFlight(slug);
 }
 
 function clearSelection() {
@@ -1166,6 +1291,36 @@ function renderSelectedCard() {
   const c = selectedSlug ? challengeBySlug[selectedSlug] : null;
   if (!selectedSlug) {
     card.hidden = true;
+    return;
+  }
+  if (isGsSlug(selectedSlug)) {
+    const g = gsAccess(selectedSlug) || {};
+    const range = gsDirectRange(g);
+    card.hidden = false;
+    setMetric("sc-id", selectedSlug);
+    setMetric("sc-name", g.name ? `${g.name} 地面站` : selectedSlug);
+    setMetric("sc-orbit", "GROUND");
+    setMetric("sc-source", "CONTROL LINK");
+    setMetric("sc-brief", g.captured
+      ? `CAPTURED · 直连范围 ${range ? range.length : 0} 星`
+      : g.accessible ? "ACCESSIBLE · 未攻破 · 直连范围加密" : "LOCKED · 先攻破相邻卫星或地面站");
+    setMetric("sc-elev", "90.0°");
+    setMetric("sc-delay", "18.0 ms");
+    setMetric("sc-range", "0 km");
+    ["sc-alt", "sc-inc", "sc-power", "sc-temp", "sc-doppler", "sc-attitude", "sc-point", "sc-margin"]
+      .forEach((id) => setMetric(id, "--"));
+    const gsBadge = $("sc-state");
+    if (gsBadge) {
+      gsBadge.textContent = g.captured ? "CAPTURED" : g.accessible ? "ACCESSIBLE" : "LOCKED";
+      gsBadge.className = "sat-badge" + (g.captured ? "" : g.accessible ? " warn" : " down");
+    }
+    const gsCapture = $("sc-capture");
+    if (gsCapture) {
+      gsCapture.disabled = !g.accessible;
+      gsCapture.classList.toggle("is-off", gsCapture.disabled);
+      gsCapture.textContent = !team ? "先建立身份 →" : g.captured ? "进入地面站控制台 →"
+        : g.accessible ? "攻击地面站 →" : "未解锁 · 先打相邻目标";
+    }
     return;
   }
   const t = satTelemetry(selectedSlug);
@@ -1225,37 +1380,58 @@ let HW_INTERFACE_IDS = new Set(["L02-05", "M02-02", "G05"]);
 
 function renderMissionPanel(view) {
   const set = (id, val) => setMetric(id, val);
-  const totalChallenges = 17;
-  set("mp-progress", `${solvedSlugs.size} / ${totalChallenges}`);
+  const totalChallenges = (challenges.length || 8) + gsCount();
+  set("mp-progress", `${solvedSlugs.size + gsSolvedIds.size} / ${totalChallenges}`);
   set("mp-target", selectedSlug || "--");
   const c = selectedSlug ? challengeBySlug[selectedSlug] : null;
   const solvedSel = selectedSlug ? solvedSlugs.has(selectedSlug) : false;
-  set("mp-target-orbit", !selectedSlug ? "尚未锁定"
-    : c ? `${String(c.orbit || "").toUpperCase()} · ${solvedSel ? "已攻破" : "待攻破"}` : "雷达回波 / 未识别");
+  if (selectedSlug && isGsSlug(selectedSlug)) {
+    const g = gsAccess(selectedSlug);
+    set("mp-target-orbit", `GROUND · ${gsStatusText(g)}`);
+  } else {
+    set("mp-target-orbit", !selectedSlug ? "尚未锁定"
+      : c ? `${String(c.orbit || "").toUpperCase()} · ${solvedSel ? "已攻破" : "待攻破"}` : "雷达回波 / 未识别");
+  }
 
   const m = effectiveMetrics();
-  const aos = Number(m.aos_in_sec);
-  const los = Number(m.los_in_sec);
-  set("mp-window", Number.isFinite(los) && los > 0 ? `LOS T-${fmtSeconds(los)}`
-    : Number.isFinite(aos) && aos > 0 ? `AOS T-${fmtSeconds(aos)}` : "--");
-  set("mp-window-note", Number.isFinite(los) && los > 0 ? "卫星在视 · 抓紧作业"
-    : Number.isFinite(aos) && aos > 0 ? "窗口外 · 等待过境" : "等待链路数据");
+  if (m.orbit === "ground") {
+    set("mp-window", "GROUND LINK");
+    set("mp-window-note", "本地控制专线 · 不占过境窗口");
+  } else {
+    const aos = Number(m.aos_in_sec);
+    const los = Number(m.los_in_sec);
+    set("mp-window", Number.isFinite(los) && los > 0 ? `LOS T-${fmtSeconds(los)}`
+      : Number.isFinite(aos) && aos > 0 ? `AOS T-${fmtSeconds(aos)}` : "--");
+    set("mp-window-note", Number.isFinite(los) && los > 0 ? "卫星在视 · 抓紧作业"
+      : Number.isFinite(aos) && aos > 0 ? "窗口外 · 等待过境" : "等待链路数据");
+  }
 
   const chain = $("mp-chain");
   if (chain) {
-    if (!solvedSlugs.size) {
-      chain.innerHTML = '<span class="mp-chain-empty">尚未攻破任何卫星</span>';
-    } else {
-      chain.innerHTML = [...solvedSlugs]
-        .map((id) => `<span class="mp-chip${HW_INTERFACE_IDS.has(id) ? " hw" : ""}">${id}</span>`)
-        .join("");
-    }
+    const chips = [
+      ...[...solvedSlugs].map((id) =>
+        `<span class="mp-chip${HW_INTERFACE_IDS.has(id) ? " hw" : ""}">${id}</span>`),
+      ...[...gsSolvedIds].map((id) => `<span class="mp-chip gs">${id}</span>`),
+    ];
+    chain.innerHTML = chips.length ? chips.join("")
+      : '<span class="mp-chain-empty">尚未攻破任何目标</span>';
   }
 
-  const by = (universe && universe.visible_by_orbit) || {};
-  set("mp-gs-1", by.leo ?? "--");
-  set("mp-gs-2", by.meo ?? "--");
-  set("mp-gs-3", by.geo ?? "--");
+  const gsBox = $("mp-gs-list");
+  if (gsBox) {
+    gsBox.innerHTML = gsList().map((g) => {
+      const range = gsDirectRange(g);
+      const cls = g.captured ? "captured" : g.accessible ? "open" : "locked";
+      const tail = g.captured ? `直连 ${range ? range.length : 0} 星`
+        : g.accessible ? "可攻击" : "未解锁";
+      const rangeTxt = range
+        ? `<span class="mp-gs-range">${range.join(" · ")}</span>` : "";
+      return `<button class="mp-gs-row ${cls}${selectedSlug === g.id ? " target" : ""}" `
+        + `data-gs="${g.id}" type="button" title="${g.name} ${g.id} · ${tail}">`
+        + `<i class="gs-dot ${g.primary ? "geo" : g.captured ? "leo" : "meo"}"></i>`
+        + `<span class="mp-gs-name">${g.name} ${g.id}</span><b>${tail}</b>${rangeTxt}</button>`;
+    }).join("");
+  }
 
   const route = probeRoute.length ? probeRoute : (view.route || []);
   const routeTxt = route.join(" › ");
@@ -1266,12 +1442,57 @@ function renderMissionPanel(view) {
   set("bi-down", uplink && solvedSlugs.size ? "DOWN" : "--");
   const elev = $("bi-elev2"); if (elev) elev.textContent = Number.isFinite(m.elevation_deg) ? `${Number(m.elevation_deg).toFixed(1)}°` : "--";
   const delay = $("bi-delay2"); if (delay) delay.textContent = Number.isFinite(m.delay_one_way_ms) ? `${Number(m.delay_one_way_ms).toFixed(1)}ms` : "--";
-  const fill = $("bi-progress-fill"); if (fill) fill.style.width = `${Math.min(100, (solvedSlugs.size / totalChallenges) * 100)}%`;
+  const fill = $("bi-progress-fill"); if (fill) fill.style.width = `${Math.min(100, ((solvedSlugs.size + gsSolvedIds.size) / totalChallenges) * 100)}%`;
   set("bi-score", team && Number.isFinite(team.score) ? String(team.score) : "0");
   set("bi-hops", String(Math.max(0, route.length - 1)));
 }
 
 function updateIntel() {
+  if (selectedSlug && isGsSlug(selectedSlug)) {
+    const g = gsAccess(selectedSlug) || {};
+    const range = gsDirectRange(g);
+    const idEl = $("bi-sat");
+    if (idEl) {
+      idEl.textContent = selectedSlug;
+      idEl.className = "intel-id";
+    }
+    setMetric("bi-sub", `GROUND STATION · ${g.region || "GLOBAL"}`);
+    setMetric("bi-title", g.captured ? `已攻破 · 直连范围 ${range ? range.length : 0} 星`
+      : g.accessible ? "可攻击 · 尚未攻破" : "未解锁 · 先攻破视野内卫星/相邻站");
+    setMetric("bi-brief", g.captured && range && range.length
+      ? `直连 ${range.join(" · ")}`
+      : `LAT ${Number(g.lat_deg || 0).toFixed(2)} · LON ${Number(g.lon_deg || 0).toFixed(2)}`);
+    const st = $("bi-state");
+    if (st) {
+      st.textContent = g.captured ? "已攻破" : g.accessible ? "可攻击" : "未解锁";
+      st.className = g.captured ? "on" : g.accessible ? "warn" : "";
+    }
+    const gbtn = $("btn-engage");
+    if (gbtn) {
+      const can = !!g.accessible && !!team;
+      gbtn.disabled = !can;
+      gbtn.classList.toggle("is-off", !can);
+      gbtn.textContent = !team ? "先建立身份 →" : g.captured ? `进入控制台 ${selectedSlug} →`
+        : can ? `攻击地面站 ${selectedSlug} →` : `${selectedSlug} 未解锁`;
+    }
+    const ghint = $("screen-engage");
+    if (ghint) ghint.textContent = selectedSlug ? "SELECTED" : "NO TARGET";
+    setMetric("screen-target", selectedSlug);
+    setMetric("bi-elev", "--");
+    setMetric("bi-delay", "18.0 ms");
+    setMetric("bi-alt", "--");
+    setMetric("bi-power", "--");
+    setMetric("bi-route", "本地控制专线");
+    setMetric("bi-up", "UP");
+    setMetric("bi-down", "--");
+    setMetric("bi-elev2", "90.0°");
+    setMetric("bi-delay2", "18.0 ms");
+    setMetric("bridge-selected", selectedSlug);
+    setMetric("bridge-orbit-track", "GROUND · 地面站");
+    setMetric("bridge-payload", g.captured ? "已攻破" : g.accessible ? "可攻击" : "未解锁");
+    renderMissionPanel(effectiveMetrics());
+    return;
+  }
   const c = selectedSlug ? challengeBySlug[selectedSlug] : null;
   const solved = selectedSlug ? solvedSlugs.has(selectedSlug) : false;
   const idEl = $("bi-sat");
@@ -1359,28 +1580,41 @@ async function setChallengeTo(slug) {
   if (team.active_challenge === slug) return;
   probeRoute = [];
   probeLinks = [];
-  const post = () => api("/api/challenge", {
-    method: "POST", body: JSON.stringify({ token: team.token, slug }),
-  });
-  let data;
+  // 切题期间不让轮询里的旧状态把 team.active_challenge 冲回去。
+  challengeSwitchBusy = true;
   try {
-    data = await post();
-  } catch (e) {
-    // 还没识别过的星服务端会拒绝：先补一包探测，再锁定。
-    if (!String(e.message).includes("satellite_not_identified")) throw e;
-    log(`${slug} 未识别，先发一包探测`);
-    await probeSatellite(slug);
-    data = await post();
+    const post = () => api("/api/challenge", {
+      method: "POST", body: JSON.stringify({ token: team.token, slug }),
+    });
+    let data;
+    try {
+      data = await post();
+    } catch (e) {
+      const msg = String(e.message || "");
+      // 门控拒绝：未解锁的目标补探测也没用，直接把原因抛给调用方。
+      if (msg.includes("not_accessible")) {
+        await refreshState();
+        throw e;
+      }
+      // 还没识别过的星服务端会拒绝：先补一包探测，再锁定。
+      if (!msg.includes("satellite_not_identified")) throw e;
+      log(`${slug} 未识别，先发一包探测`);
+      await probeSatellite(slug);
+      data = await post();
+    }
+    team.active_challenge = data.active_challenge;
+    // 地面站没有轨道：不要用 "ground" 覆盖当前视图轨道。
+    if (data.orbit && data.orbit !== "ground") activeOrbit = data.orbit;
+    applyUplinkCommand(data.nc_command);
+    saveTeam({ ...team, active_challenge: data.active_challenge }, data.nc_command || ncCmd);
+    updateChallengeDesc(data.active_challenge);
+    await loadOrbitData();
+    await refreshState();
+    await refreshBus();
+    pickSatellite(data.target_satellite_id || slug);
+  } finally {
+    challengeSwitchBusy = false;
   }
-  team.active_challenge = data.active_challenge;
-  activeOrbit = data.orbit;
-  applyUplinkCommand(data.nc_command);
-  saveTeam({ ...team, active_challenge: data.active_challenge }, data.nc_command || ncCmd);
-  updateChallengeDesc(data.active_challenge);
-  await loadOrbitData();
-  await refreshState();
-  await refreshBus();
-  pickSatellite(data.target_satellite_id || slug);
 }
 
 async function engageSelected() {
@@ -1392,6 +1626,25 @@ async function engageSelected() {
     toast("先建立身份：有了账号才能对星发探测包", "warn");
     const name = $("team-name");
     if (name) name.focus();
+    return;
+  }
+  // 地面站走本地控制台，不需要探针；未解锁的门控由服务端再次校验。
+  if (isGsSlug(slug)) {
+    const g = gsAccess(slug);
+    if (!g || !g.accessible) {
+      return toast(`${slug} 尚未解锁：先攻破它视野内的卫星，或相邻地面站`, "warn");
+    }
+    setView("attack");
+    try {
+      await setChallengeTo(slug);
+      updateChallengeDesc(slug);
+      toast(`GROUND ${slug} 控制链路已就绪`, "ok");
+    } catch (e) {
+      const msg = String(e.message || "");
+      toast(msg.includes("ground_station_not_accessible") ? `${slug} 尚未解锁`
+        : `切换目标失败：${msg}`, "bad");
+      await refreshState();
+    }
     return;
   }
   // 没识别过就先补一包探测帧：这个按钮永远不做"点了没反应"的死按钮。
@@ -1744,35 +1997,8 @@ const gsLabel = makeLabel("西安地面站", "#ffd166");
 gsLabel.position.copy(gsNormal.clone().multiplyScalar(1.18));
 scene.add(gsLabel);
 
-/* 多地面站：喀什 / 三亚。每站可见不同卫星，攻破后解锁该站链路。
-   坐标是真实经纬度，投影方式和西安站一致。 */
-const EXTRA_GS = [
-  { name: "喀什 GS-02", lat: 39.47, lon: 75.99, color: 0xc792ea },
-  { name: "三亚 GS-03", lat: 18.25, lon: 109.51, color: 0xffb454 },
-];
-const extraGroundStations = [];
-for (const gs of EXTRA_GS) {
-  const la = gs.lat * Math.PI / 180;
-  const lo = gs.lon * Math.PI / 180;
-  const nrm = toScene([Math.cos(la) * Math.cos(lo), Math.cos(la) * Math.sin(lo), Math.sin(la)], 1).normalize();
-  const pin = new THREE.Mesh(
-    new THREE.ConeGeometry(0.018, 0.056, 12),
-    new THREE.MeshStandardMaterial({ color: gs.color, emissive: gs.color, emissiveIntensity: 0.3, roughness: 0.4 })
-  );
-  pin.position.copy(nrm.clone().multiplyScalar(1.042));
-  pin.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), nrm);
-  const glow = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: spriteDotTexture, color: gs.color, transparent: true, opacity: 0.85,
-    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false,
-  }));
-  glow.position.copy(nrm.clone().multiplyScalar(1.024));
-  glow.scale.setScalar(0.22);
-  const label = makeLabel(gs.name, `#${gs.color.toString(16).padStart(6, "0")}`);
-  label.position.copy(nrm.clone().multiplyScalar(1.13));
-  label.scale.set(0.44, 0.1, 1);
-  scene.add(pin); scene.add(glow); scene.add(label);
-  extraGroundStations.push({ pin, glow, label });
-}
+/* 多地面站（全球 6 站：西安主攻 + 斯瓦尔巴/马德里/哈特比斯特胡克/堪培拉/库鲁）
+   由服务端 ground_stations 驱动，renderGroundStationMarkers() 动态生成与刷新。 */
 
 /* 三条轨道环：LEO / MEO / GEO 不同半径与倾角。只随星座在作战视图显示，
    让"卫星在轨道上跑"一眼可见——这是之前 UI 最缺的部分。 */
@@ -2307,6 +2533,8 @@ function closeLinkAlert() {
 function checkLinkAlert(view) {
   // 只有站在攻击台上、已经锁定目标时，链路变化才需要打断。
   if (document.body.dataset.view !== "attack" || !team || !selectedSlug) return;
+  // 地面站走本地控制专线，不受卫星过境/姿态影响，不弹断链告警。
+  if (view.orbit === "ground" || isGsSlug(view.target_satellite_id)) return;
   const up = uplinkState(view);
   const label = view.target_satellite || view.target_satellite_id || selectedSlug;
   if (!up.ok) {
@@ -2392,6 +2620,12 @@ function renderContactTimer() {
 }
 
 async function refreshContact() {
+  if (isGsSlug(selectedSlug)) {
+    contactSat = "";
+    contactKind = "";
+    renderContactTimer();
+    return;
+  }
   if (!contactVisible()) { renderContactTimer(); return; }
   if (contactBusy) return;
   contactBusy = true;
@@ -2436,8 +2670,10 @@ function updateLinkUI() {
   setMetric("m-sat", view.satellite || "--");
   setMetric("m-sat-id", view.satellite_id || view.orbit || "--");
   setMetric("m-ho-seq", String(view.handover_seq || 0));
-  setMetric("m-target-sat", discoveredIds.has(view.target_satellite_id) && view.target_satellite
-    ? `${view.target_satellite} (${view.target_satellite_id})` : "--");
+  setMetric("m-target-sat", isGsSlug(view.target_satellite_id)
+    ? `${view.target_satellite || view.target_satellite_id} (${view.target_satellite_id})`
+    : discoveredIds.has(view.target_satellite_id) && view.target_satellite
+      ? `${view.target_satellite} (${view.target_satellite_id})` : "--");
   setMetric("m-hops", knownRoute.length ? String(Math.max(0, knownRoute.length - 1)) : "--");
   setMetric("m-isl-km", knownRoute.length ? `${Math.round(view.isl_distance_km || 0)} km` : "--");
   setMetric("m-isl-delay", knownRoute.length ? `${Number(view.isl_delay_ms || 0).toFixed(2)} ms` : "--");
@@ -2464,7 +2700,7 @@ function updateLinkUI() {
   setMetric("h-target", view.target_satellite_id || "--");
   setMetric("h-sat", view.target_satellite
     ? `${view.target_satellite} · ${orbitTitle(view.orbit)}` : "--");
-  setMetric("h-family", "TM/TC");
+  setMetric("h-family", view.orbit === "ground" ? "ANT CTRL" : "TM/TC");
   setMetric("h-orbit", orbitTitle(view.orbit));
   const hops = knownRoute.length ? Math.max(0, knownRoute.length - 1) : 0;
   // 没有星地接触时，路由只是"过顶后要走的预案"，不该显示成当前链路。
@@ -2478,6 +2714,13 @@ function updateLinkUI() {
     ? (hops ? knownRoute.join(" ▸ ") : "single hop") : "--");
   setMetric("h-delay", liveRoute
     ? `${Number(view.total_one_way_ms || view.delay_one_way_ms || 0).toFixed(2)} ms` : "--");
+  if (view.orbit === "ground") {
+    setMetric("h-access", "LOCAL");
+    setMetric("h-access-sub", "control link · 18 ms");
+    setMetric("h-hop", "DIRECT");
+    setMetric("h-route", "local console");
+    setMetric("h-delay", `${Number(view.delay_one_way_ms || 18).toFixed(2)} ms`);
+  }
   const status = view.route_status || "ok";
   const routeBlocked = visible && selectedSlug === view.target_satellite_id && status !== "ok";
   const lock = $("h-link");
@@ -2523,6 +2766,12 @@ function fmtSeconds(n) {
 
 /* 接触窗口：目标星不在跳数预算内时，HUD 直接把"打不了"说清楚 */
 function updateContactHud(view) {
+  if (view.orbit === "ground" || isGsSlug(view.target_satellite_id)) {
+    setMetric("contact-window", "GROUND LINK · 控制专线");
+    const el = $("contact-window");
+    if (el) el.className = "contact-window up";
+    return;
+  }
   // 三轨道同屏时，视野内数量取混合星座快照，而不是当前选题轨道的局部统计。
   const inViewRaw = universe && Number.isFinite(universe.direct_count)
     ? universe.direct_count
@@ -2569,8 +2818,9 @@ function updateContactHud(view) {
 }
 
 function orbitTitle(key) {
+  if (key === "ground") return "GROUND";
   const all = allOrbits[key] || {};
-  return (all.label || ({ leo: "LEO 32 星星座", meo: "MEO 8 星星座", geo: "GEO 4 星星座" })[key] || key);
+  return (all.label || ({ leo: "LEO 星座", meo: "MEO 星座", geo: "GEO 星座" })[key] || key);
 }
 
 function renderConstellation(view) {
@@ -2718,6 +2968,8 @@ async function refreshUniverse() {
     const scope = team ? `token=${encodeURIComponent(team.token)}&scope=visible` : "";
     const u = await api(`/api/universe${scope ? `?${scope}` : ""}`);
     universe = u;
+    if (u.access) applyAccess(u.access);
+    else if (Array.isArray(u.ground_stations)) renderGroundStationMarkers();
     if (Array.isArray(u.hardware_interfaces) && u.hardware_interfaces.length) {
       HW_INTERFACE_IDS = new Set(u.hardware_interfaces);
     }
@@ -2824,6 +3076,13 @@ async function refreshBus() {
     return;
   }
   const slug = (team && team.active_challenge) || selectedSlug;
+  if (isGsSlug(slug)) {
+    // 地面站没有星上三舱：保留面板但不拉取星上总线遥测。
+    busStatus = null;
+    linkAttitude = null;
+    renderBus();
+    return;
+  }
   try {
     busStatus = await api(`/api/bus?token=${encodeURIComponent(team.token)}`
       + (slug ? `&sat=${encodeURIComponent(slug)}` : ""));
@@ -2933,12 +3192,52 @@ function renderChallengeOptions() {
   const sel = $("challenge-select");
   const setBtn = $("btn-set-challenge");
   if (!sel) return;
-  const known = challenges.filter((c) => discoveredIds.has(c.slug));
+  // 门控开启时下拉框只列“当前可攻击目标”（地面站 + 已解锁卫星）；
+  // 服务端 /api/challenge 有同样的校验，前端只是不把打不了的目标摆出来。
+  const targets = (accessInfo && accessInfo.enabled && Array.isArray(accessInfo.targets))
+    ? accessInfo.targets : null;
+  const groups = [];
+  if (targets) {
+    const gsT = targets.filter((t) => t.kind === "ground");
+    if (gsT.length) {
+      groups.push({
+        label: `地面站 · 可攻击 ${gsT.length}`,
+        rows: gsT.map((t) => ({
+          slug: t.slug,
+          text: `${t.slug} · ${t.label} · ${t.captured ? "已攻破" : "可攻击"}`,
+        })),
+      });
+    }
+    for (const orbit of ["leo", "meo", "geo"]) {
+      const rows = targets.filter((t) => t.kind !== "ground" && t.orbit === orbit);
+      if (!rows.length) continue;
+      groups.push({
+        label: `${orbitTitle(orbit)} · 可攻击 ${rows.length}`,
+        rows: rows.map((t) => ({
+          slug: t.slug,
+          text: `${t.slug} · ${t.satellite_label || ""}`.trim() + (t.captured ? " · 已攻破" : ""),
+        })),
+      });
+    }
+  } else {
+    const known = challenges.filter((c) => discoveredIds.has(c.slug));
+    for (const orbit of ["leo", "meo", "geo"]) {
+      const rows = known.filter((x) => x.orbit === orbit);
+      if (!rows.length) continue;
+      groups.push({
+        label: `${orbitTitle(orbit)} · 已识别 ${rows.length}`,
+        rows: rows.map((c) => ({
+          slug: c.slug, text: `${c.slug} · ${c.satellite_label || ""}`.trim(),
+        })),
+      });
+    }
+  }
+  const allRows = groups.flatMap((g) => g.rows);
   sel.innerHTML = "";
-  if (!known.length) {
+  if (!allRows.length) {
     const opt = document.createElement("option");
     opt.value = "";
-    opt.textContent = "NO TARGET · DISCOVERED 0";
+    opt.textContent = targets ? "NO TARGET · 先攻破西安站或可访问目标" : "NO TARGET · DISCOVERED 0";
     sel.appendChild(opt);
     sel.disabled = true;
     if (setBtn) setBtn.disabled = true;
@@ -2946,20 +3245,18 @@ function renderChallengeOptions() {
   }
   sel.disabled = false;
   if (setBtn) setBtn.disabled = false;
-  for (const orbit of ["leo", "meo", "geo"]) {
-    const rows = known.filter((x) => x.orbit === orbit);
-    if (!rows.length) continue;
-    const group = document.createElement("optgroup");
-    group.label = `${orbitTitle(orbit)} · 已识别 ${rows.length}`;
-    for (const c of rows) {
+  for (const grp of groups) {
+    const og = document.createElement("optgroup");
+    og.label = grp.label;
+    for (const r of grp.rows) {
       const opt = document.createElement("option");
-      opt.value = c.slug;
-      opt.textContent = `${c.slug} · ${c.satellite_label || ""}`.trim();
-      group.appendChild(opt);
+      opt.value = r.slug;
+      opt.textContent = r.text;
+      og.appendChild(opt);
     }
-    sel.appendChild(group);
+    sel.appendChild(og);
   }
-  if (team && team.active_challenge && known.some((c) => c.slug === team.active_challenge)) {
+  if (team && team.active_challenge && allRows.some((r) => r.slug === team.active_challenge)) {
     sel.value = team.active_challenge;
   }
 }
@@ -2972,11 +3269,20 @@ function updateChallengeDesc(slug) {
     target.textContent = "目标星：--";
     return;
   }
+  const selEl = $("challenge-select");
+  if (isGsSlug(slug)) {
+    const g = gsAccess(slug) || {};
+    target.textContent = `${slug} · ${orbitTitle("ground")} · ${g.name || ""} · ${gsStatusText(g)}`;
+    if (selEl && [...selEl.options].some((o) => o.value === slug)) selEl.value = slug;
+    return;
+  }
   const echo = echoInfo(slug);
   target.textContent = `${c.slug} · ${orbitTitle(c.orbit)} · ${c.satellite_label || ""}`
     + (discoveredIds.has(slug) ? "" : " · 未识别")
     + (echo ? ` · 雷达回波，AOS T-${fmtSeconds(echo.aos_in_sec || 0)}` : "");
-  if ($("challenge-select").value !== slug) $("challenge-select").value = slug;
+  if (selEl && selEl.value !== slug && [...selEl.options].some((o) => o.value === slug)) {
+    selEl.value = slug;
+  }
 }
 
 /* 登录成功后的统一收尾：写入会话、拉状态、把目标星摆出来 */
@@ -2984,6 +3290,8 @@ async function applySession(data, verb) {
   team = data;
   discoveredIds = new Set(data.discovered_ids || []);
   solvedSlugs = new Set();
+  gsSolvedIds = new Set();
+  accessInfo = null;
   autoProbed.clear();
   $("team-token").value = data.token;
   applyUplinkCommand(data.nc_command);
@@ -3049,6 +3357,9 @@ function logoutTeam(silent) {
   clearSavedTeam();
   discoveredIds = new Set();
   solvedSlugs = new Set();
+  gsSolvedIds = new Set();
+  accessInfo = null;
+  updateBridgeStats();
   probeRoute = [];
   probeLinks = [];
   autoProbed.clear();
@@ -3229,7 +3540,7 @@ async function refreshCapture() {
     renderCapture();
     return;
   }
-  if (!team || !selectedSlug) {
+  if (!team || !selectedSlug || isGsSlug(selectedSlug)) {
     captureInfo = null;
     renderCapture();
     return;
@@ -3245,6 +3556,7 @@ async function refreshCapture() {
 async function claimCapture() {
   if (!team) return toast("先建立身份再宣告控制", "warn");
   if (!selectedSlug) return toast("先在星图上锁定一颗卫星", "warn");
+  if (isGsSlug(selectedSlug)) return toast("地面站目标不适用控制权宣告：直接提交站控台取回的凭证", "warn");
   const comms_key = ($("cap-comms").value || "").trim();
   const adcs_key = ($("cap-adcs").value || "").trim();
   if (!comms_key || !adcs_key) {
@@ -3287,18 +3599,23 @@ async function refreshState() {
     const data = await api(`/api/state?token=${encodeURIComponent(team.token)}`);
     applyEdition(data);
     const t = data.team;
-    team.active_challenge = t.active_challenge;
-    team.score = t.score;
+    if (!challengeSwitchBusy) {
+      team.active_challenge = t.active_challenge;
+      team.score = t.score;
+    }
+    // 切题进行中时以本地刚锁定的目标为准，避免旧响应把界面拉回上一颗星。
+    const activeSlug = challengeSwitchBusy ? team.active_challenge : t.active_challenge;
     // 上行地址由服务端跟着状态一起给：本地缓存丢了也不会让终端空着
     if (t.nc_command && t.nc_command !== ncCmd) {
       applyUplinkCommand(t.nc_command);
-      saveTeam({ ...team, active_challenge: t.active_challenge }, t.nc_command);
+      saveTeam({ ...team, active_challenge: activeSlug }, t.nc_command);
     }
     setMetric("m-team", t.name);
     setMetric("m-score", String(t.score));
     renderSession();
-    updateChallengeDesc(t.active_challenge);
+    updateChallengeDesc(activeSlug);
     if (Array.isArray(data.discovered_ids)) discoveredIds = new Set(data.discovered_ids);
+    if (data.access) applyAccess(data.access);
     blueInfo = data.blue || null;
     solvedSlugs = new Set((data.challenges || []).filter((c) => c.solved).map((c) => c.slug));
     renderChallengeOptions();
@@ -3370,6 +3687,20 @@ $("console-input").addEventListener("keydown", (e) => { if (e.key === "Enter") r
 $("btn-cap-claim").addEventListener("click", claimCapture);
 $("orbit-select").addEventListener("change", (e) => switchOrbit(e.target.value));
 $("challenge-select").addEventListener("change", (e) => updateChallengeDesc(e.target.value));
+/* 任务面板里的 6 个地面站都可点选：选中后看目标卡片/攻击台，已解锁的再点一次进入。 */
+const gsListEl = $("mp-gs-list");
+if (gsListEl) {
+  gsListEl.addEventListener("click", (e) => {
+    const row = e.target.closest("[data-gs]");
+    if (!row) return;
+    const id = row.dataset.gs;
+    const already = selectedSlug === id;
+    pickSatellite(id, { fly: document.body.dataset.view === "welcome" });
+    const g = gsAccess(id);
+    if (already && g && g.accessible && team) engageSelected();
+    else if (g && !g.accessible) toast(`${id} 尚未解锁：先攻破它视野内的卫星，或相邻地面站`, "warn");
+  });
+}
 
 $("btn-enter-bridge").addEventListener("click", () => {
   // 身份是进指挥中心的前提：没有 token 就什么都识别不出来，
@@ -3477,6 +3808,7 @@ if (flagInputEl) flagInputEl.addEventListener("keydown", (e) => {
 api("/api/challenges").then((list) => {
   challenges = list;
   challengeBySlug = Object.fromEntries(list.map((c) => [c.slug, c]));
+  if (accessInfo) applyAccess(accessInfo);
   renderChallengeOptions();
   log(`HACK THE ORBIT · ${list.length} SATS TRACKED · 先侦察再锁定`);
   const defaultSlug = (team && team.active_challenge) || metrics.challenge || "L01-01";

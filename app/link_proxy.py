@@ -14,7 +14,7 @@ import random
 import time
 
 from . import bus as satbus
-from . import challenges, config, satnet
+from . import challenges, config, gs as gs_mod, satnet
 
 
 class LinkProxy:
@@ -44,6 +44,32 @@ class LinkProxy:
     @staticmethod
     def _context(state: dict, slug: str) -> dict:
         """把全局轨道快照投影成"本队选中题目"的路由视图。"""
+        if gs_mod.is_gs(slug):
+            st = gs_mod.info(slug) or {}
+            # 地面站控制台走本地控制链路（不走星地几何），始终可连。
+            return {
+                "ts": state.get("ts", ""),
+                "orbit": "ground",
+                "orbit_label": "GROUND",
+                "satellite": st.get("name", slug),
+                "satellite_id": slug,
+                "target_satellite_id": slug,
+                "target_satellite": st.get("name", slug),
+                "challenge": slug,
+                "route": [],
+                "route_hops": 0,
+                "isl_distance_km": 0.0,
+                "isl_delay_ms": 0.0,
+                "total_one_way_ms": 18.0,
+                "delay_one_way_ms": 18.0,
+                "elevation_deg": 90.0,
+                "range_km": 0.0,
+                "doppler_hz": 0.0,
+                "visible": True,
+                "loss_probability": 0.001,
+                "route_status": "ok",
+                "handover_seq": 0,
+            }
         ctx = dict(state)
         route_map = state.get("challenge_routes") or {}
         route = route_map.get(slug) or {}
@@ -72,6 +98,17 @@ class LinkProxy:
         指向误差不是界面上的一个数字，而是真的要进丢包与带宽计算：
         增益按 exp(-2.77(θ/θ3dB)^2) 掉，等效丢包同步上升。
         """
+        if gs_mod.is_gs(slug):
+            ctx = dict(ctx)
+            ctx.update({
+                "attitude_state": "NOMINAL", "pointing_error_deg": 0.0,
+                "beam_width_deg": 3.0, "link_margin_db": 9.0,
+                "nominal_margin_db": 9.0, "antenna_gain_db": 0.0,
+                "bandwidth_scale": 1.0, "attitude_extra_loss": 0.0,
+                "attitude_bandwidth_scale": 1.0, "wheel_rpm": 0.0,
+                "wheel_saturated": False, "safe_mode": True, "link_lost": False,
+            })
+            return ctx
         q = satbus.REGISTRY.quality(team_id, slug)
         ctx = dict(ctx)
         ctx.update({
@@ -136,7 +173,7 @@ class LinkProxy:
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, team_id: int) -> None:
         slug = self.challenge_getter(team_id) or "L01-01"
-        family = challenges.family_of(slug)
+        family = "ground-console" if gs_mod.is_gs(slug) else challenges.family_of(slug)
         # 两条裸透传通道：真实主机（G05）与星上容器（sat-os）。
         # 容器里跑的是完整 OS，平台不往里塞自己的提示文本。
         if challenges.backend_of(slug) == "tcp" or satnet.SATNET.covers(family):
@@ -215,7 +252,7 @@ class LinkProxy:
                 return
             await writer.drain()
 
-            family = challenges.family_of(slug)
+            family = "ground-console" if gs_mod.is_gs(slug) else challenges.family_of(slug)
             target_port = config.TARGET_PORTS.get(family, config.TARGET_PORTS["ground-station"])
             target_reader, target_writer = await asyncio.open_connection(
                 config.TARGET_HOST, target_port
@@ -231,6 +268,9 @@ class LinkProxy:
             initial_orbit = metrics.get("orbit")
 
             async def watch_link() -> dict:
+                if gs_mod.is_gs(slug):
+                    # 地面站控制链路不依赖星地几何/过境窗口：只有客户端或服务端断开才结束。
+                    await asyncio.Event().wait()
                 while True:
                     await asyncio.sleep(0.3)
                     cur = self.state_getter()
@@ -254,12 +294,15 @@ class LinkProxy:
                     task.exception()
 
             cur_state = self.state_getter()
-            gate_now, gate_why = self.contact_gate(
-                self.attach_attitude(self._context(cur_state, slug), team_id, slug))
-            moved = (cur_state.get("handover_seq", 0) != initial_seq
-                     or cur_state.get("orbit") != initial_orbit
-                     or not gate_now)
-            if moved or not cur_state.get("visible", False):
+            if gs_mod.is_gs(slug):
+                moved, gate_now = False, True
+            else:
+                gate_now, gate_why = self.contact_gate(
+                    self.attach_attitude(self._context(cur_state, slug), team_id, slug))
+                moved = (cur_state.get("handover_seq", 0) != initial_seq
+                         or cur_state.get("orbit") != initial_orbit
+                         or not gate_now)
+            if not gs_mod.is_gs(slug) and (moved or not cur_state.get("visible", False)):
                 label = f"{initial_seq}->{cur_state.get('handover_seq', 0)}"
                 self.checkpoints[self._key(team_id, slug)] = {
                     "slug": slug,
