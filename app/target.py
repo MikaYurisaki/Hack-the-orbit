@@ -112,11 +112,12 @@ class GroundStationSession(Session):
 
 
 class GroundConsoleSession(Session):
-    """地面站天线控制台（Hack-a-Sat 2020 `antenna` / Track-the-Sat 风格）。
+    """地面站天线控制台（参考 Hack-a-Sat 2020 Track-the-Sat 的地面站天线控制场景）。
 
-    真实地面站用 rotctl/rotctld 一类开源工具驱动方位-俯仰转台。这里模拟一个
-    现场维护控制台：TRACK 的方位/俯仰参数未经引用直接拼进 rotctl 命令，
-    参数里带 shell 元字符即可读站控密钥（本题 flag）。
+    注意：原题 Track-the-Sat 是 nc 连入后按 TLE 计算并提交逐秒转台占空比，不是注入题。
+    这里的 TRACK 命令注入是本靶场自创的站控台缺陷：明显注入（az/el 等字段带 shell
+    元字符）会被站控 IDS 拦截，把命令替换放在 operator 字段（az/el 保持数字）则能
+    穿过审计读到站控密钥（本题 flag）。
     """
 
     @property
