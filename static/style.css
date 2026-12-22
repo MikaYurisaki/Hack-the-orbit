@@ -1195,3 +1195,29 @@ body[data-view="has"] #view-has { display: block; }
   .has-stats > div { flex: 1; min-width: 0; }
   .has-cat-tag { display: none; }
 }
+
+/* HAS 真题：做题区 */
+.hc-deploy { position: absolute; top: 13px; right: 16px; font-family: var(--font-tech); font-size: 10px; letter-spacing: .06em; padding: 1px 7px; }
+/* 让角标和难度星不重叠：把难度移下来一点 */
+.has-card .hc-diff { margin-right: 62px; }
+.hc-deploy.ready { color: var(--green); background: rgba(99,240,168,.1); border: 1px solid rgba(99,240,168,.28); }
+.hc-deploy.pending { color: var(--muted); background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.1); }
+
+.hd-play { margin-top: 18px; padding: 16px 18px; background: rgba(99,240,168,.04); border: 1px solid rgba(99,240,168,.22); }
+.hd-play-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.hd-live { font-family: var(--font-tech); font-size: 11px; color: var(--green); letter-spacing: .04em; }
+.hd-steps { display: flex; flex-direction: column; gap: 12px; }
+.hd-step { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12.5px; color: #cfe0ef; }
+.hd-step > span:first-child { flex: 0 0 108px; font-family: var(--font-tech); font-size: 11px; letter-spacing: .06em; color: var(--muted); }
+.hd-step a { color: var(--cyan); text-decoration: none; border-bottom: 1px dashed rgba(87,226,255,.5); }
+.hd-step a:hover { color: #fff; }
+.hd-step code { font-family: var(--font-mono); font-size: 12.5px; color: var(--amber); background: rgba(255,180,84,.08); padding: 5px 9px; border: 1px solid rgba(255,180,84,.22); word-break: break-all; }
+.hd-copy { cursor: pointer; font-family: var(--font-tech); font-size: 11px; color: var(--cyan); background: rgba(87,226,255,.08); border: 1px solid rgba(87,226,255,.25); padding: 4px 10px; }
+.hd-copy:hover { background: rgba(87,226,255,.18); color: #fff; }
+.hd-submit { display: flex; gap: 8px; margin-top: 16px; }
+.hd-submit input { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 13px; }
+.hd-submit button { white-space: nowrap; }
+.hd-verify { margin-top: 10px; min-height: 18px; font-size: 12.5px; line-height: 1.6; color: var(--amber); }
+.hd-pending { margin-top: 18px; padding: 14px 16px; display: flex; align-items: center; gap: 12px; font-size: 12.5px; line-height: 1.6; color: var(--muted); background: rgba(255,255,255,.03); border: 1px dashed rgba(255,255,255,.14); }
+.hd-pending b { color: var(--green); }
+.hd-pending-tag { flex: 0 0 auto; font-family: var(--font-tech); font-size: 10px; letter-spacing: .1em; color: #04121a; background: var(--muted); padding: 3px 8px; }

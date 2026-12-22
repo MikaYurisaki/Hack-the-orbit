@@ -10,6 +10,7 @@ env/
 data/*.db
 data/*.db-shm
 data/*.db-wal
+data/has_seed_map.json
 data/*.bak
 flags/
 logs/

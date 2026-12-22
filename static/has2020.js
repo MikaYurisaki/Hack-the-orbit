@@ -93,7 +93,7 @@ export const HAS_CATEGORIES = [
     tag: "COSMOS / 天线跟踪 / 电磁嗅探",
     desc: "站在地面站一侧：跟踪卫星、用 COSMOS 发指令，甚至从天线马达的电磁辐射里反推别人的意图。",
     challenges: [
-      { name: "Track the Sat", slug: "antenna", diff: 1, mode: "nc+附件",
+      { name: "Track the Sat", slug: "antenna", diff: 1, mode: "nc+附件", deployed: true,
         desc: "地面站天线跟踪。服务给你卫星 TLE，要你提交一串过境序列（时间 + 方位角/仰角），让天线对准卫星。",
         detail: "由 TLE 算出可观测窗口内逐时刻的 azimuth/elevation，按约定格式提交，多轮通过给 flag。" },
       { name: "Can you hear me now?", slug: "verizon", diff: 2, mode: "nc",

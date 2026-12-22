@@ -295,12 +295,13 @@ function renderHasBoard() {
               <span class="hc-id">${String(ci + 1).padStart(2, "0")}-${String(idx + 1).padStart(2, "0")}</span>
               <span class="hc-diff" title="官方难度 ${c.diff}/5">${stars(c.diff)}</span>
             </div>
+            <span class="hc-deploy ${c.deployed ? "ready" : "pending"}">${c.deployed ? "● 可做题" : "○ 待部署"}</span>
             <div class="hc-name">${escapeHtml(c.name)}</div>
             <div class="hc-slug">${escapeHtml(c.slug)}</div>
             <p class="hc-desc">${escapeHtml(c.desc)}</p>
             <div class="hc-foot">
               <span class="hc-mode" title="${escapeHtml(MODE_LABEL[c.mode] || c.mode)}">${MODE_ICON[c.mode] || "◆"} ${escapeHtml(MODE_LABEL[c.mode] || c.mode)}</span>
-              <span class="hc-open">详情 →</span>
+              <span class="hc-open">${c.deployed ? "做题 →" : "详情 →"}</span>
             </div>
           </button>`).join("")}
       </div>
@@ -338,6 +339,23 @@ function openHasDetail(cat, ch) {
           <div class="hd-block"><span class="hd-label">题面概述</span><p id="hd-desc">--</p></div>
           <div class="hd-block"><span class="hd-label">解法提示</span><p id="hd-detail">--</p></div>
           <div class="hd-block hd-slug"><span class="hd-label">官方内部代号</span><code id="hd-slug">--</code></div>
+          <div class="hd-play" id="hd-play" hidden>
+            <div class="hd-play-head"><span class="hd-label">开始做题</span><span class="hd-live" id="hd-live">● 官方题容器已部署</span></div>
+            <div class="hd-steps">
+              <div class="hd-step"><span>1 · 下载附件</span><a id="hd-attach" href="#" download>examples.tar.gz（TLE + 历史样例） ↓</a></div>
+              <div class="hd-step"><span>2 · 连接题目</span><code id="hd-connect">nc ...</code><button class="hd-copy" id="hd-copy" type="button">复制</button></div>
+              <div class="hd-step hd-step-first"><span>连接后首行发送</span><code id="hd-firstline">TEAM ...</code></div>
+            </div>
+            <div class="hd-submit">
+              <input id="hd-flag" placeholder="SATCTF{...} 从题目输出里拿到 flag" autocomplete="off" spellcheck="false">
+              <button id="hd-submit-btn" class="btn-primary" type="button">提交判分</button>
+            </div>
+            <div class="hd-verify" id="hd-verify">--</div>
+          </div>
+          <div class="hd-pending" id="hd-pending" hidden>
+            <span class="hd-pending-tag">待部署</span>
+            <span>这道题的官方容器尚未部署到本靶场，当前仅展示题面。已上线题目：<b>Track the Sat (antenna)</b>。</span>
+          </div>
         </div>
         <div class="hd-foot">
           <span>题面为中文概述，以官方仓库为准</span>
@@ -358,8 +376,76 @@ function openHasDetail(cat, ch) {
   $("hd-detail").textContent = ch.detail;
   $("hd-slug").textContent = ch.slug;
   $("hd-repo").href = HAS_REPO;
+
+  // 做题区：只对已部署题开放
+  const play = $("hd-play"), pending = $("hd-pending");
+  play.hidden = !ch.deployed;
+  pending.hidden = !!ch.deployed;
+  if (ch.deployed) {
+    $("hd-verify").textContent = "点「开题」后即可下载附件、连接题目。";
+    $("hd-flag").value = "";
+    $("hd-submit-btn").onclick = () => hasSubmitFlag(ch);
+    $("hd-copy").onclick = () => {
+      const t = $("hd-connect").textContent;
+      const first = $("hd-firstline").textContent;
+      copyText(`${t}\n${first}`);
+      toast("已复制连接命令（含首行）", "ok");
+    };
+    hasOpenChallenge(ch);
+  }
   box.hidden = false;
   requestAnimationFrame(() => box.classList.add("open"));
+}
+
+function copyText(text) {
+  try {
+    navigator.clipboard.writeText(text);
+  } catch (e) {
+    const ta = document.createElement("textarea");
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); } catch (_) {}
+    ta.remove();
+  }
+}
+
+async function hasOpenChallenge(ch) {
+  if (!team) { $("hd-verify").textContent = "请先在任务首页建立身份。"; return; }
+  try {
+    const info = await api("/api/has/open", {
+      method: "POST",
+      body: JSON.stringify({ token: team.token }),
+    });
+    $("hd-connect").textContent = info.connect_command || `nc ${location.hostname} 17200`;
+    $("hd-firstline").textContent = info.first_line || "TEAM <你的 token>";
+    $("hd-attach").href = info.attachment || "#";
+    $("hd-verify").textContent = info.solved
+      ? "✅ 这道题你已经解出。"
+      : "已开题：连上后先发首行，再按题面提交解法；flag 会打印在题目输出里。";
+  } catch (e) {
+    $("hd-verify").textContent = `开题失败：${e.message}`;
+  }
+}
+
+async function hasSubmitFlag(ch) {
+  const flag = ($("hd-flag").value || "").trim();
+  if (!flag) { toast("先填入 flag", "warn"); return; }
+  if (!team) { toast("请先建立身份", "warn"); return; }
+  try {
+    const res = await api("/api/has/submit", {
+      method: "POST",
+      body: JSON.stringify({ token: team.token, flag }),
+    });
+    if (res.ok) {
+      $("hd-verify").textContent = "✅ 正确！这道题已解出。";
+      toast("HAS 真题解出 +1", "ok");
+      if (typeof refreshState === "function") refreshState();
+    } else {
+      $("hd-verify").textContent = "✗ 不正确，再检查一下解法。";
+      toast("flag 不正确", "warn");
+    }
+  } catch (e) {
+    $("hd-verify").textContent = `提交失败：${e.message}`;
+  }
 }
 
 function closeHasDetail() {

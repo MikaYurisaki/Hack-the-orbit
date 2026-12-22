@@ -11,6 +11,7 @@ import csv
 import hashlib
 import hmac
 import io
+import json
 import secrets
 import shutil
 import sqlite3
@@ -27,7 +28,7 @@ from . import access as accessmod
 from . import blue as satblue
 from . import bus as satbus
 from . import capture as satcapture
-from . import challenges, config, gs as gsmod, gsblue, ipnet, rf, satnet
+from . import challenges, config, gs as gsmod, gsblue, has, ipnet, rf, satnet
 from .challenges import DEFAULT_BY_FAMILY, ORDERED, REGISTRY, resolve
 from .link_proxy import LinkProxy
 from .orbit import ConstellationEngine, universe_probe, universe_snapshot
@@ -692,6 +693,7 @@ async def lifespan(app: FastAPI):
     satblue.REGISTRY.bind_event_hook(add_event)
     gsblue.REGISTRY.bind_event_hook(add_event)
     ORBITS.update({key: ConstellationEngine(key) for key in config.ORBIT_DEFS})
+    has.load()  # 恢复 HAS 真题已发题目，重启不换 flag
     refresh_state()
     update_events()
     reconcile_team_targets()
@@ -1246,6 +1248,60 @@ async def rf_reset(request: Request):
     token = body.get("token") if isinstance(body, dict) else None
     rf.reset(_rf_tid(token))
     return _rf_status(token)
+
+
+# ---------- Hack-a-Sat 2020 真题靶场（antenna 标杆） ----------
+@app.post("/api/has/open")
+async def has_open(request: Request):
+    """开题：分配该队 SEED/FLAG，返回 nc 连接信息与附件地址。"""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    token = (body.get("token") or "") if isinstance(body, dict) else ""
+    team = team_by_token(token)
+    if team is None:
+        return JSONResponse(status_code=401, content={"error": "invalid token"})
+    return has.issue(team["id"], token)
+
+
+@app.get("/api/has/status")
+async def has_status(token: str = ""):
+    team = team_by_token(token)
+    if team is None:
+        return JSONResponse(status_code=401, content={"error": "invalid token"})
+    return has.status(team["id"], token)
+
+
+@app.post("/api/has/submit")
+async def has_submit(request: Request):
+    """提交 flag：与开题时派生的 flag 恒定比较。"""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    token = (body.get("token") or "") if isinstance(body, dict) else ""
+    flag = (body.get("flag") or "") if isinstance(body, dict) else ""
+    team = team_by_token(token)
+    if team is None:
+        return JSONResponse(status_code=401, content={"error": "invalid token"})
+    result = has.submit(team["id"], token, flag)
+    if result.get("ok"):
+        add_event("has_solved", json.dumps({"team": team["id"], "challenge": "antenna"}))
+    return result
+
+
+@app.get("/api/has/attachment")
+async def has_attachment(token: str = ""):
+    """官方题附件（TLE + 历史示例解法），供选手下载分析。"""
+    team = team_by_token(token)
+    if team is None:
+        return JSONResponse(status_code=401, content={"error": "invalid token"})
+    path = has.attachment_path()
+    if path is None:
+        return JSONResponse(status_code=404, content={"error": "attachment_missing"})
+    return FileResponse(str(path), filename="antenna_examples.tar.gz",
+                        media_type="application/gzip")
 
 
 _INTERNAL_ACTIONS = {
