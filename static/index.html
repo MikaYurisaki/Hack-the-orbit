@@ -6,7 +6,7 @@
 <title>HACK THE ORBIT // 卫星网络安全靶场</title>
 <link rel="preload" href="/static/fonts/Rajdhani-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/static/fonts/ChakraPetch-500.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/style.css?v=8x">
+<link rel="stylesheet" href="/static/style.css?v=8y">
 </head>
 <body data-view="welcome">
 <div class="fx-grid" aria-hidden="true"></div>
@@ -19,6 +19,7 @@
   </div>
   <div class="nav-tabs">
     <button class="nav-tab active" data-view="welcome">任务首页</button>
+    <button class="nav-tab" data-view="has">真题靶场</button>
     <button class="nav-tab" data-view="bridge">作战视图</button>
     <button class="nav-tab" data-view="attack">攻击终端</button>
   </div>
@@ -151,7 +152,28 @@
   </div>
 </div>
 
-<!-- ==================== 02 指挥中心 ==================== -->
+<!-- ==================== 02 HAS 真题靶场 ==================== -->
+<div class="view view-has" id="view-has">
+  <div class="has-head">
+    <div class="has-title">
+      <div class="eyebrow">HACK-A-SAT 2020 QUALIFIER · OPEN CTF</div>
+      <h2>真题靶场 <em>CHALLENGES</em></h2>
+      <p>全部题目来自 Hack-a-Sat 2020 资格赛官方开源题库，按官方七大分类排列。点开任意一题看题面与交互形式。</p>
+    </div>
+    <div class="has-stats">
+      <div><span>题目总数</span><b id="has-count">--</b></div>
+      <div><span>分类</span><b>7</b></div>
+      <div><span>届次</span><b>2020</b></div>
+    </div>
+  </div>
+  <div class="has-source">
+    <span class="has-source-tag">SOURCE</span>
+    <span>题面为中文概述，依据官方开源仓库与公开题解整理；原始赛题以 <a id="has-repo-link" href="https://github.com/cromulencellc/hackasat-qualifier-2020" target="_blank" rel="noopener">Hack-a-Sat 官方仓库</a> 为准。</span>
+  </div>
+  <div class="has-cats" id="has-cats"></div>
+</div>
+
+<!-- ==================== 03 指挥中心 ==================== -->
 <div class="view view-bridge" id="view-bridge">
   <div class="bridge">
     <div class="bridge-top">
@@ -620,6 +642,6 @@
   }
 }
 </script>
-<script type="module" src="/static/app.js?v=8x"></script>
+<script type="module" src="/static/app.js?v=8y"></script>
 </body>
 </html>

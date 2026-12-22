@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from '/static/vendor/OrbitControls.js';
+import { HAS_CATEGORIES, HAS_TOTAL, HAS_REPO } from '/static/has2020.js';
 
 const EARTH_RADIUS_KM = 6378.137;
 const GS_LAT = 34.3416 * Math.PI / 180;
@@ -260,10 +261,123 @@ function setMetric(id, value) {
   if (el) el.textContent = value;
 }
 
+/* ---------------- HAS 2020 真题靶场（纯展示） ---------------- */
+let hasRendered = false;
+const MODE_LABEL = { "nc": "命令行服务", "附件": "附件分析", "nc+附件": "命令行 + 附件" };
+const MODE_ICON = { "nc": "⌘", "附件": "▤", "nc+附件": "⌘▤" };
+
+function renderHasBoard() {
+  if (hasRendered) return;
+  const countEl = $("has-count");
+  if (countEl) countEl.textContent = String(HAS_TOTAL);
+  const link = $("has-repo-link");
+  if (link) link.href = HAS_REPO;
+  const host = $("has-cats");
+  if (!host) return;
+  const stars = (n) => "★".repeat(n) + "☆".repeat(5 - n);
+  const parts = [];
+  HAS_CATEGORIES.forEach((cat, ci) => {
+    parts.push(`<section class="has-cat" style="--cat:${cat.color}">
+      <div class="has-cat-head cut-frame">
+        <div class="has-cat-num">${String(ci + 1).padStart(2, "0")}</div>
+        <div class="has-cat-name">
+          <b>${escapeHtml(cat.cn)}</b>
+          <span>${escapeHtml(cat.en)}</span>
+        </div>
+        <div class="has-cat-tag">${escapeHtml(cat.tag)}</div>
+        <div class="has-cat-count">${cat.challenges.length} CHAL</div>
+      </div>
+      <p class="has-cat-desc">${escapeHtml(cat.desc)}</p>
+      <div class="has-cards">
+        ${cat.challenges.map((c, idx) => `
+          <button class="has-card cut-frame" data-cat="${ci}" data-idx="${idx}" type="button">
+            <div class="hc-top">
+              <span class="hc-id">${String(ci + 1).padStart(2, "0")}-${String(idx + 1).padStart(2, "0")}</span>
+              <span class="hc-diff" title="官方难度 ${c.diff}/5">${stars(c.diff)}</span>
+            </div>
+            <div class="hc-name">${escapeHtml(c.name)}</div>
+            <div class="hc-slug">${escapeHtml(c.slug)}</div>
+            <p class="hc-desc">${escapeHtml(c.desc)}</p>
+            <div class="hc-foot">
+              <span class="hc-mode" title="${escapeHtml(MODE_LABEL[c.mode] || c.mode)}">${MODE_ICON[c.mode] || "◆"} ${escapeHtml(MODE_LABEL[c.mode] || c.mode)}</span>
+              <span class="hc-open">详情 →</span>
+            </div>
+          </button>`).join("")}
+      </div>
+    </section>`);
+  });
+  host.innerHTML = parts.join("");
+  host.querySelectorAll(".has-card").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const cat = HAS_CATEGORIES[Number(btn.dataset.cat)];
+      const ch = cat.challenges[Number(btn.dataset.idx)];
+      openHasDetail(cat, ch);
+    });
+  });
+  hasRendered = true;
+}
+
+function openHasDetail(cat, ch) {
+  let box = $("has-detail");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "has-detail";
+    box.className = "has-detail";
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-modal", "true");
+    box.innerHTML = `
+      <div class="has-detail-backdrop" data-close="1"></div>
+      <div class="has-detail-box cut-frame">
+        <button class="has-detail-close" data-close="1" aria-label="关闭">✕</button>
+        <div class="hd-head">
+          <span class="hd-kicker" id="hd-kicker">HACK-A-SAT 2020</span>
+          <h2 id="hd-name">--</h2>
+          <div class="hd-meta"><span id="hd-cat">--</span><span id="hd-diff">--</span><span id="hd-mode">--</span></div>
+        </div>
+        <div class="hd-body">
+          <div class="hd-block"><span class="hd-label">题面概述</span><p id="hd-desc">--</p></div>
+          <div class="hd-block"><span class="hd-label">解法提示</span><p id="hd-detail">--</p></div>
+          <div class="hd-block hd-slug"><span class="hd-label">官方内部代号</span><code id="hd-slug">--</code></div>
+        </div>
+        <div class="hd-foot">
+          <span>题面为中文概述，以官方仓库为准</span>
+          <a id="hd-repo" href="${HAS_REPO}" target="_blank" rel="noopener">查看官方仓库 ↗</a>
+        </div>
+      </div>`;
+    document.body.appendChild(box);
+    box.addEventListener("click", (e) => {
+      if (e.target.dataset.close) closeHasDetail();
+    });
+  }
+  $("hd-kicker").textContent = `${cat.en} · ${cat.cn}`;
+  $("hd-name").textContent = ch.name;
+  $("hd-cat").textContent = cat.en;
+  $("hd-diff").textContent = `难度 ${ch.diff}/5`;
+  $("hd-mode").textContent = MODE_LABEL[ch.mode] || ch.mode;
+  $("hd-desc").textContent = ch.desc;
+  $("hd-detail").textContent = ch.detail;
+  $("hd-slug").textContent = ch.slug;
+  $("hd-repo").href = HAS_REPO;
+  box.hidden = false;
+  requestAnimationFrame(() => box.classList.add("open"));
+}
+
+function closeHasDetail() {
+  const box = $("has-detail");
+  if (!box) return;
+  box.classList.remove("open");
+  setTimeout(() => { box.hidden = true; }, 180);
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && $("has-detail") && !$("has-detail").hidden) closeHasDetail();
+});
+
 /* 概览 / 指挥中心 / 攻击终端 三视图切换 */
 function setView(name) {
-  // 作战视图都要有身份：没有 token，星图只能给你一片空白。
-  if (name !== "welcome" && !team) {
+  // 真题靶场是纯展示页，任何人都能看；其余作战视图都要有身份。
+  const isPublic = name === "welcome" || name === "has";
+  if (!isPublic && !team) {
     name = "welcome";
     if (document.body.dataset.view !== "welcome") {
       toast("先建立身份：填队伍代号与口令", "warn");
@@ -288,6 +402,7 @@ function setView(name) {
   document.querySelectorAll(".nav-tab").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === name);
   });
+  if (name === "has") renderHasBoard();
   if (name === "welcome" || name === "bridge") {
     mountGlobe(name);
     requestAnimationFrame(() => {
@@ -4898,7 +5013,7 @@ function flyToSlug(slug) {
 }
 
 animate();
-const initialView = ["bridge", "attack"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "welcome";
+const initialView = ["has", "bridge", "attack"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "welcome";
 setView(initialView);
 updateBridgeStats();
 setInterval(() => {
