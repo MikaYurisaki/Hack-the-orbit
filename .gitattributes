@@ -17,3 +17,5 @@ targets/** text eol=lf
 *.jpeg binary
 *.png binary
 *.zip binary
+*.jp2 binary
+*.ttf binary

@@ -109,6 +109,30 @@ def build_routes(antenna_port: int):
             "cmd": [py, "-u", "challenge.py"],
             "env": {"TIMEOUT": "120"},
         },
+        "myspace": {
+            "port": 17213,
+            "cwd": os.path.join(BASE, "myspace", "challenge"),
+            "cmd": [py, "-u", "challenge.py"],
+            "env": {"TIMEOUT": "300"},
+        },
+        "filter": {
+            "port": 17214,
+            "cwd": os.path.join(BASE, "filter", "challenge"),
+            "cmd": [py, "-u", "run.py"],
+            "env": {"TIMEOUT": "300"},
+        },
+        "beckley": {
+            "port": 17215,
+            "cwd": os.path.join(BASE, "beckley"),
+            "cmd": [py, "-u", "challenge.py"],
+            "env": {"TIMEOUT": "300"},
+        },
+        "modem": {
+            "port": 17216,
+            "cwd": os.path.join(BASE, "modem", "src"),
+            "cmd": [py, "-u", "run_challenge.py"],
+            "env": {"TIMEOUT": "300"},
+        },
     }
 
 

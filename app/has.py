@@ -111,6 +111,31 @@ DEPLOYED: dict[str, dict] = {
         "attach_name": "challenge.wav",
         "attach_label": "challenge.wav（差分 QPSK 基带采样）",
     },
+    "myspace": {
+        "kind": "nc", "port": 17213,
+        "attach_name": "test.txt",
+        "attach_label": "test.txt（星表）",
+    },
+    "filter": {
+        "kind": "nc", "port": 17214,
+        "attach_name": "",
+        "attach_label": "",
+    },
+    "beckley": {
+        "kind": "nc", "port": 17215,
+        "attach_name": "",
+        "attach_label": "",
+    },
+    "modem": {
+        "kind": "nc", "port": 17216,
+        "attach_name": "notes.tar.gz",
+        "attach_label": "notes.tar.gz（通话解调文本 + 便签）",
+    },
+    "major_tom": {
+        "kind": "file", "port": None,
+        "attach_name": "challenge.wav",
+        "attach_label": "challenge.wav（差分 Gray-QPSK 基带采样）",
+    },
 }
 
 _LOCK = threading.Lock()
@@ -218,14 +243,14 @@ def issue(team_id: int, token: str, slug: str = "antenna") -> dict:
         "solved": solved,
     }
     if meta["kind"] == "nc":
-        # 线上 Lighthouse 防火墙只放行了 17200 入口，因此所有 nc 题统一暴露在
-        # 17200，用首行第三段 slug 做单端口复用（17202/17203 仍保留可直连）。
-        port = int(os.environ.get("RANGE_HAS_BRIDGE_PORT", "17200"))
+        # 每题独立监听端口（17200 天线，17202/17203/… 依次往下），
+        # 首行只需 TEAM <token>；端口不能互相串用。
+        port = int(meta["port"])
         out.update({
             "seed": seed,
             "port": port,
             "connect_command": f"nc {host} {port}",
-            "first_line": f"TEAM {token} {slug}" if slug != "antenna" else f"TEAM {token}",
+            "first_line": f"TEAM {token}",
         })
     if meta["attach_name"]:
         from urllib.parse import quote
@@ -273,6 +298,18 @@ def _attitude_catalog(seed: str) -> Path:
     return out
 
 
+def _myspace_catalog(seed: str) -> Path:
+    """按官方 generator 同一逻辑，用同一 SEED 生成 myspace 星表 test.txt。"""
+    ATTACH_CACHE.mkdir(parents=True, exist_ok=True)
+    out = ATTACH_CACHE / f"myspace_{seed}.txt"
+    if out.exists():
+        return out
+    gen = HAS_DIR / "myspace" / "gen_catalog.py"
+    env = dict(os.environ, SEED=seed, HAS_CATALOG_OUT=str(out))
+    subprocess.run([sys.executable, str(gen)], env=env, check=True, timeout=120)
+    return out
+
+
 def _spacebook_catalog(seed: str) -> Path:
     """按官方 generator 同一逻辑，用同一 SEED 生成 spacebook 星表 test.txt。"""
     ATTACH_CACHE.mkdir(parents=True, exist_ok=True)
@@ -282,6 +319,32 @@ def _spacebook_catalog(seed: str) -> Path:
     gen = HAS_DIR / "spacebook" / "gen_catalog.py"
     env = dict(os.environ, SEED=seed, HAS_CATALOG_OUT=str(out))
     subprocess.run([sys.executable, str(gen)], env=env, check=True, timeout=120)
+    return out
+
+
+def _major_tom_wav(seed: str, flag: str) -> Path:
+    """按官方 major_tom 生成逻辑产出带本队 flag 的 QPSK 基带 WAV。"""
+    ATTACH_CACHE.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(f"{seed}:{flag}".encode()).hexdigest()[:16]
+    out = ATTACH_CACHE / f"major_tom_{key}_challenge.wav"
+    if out.exists():
+        return out
+    gen = HAS_DIR / "major_tom" / "gen_wav.py"
+    env = dict(os.environ, SEED=seed, FLAG=flag, HAS_WAV_OUT=str(out))
+    subprocess.run([sys.executable, str(gen)], env=env, check=True, timeout=120)
+    return out
+
+
+def _modem_notes(seed: str, flag: str) -> Path:
+    """按官方 modem 生成逻辑产出文字版附件（便签 + 录音解调文本）。"""
+    ATTACH_CACHE.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(f"{seed}".encode()).hexdigest()[:16]
+    out = ATTACH_CACHE / f"modem_{key}_notes.tar.gz"
+    if out.exists():
+        return out
+    gen = HAS_DIR / "modem" / "gen_notes.py"
+    env = dict(os.environ, SEED=seed, FLAG=flag, HAS_NOTES_OUT=str(out))
+    subprocess.run([sys.executable, str(gen)], env=env, check=True, timeout=60)
     return out
 
 
@@ -333,9 +396,9 @@ def attachment_response(token: str, slug: str, team_id: int):
         blob = _basic_file_tar(st["flag"])
         return Response(blob, media_type="application/gzip",
                         headers={"Content-Disposition": 'attachment; filename="flag.tar.gz"'})
-    if slug == "spacebook":
+    if slug in ("spacebook", "myspace"):
         try:
-            p = _spacebook_catalog(st["seed"])
+            p = _spacebook_catalog(st["seed"]) if slug == "spacebook" else _myspace_catalog(st["seed"])
         except Exception:
             return Response(status_code=503)
         return FileResponse(p, filename="test.txt", media_type="text/plain")
@@ -365,4 +428,16 @@ def attachment_response(token: str, slug: str, team_id: int):
         except Exception:
             return Response(status_code=503)
         return FileResponse(p, filename="challenge.wav", media_type="audio/wav")
+    if slug == "major_tom":
+        try:
+            p = _major_tom_wav(st["seed"], st["flag"])
+        except Exception:
+            return Response(status_code=503)
+        return FileResponse(p, filename="challenge.wav", media_type="audio/wav")
+    if slug == "modem":
+        try:
+            p = _modem_notes(st["seed"], st["flag"])
+        except Exception:
+            return Response(status_code=503)
+        return FileResponse(p, filename="notes.tar.gz", media_type="application/gzip")
     return Response(status_code=404)
