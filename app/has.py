@@ -136,6 +136,16 @@ DEPLOYED: dict[str, dict] = {
         "attach_name": "challenge.wav",
         "attach_label": "challenge.wav（差分 Gray-QPSK 基带采样）",
     },
+    "leaky": {
+        "kind": "file", "port": None,
+        "attach_name": "leaky.zip",
+        "attach_label": "leaky.zip（Readme.txt + test.txt 计时数据）",
+    },
+    "rfmagic": {
+        "kind": "nc", "port": 17217,
+        "attach_name": "rfmagic.zip",
+        "attach_label": "rfmagic.zip（firmware.bin + vmips 模拟器 + 说明）",
+    },
 }
 
 _LOCK = threading.Lock()
@@ -348,6 +358,36 @@ def _modem_notes(seed: str, flag: str) -> Path:
     return out
 
 
+def _rfmagic_zip() -> Path:
+    """LaunchLink 附件：固件 + 定制 vmips 模拟器 + 说明（与队伍无关，只打一次包）。"""
+    ATTACH_CACHE.mkdir(parents=True, exist_ok=True)
+    out = ATTACH_CACHE / "rfmagic_player.zip"
+    if out.exists():
+        return out
+    import zipfile
+    d = HAS_DIR / "rfmagic"
+    tmp = out.with_suffix(".tmp")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.write(d / "firmware.bin", "firmware.bin")
+        zf.write(d / "vmips", "vmips")
+        zf.write(d / "README_player.txt", "README_player.txt")
+    tmp.replace(out)
+    return out
+
+
+def _leaky_zip(seed: str, flag: str) -> Path:
+    """按官方 leaky 生成逻辑产出 zip（Readme.txt + test.txt 计时数据）。"""
+    ATTACH_CACHE.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(f"{seed}:{flag}".encode()).hexdigest()[:16]
+    out = ATTACH_CACHE / f"leaky_{key}.zip"
+    if out.exists():
+        return out
+    gen = HAS_DIR / "leaky" / "gen_leaky.py"
+    env = dict(os.environ, SEED=seed, FLAG=flag, HAS_LEAKY_OUT=str(out))
+    subprocess.run([sys.executable, str(gen)], env=env, check=True, timeout=120)
+    return out
+
+
 def _phasor_wav(slug: str, flag: str) -> Path:
     """按队生成 BPSK(phasor)/差分QPSK(phasor2) 基带 WAV 附件。"""
     ATTACH_CACHE.mkdir(parents=True, exist_ok=True)
@@ -440,4 +480,16 @@ def attachment_response(token: str, slug: str, team_id: int):
         except Exception:
             return Response(status_code=503)
         return FileResponse(p, filename="notes.tar.gz", media_type="application/gzip")
+    if slug == "leaky":
+        try:
+            p = _leaky_zip(st["seed"], st["flag"])
+        except Exception:
+            return Response(status_code=503)
+        return FileResponse(p, filename="leaky.zip", media_type="application/zip")
+    if slug == "rfmagic":
+        try:
+            p = _rfmagic_zip()
+        except Exception:
+            return Response(status_code=503)
+        return FileResponse(p, filename="rfmagic.zip", media_type="application/zip")
     return Response(status_code=404)

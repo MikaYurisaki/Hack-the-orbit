@@ -19,3 +19,6 @@ targets/** text eol=lf
 *.zip binary
 *.jp2 binary
 *.ttf binary
+*.bin binary
+*.zip binary
+*.wav binary

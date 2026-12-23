@@ -133,6 +133,12 @@ def build_routes(antenna_port: int):
             "cmd": [py, "-u", "run_challenge.py"],
             "env": {"TIMEOUT": "300"},
         },
+        "rfmagic": {
+            "port": 17217,
+            "cwd": os.path.join(BASE, "rfmagic"),
+            # 定制 vmips 从环境变量 FLAG 读本队 flag 放进 Flag Device；固件通过 UART 交互
+            "cmd": [os.path.join(BASE, "rfmagic", "vmips"), "-o", "memsize=2097152", "firmware.bin"],
+        },
     }
 
 
