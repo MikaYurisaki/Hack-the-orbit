@@ -116,7 +116,7 @@ def solve_basic_handoff():
         check("basic-handoff 返回 http 落地页地址", bool(url), url)
         if not url:
             return None
-        check("basic-handoff 端口在放行段 17250-17299", 17250 <= port <= 17299, port)
+        check("basic-handoff 端口在放行段 17264-17299", 17264 <= port <= 17299, port)
         index = http_get_local(port, "/")
         check("basic-handoff index.html 指向 flag.html", "flag.html" in index and "This is the way" in index)
         flag_page = http_get_local(port, "/flag.html")

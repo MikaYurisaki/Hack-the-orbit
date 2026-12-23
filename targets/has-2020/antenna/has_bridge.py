@@ -54,9 +54,9 @@ def build_routes(antenna_port: int):
             "cwd": os.path.join(BASE, "basic-handoff"),
             "cmd": [py, "-u", "challenge.py"],
             "env": {
-                # 临时 HTTP 落地页走 Lighthouse 已放行的 17250-17299 段
+                # 临时 HTTP 落地页走 Lighthouse 已放行的 17200-17300 段（17264-17299 给 handoff）
                 "PUBLIC_HOST": os.environ.get("RANGE_PUBLIC_HOST", "119.45.187.186"),
-                "HANDOFF_PORT_MIN": "17250",
+                "HANDOFF_PORT_MIN": "17264",
                 "HANDOFF_PORT_MAX": "17299",
                 "HANDOFF_TIMEOUT": os.environ.get("RANGE_HANDOFF_TIMEOUT", "180"),
             },
@@ -145,6 +145,8 @@ def build_routes(antenna_port: int):
             "cmd": [py, "-u", "run.py"],
             "env": {
                 "PUBLIC_HOST": os.environ.get("RANGE_PUBLIC_HOST", "119.45.187.186"),
+                "CHAGFORD_PORT_MIN": "17223",
+                "CHAGFORD_PORT_MAX": "17242",
                 "TIMEOUT": "420",
             },
             "banner": "Ticket please:\r\n",
@@ -155,6 +157,27 @@ def build_routes(antenna_port: int):
             "cmd": [py, "-u", "challenge.py"],
             "env": {"TIMEOUT": "600"},
             "banner": "Ticket please:\r\n",
+        },
+        "sparc1": {
+            "port": 17220,
+            "cwd": os.path.join(BASE, "sparc1"),
+            "cmd": [py, "-u", "run.py"],
+            "env": {"TIMEOUT": "120"},
+        },
+        "sparc2": {
+            "port": 17221,
+            "cwd": os.path.join(BASE, "sparc2"),
+            "cmd": [py, "-u", "run.py"],
+            "env": {"TIMEOUT": "300"},
+        },
+        "patch": {
+            "port": 17222,
+            "cwd": os.path.join(BASE, "patch"),
+            "cmd": [py, "-u", "run.py"],
+            "env": {
+                "PUBLIC_HOST": os.environ.get("RANGE_PUBLIC_HOST", "119.45.187.186"),
+                "TIMEOUT": "300",
+            },
         },
     }
 

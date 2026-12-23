@@ -156,6 +156,21 @@ DEPLOYED: dict[str, dict] = {
         "attach_name": "rogue.zip",
         "attach_label": "rogue.zip（ref.wav + sat_1..8.wav + info.txt，约 90MB）",
     },
+    "sparc1": {
+        "kind": "nc", "port": 17220,
+        "attach_name": "test.elf",
+        "attach_label": "test.elf（已打入本队 cookie 的 SPARC/RTEMS 星载固件）",
+    },
+    "sparc2": {
+        "kind": "nc", "port": 17221,
+        "attach_name": "test.elf",
+        "attach_label": "test.elf（SPARC/RTEMS 星载固件，带符号与调试信息）",
+    },
+    "patch": {
+        "kind": "nc", "port": 17222,
+        "attach_name": "patch.zip",
+        "attach_label": "patch.zip（本队 kit_to.so + 地面站接口说明）",
+    },
 }
 
 _LOCK = threading.Lock()
@@ -427,6 +442,31 @@ def _rogue_zip(seed: str) -> Path:
     return out
 
 
+def _sparc_elf(slug: str, seed: str) -> Path:
+    """sparc1/sparc2 附件 test.elf：sparc1 按队替换 COOKIE 4 字节，sparc2 为原镜像。"""
+    ATTACH_CACHE.mkdir(parents=True, exist_ok=True)
+    out = ATTACH_CACHE / f"{slug}_{seed}_test.elf"
+    if out.exists():
+        return out
+    data = (HAS_DIR / slug / "challenge.elf").read_bytes()
+    if slug == "sparc1":
+        cookie = hashlib.sha256(seed.encode()).digest()[:4]
+        data = data.replace(b"\xde\xad\xbe\xef", cookie)
+    tmp = Path(str(out) + ".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(out)
+    return out
+
+
+def _patch_zip(seed: str) -> Path:
+    """patch 附件：按队编译 kit_to.so（随机 paddingBuff 大小）并附地面站接口说明。"""
+    pdir = str(HAS_DIR / "patch")
+    if pdir not in sys.path:
+        sys.path.insert(0, pdir)
+    import gen_patch  # noqa: E402
+    return gen_patch.patch_zip(seed)
+
+
 def _phasor_wav(slug: str, flag: str) -> Path:
     """按队生成 BPSK(phasor)/差分QPSK(phasor2) 基带 WAV 附件。"""
     ATTACH_CACHE.mkdir(parents=True, exist_ok=True)
@@ -543,4 +583,16 @@ def attachment_response(token: str, slug: str, team_id: int):
         except Exception:
             return Response(status_code=503)
         return FileResponse(p, filename="rogue.zip", media_type="application/zip")
+    if slug in ("sparc1", "sparc2"):
+        try:
+            p = _sparc_elf(slug, st["seed"])
+        except Exception:
+            return Response(status_code=503)
+        return FileResponse(p, filename="test.elf", media_type="application/octet-stream")
+    if slug == "patch":
+        try:
+            p = _patch_zip(st["seed"])
+        except Exception:
+            return Response(status_code=503)
+        return FileResponse(p, filename="patch.zip", media_type="application/zip")
     return Response(status_code=404)

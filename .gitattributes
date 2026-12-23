@@ -23,3 +23,6 @@ targets/** text eol=lf
 *.zip binary
 *.wav binary
 targets/has-2020/rfmagic/vmips binary
+
+# SPARC/RTEMS 固件二进制（challenge.elf 与附件 test.elf）
+*.elf binary
