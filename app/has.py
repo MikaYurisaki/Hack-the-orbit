@@ -81,6 +81,36 @@ DEPLOYED: dict[str, dict] = {
         "attach_name": "stations.txt",
         "attach_label": "stations.txt（卫星 TLE 列表）",
     },
+    "goose": {
+        "kind": "nc", "port": 17209,
+        "attach_name": "LaunchDotCom_Carnac_2.pdf",
+        "attach_label": "LaunchDotCom_Carnac_2.pdf（卫星设计文档）",
+    },
+    "mission": {
+        "kind": "nc", "port": 17210,
+        "attach_name": "",
+        "attach_label": "",
+    },
+    "bus": {
+        "kind": "nc", "port": 17211,
+        "attach_name": "",
+        "attach_label": "",
+    },
+    "tweet": {
+        "kind": "nc", "port": 17212,
+        "attach_name": "images.tar",
+        "attach_label": "images.tar（卫星拍摄图集）",
+    },
+    "phasor": {
+        "kind": "file", "port": None,
+        "attach_name": "challenge.wav",
+        "attach_label": "challenge.wav（BPSK 基带采样）",
+    },
+    "phasor2": {
+        "kind": "file", "port": None,
+        "attach_name": "challenge.wav",
+        "attach_label": "challenge.wav（差分 QPSK 基带采样）",
+    },
 }
 
 _LOCK = threading.Lock()
@@ -255,6 +285,19 @@ def _spacebook_catalog(seed: str) -> Path:
     return out
 
 
+def _phasor_wav(slug: str, flag: str) -> Path:
+    """按队生成 BPSK(phasor)/差分QPSK(phasor2) 基带 WAV 附件。"""
+    ATTACH_CACHE.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(flag.encode()).hexdigest()[:16]
+    out = ATTACH_CACHE / f"{slug}_{key}_challenge.wav"
+    if out.exists():
+        return out
+    gen = HAS_DIR / slug / "gen_wav.py"
+    env = dict(os.environ, FLAG=flag, HAS_WAV_OUT=str(out))
+    subprocess.run([sys.executable, str(gen)], env=env, check=True, timeout=60)
+    return out
+
+
 def _basic_file_tar(flag: str) -> bytes:
     """等价官方 basic-file generator：tar.gz 里放一个 flag.txt。"""
     buf = io.BytesIO()
@@ -306,4 +349,20 @@ def attachment_response(token: str, slug: str, team_id: int):
         if not p.exists():
             return Response(status_code=404)
         return FileResponse(p, filename="stations.txt", media_type="text/plain")
+    if slug == "goose":
+        p = HAS_DIR / "goose" / "static" / "LaunchDotCom_Carnac_2.pdf"
+        if not p.exists():
+            return Response(status_code=404)
+        return FileResponse(p, filename="LaunchDotCom_Carnac_2.pdf", media_type="application/pdf")
+    if slug == "tweet":
+        p = HAS_DIR / "tweet" / "static" / "images.tar"
+        if not p.exists():
+            return Response(status_code=404)
+        return FileResponse(p, filename="images.tar", media_type="application/x-tar")
+    if slug in ("phasor", "phasor2"):
+        try:
+            p = _phasor_wav(slug, st["flag"])
+        except Exception:
+            return Response(status_code=503)
+        return FileResponse(p, filename="challenge.wav", media_type="audio/wav")
     return Response(status_code=404)

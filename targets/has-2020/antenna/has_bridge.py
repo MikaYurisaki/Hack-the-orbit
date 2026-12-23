@@ -85,6 +85,30 @@ def build_routes(antenna_port: int):
             "cmd": [py, "-u", "challenge.py"],
             "env": {"TIMEOUT": "600"},
         },
+        "goose": {
+            "port": 17209,
+            "cwd": os.path.join(BASE, "goose"),
+            "cmd": [py, "-u", "challenge.py"],
+            "env": {"TIMEOUT": "180"},
+        },
+        "mission": {
+            "port": 17210,
+            "cwd": os.path.join(BASE, "mission", "challenge"),
+            "cmd": [py, "-u", "run.py"],
+            "env": {"TIMEOUT": "300"},
+        },
+        "bus": {
+            "port": 17211,
+            "cwd": os.path.join(BASE, "bus"),
+            "cmd": [os.path.join(BASE, "bus", "challenge", "bin", "hts_bus_challenge")],
+            "env": {"TIMEOUT": "120"},
+        },
+        "tweet": {
+            "port": 17212,
+            "cwd": os.path.join(BASE, "tweet", "challenge"),
+            "cmd": [py, "-u", "challenge.py"],
+            "env": {"TIMEOUT": "120"},
+        },
     }
 
 

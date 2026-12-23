@@ -5,3 +5,15 @@ targets/** text eol=lf
 
 *.py text
 *.md text
+
+# 二进制附件禁止换行归一化（放在 targets/** text eol=lf 之后覆盖）
+*.tar binary
+*.gz binary
+*.tgz binary
+*.pdf binary
+*.bsp binary
+*.wav binary
+*.jpg binary
+*.jpeg binary
+*.png binary
+*.zip binary

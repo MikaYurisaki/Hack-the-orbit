@@ -30,3 +30,9 @@ Thumbs.db
 
 # 服务器上现编的 C 题可执行文件
 targets/has-2020/basic-service/challenge/challenge
+# bus 的编译产物（服务器 make 生成）
+targets/has-2020/bus/challenge/obj/
+targets/has-2020/bus/challenge/bin/
+targets/has-2020/bus/hts_bus_challenge
+# tweet 服务端图片+回执由 images.tar 解压得到（选手附件是另一份仅图片的 static/images.tar）
+targets/has-2020/tweet/challenge/images/
