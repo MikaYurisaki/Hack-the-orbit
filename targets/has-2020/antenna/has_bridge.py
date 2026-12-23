@@ -139,6 +139,23 @@ def build_routes(antenna_port: int):
             # 定制 vmips 从环境变量 FLAG 读本队 flag 放进 Flag Device；固件通过 UART 交互
             "cmd": [os.path.join(BASE, "rfmagic", "vmips"), "-o", "memsize=2097152", "firmware.bin"],
         },
+        "chagford": {
+            "port": 17218,
+            "cwd": os.path.join(BASE, "chagford"),
+            "cmd": [py, "-u", "run.py"],
+            "env": {
+                "PUBLIC_HOST": os.environ.get("RANGE_PUBLIC_HOST", "119.45.187.186"),
+                "TIMEOUT": "420",
+            },
+            "banner": "Ticket please:\r\n",
+        },
+        "rogue": {
+            "port": 17219,
+            "cwd": os.path.join(BASE, "rogue", "challenge"),
+            "cmd": [py, "-u", "challenge.py"],
+            "env": {"TIMEOUT": "600"},
+            "banner": "Ticket please:\r\n",
+        },
     }
 
 
@@ -183,6 +200,10 @@ async def handle_client(route, client_r, client_w):
     token = ""
     slug = None
     try:
+        banner = route.get("banner")
+        if banner:
+            client_w.write(banner.encode())
+            await client_w.drain()
         first = await asyncio.wait_for(client_r.read(4096), timeout=20)
         if not first:
             return

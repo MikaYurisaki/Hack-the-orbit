@@ -146,6 +146,16 @@ DEPLOYED: dict[str, dict] = {
         "attach_name": "rfmagic.zip",
         "attach_label": "rfmagic.zip（firmware.bin + vmips 模拟器 + 说明）",
     },
+    "chagford": {
+        "kind": "nc", "port": 17218,
+        "attach_name": "capture.pcap",
+        "attach_label": "capture.pcap（一次正常的加密命令会话抓包）",
+    },
+    "rogue": {
+        "kind": "nc", "port": 17219,
+        "attach_name": "rogue.zip",
+        "attach_label": "rogue.zip（ref.wav + sat_1..8.wav + info.txt，约 90MB）",
+    },
 }
 
 _LOCK = threading.Lock()
@@ -388,6 +398,35 @@ def _leaky_zip(seed: str, flag: str) -> Path:
     return out
 
 
+def _chagford_pcap(seed: str) -> Path:
+    """按官方 generator 同一逻辑，用本队 SEED 生成一次正常会话的 capture.pcap。"""
+    ATTACH_CACHE.mkdir(parents=True, exist_ok=True)
+    out = ATTACH_CACHE / f"chagford_{seed}_capture.pcap"
+    if out.exists():
+        return out
+    tmp = ATTACH_CACHE / f"chagford_{seed}_{os.getpid()}.pcap.tmp"
+    gen = HAS_DIR / "chagford" / "gen_capture.py"
+    env = dict(os.environ, HAS_CHAGFORD_SEED=str(seed),
+               HAS_CHAGFORD_OUT=str(tmp), FLAG="SATCTF{chagford_capture_dummy}")
+    subprocess.run([sys.executable, str(gen)], env=env, check=True, timeout=90)
+    tmp.replace(out)
+    return out
+
+
+def _rogue_zip(seed: str) -> Path:
+    """按官方 rogue generator 同一逻辑，产出本队 ref.wav + sat_1..8.wav 附件（约 90MB）。"""
+    ATTACH_CACHE.mkdir(parents=True, exist_ok=True)
+    out = ATTACH_CACHE / f"rogue_{seed}.zip"
+    if out.exists():
+        return out
+    tmp = ATTACH_CACHE / f"rogue_{seed}_{os.getpid()}.zip.tmp"
+    gen = HAS_DIR / "rogue" / "gen_rogue.py"
+    env = dict(os.environ, HAS_ROGUE_SEED=str(seed), HAS_ROGUE_OUT=str(tmp))
+    subprocess.run([sys.executable, str(gen)], env=env, check=True, timeout=120)
+    tmp.replace(out)
+    return out
+
+
 def _phasor_wav(slug: str, flag: str) -> Path:
     """按队生成 BPSK(phasor)/差分QPSK(phasor2) 基带 WAV 附件。"""
     ATTACH_CACHE.mkdir(parents=True, exist_ok=True)
@@ -492,4 +531,16 @@ def attachment_response(token: str, slug: str, team_id: int):
         except Exception:
             return Response(status_code=503)
         return FileResponse(p, filename="rfmagic.zip", media_type="application/zip")
+    if slug == "chagford":
+        try:
+            p = _chagford_pcap(st["seed"])
+        except Exception:
+            return Response(status_code=503)
+        return FileResponse(p, filename="capture.pcap", media_type="application/vnd.tcpdump.pcap")
+    if slug == "rogue":
+        try:
+            p = _rogue_zip(st["seed"])
+        except Exception:
+            return Response(status_code=503)
+        return FileResponse(p, filename="rogue.zip", media_type="application/zip")
     return Response(status_code=404)

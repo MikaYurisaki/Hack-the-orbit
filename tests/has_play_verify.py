@@ -44,7 +44,7 @@ async def main():
                 return "EXC:" + str(res["exceptionDetails"].get("text"))
             return res.get("result", {}).get("value")
 
-        check("版本 v=9f", "v=9f" in str(await ev("document.querySelector('script[type=module]').src")))
+        check("版本 v=9h", "v=9h" in str(await ev("document.querySelector('script[type=module]').src")))
         # 真实注册
         name = "hasui" + time.strftime("%H%M%S")
         await ev("document.getElementById('team-name').value='%s';document.getElementById('team-pass').value='test1234';document.getElementById('btn-register').click()" % name)
@@ -53,8 +53,8 @@ async def main():
         await ev("document.querySelector('.nav-tab[data-view=has]').click()")
         await asyncio.sleep(1)
         check("进入真题靶场", await ev("document.body.dataset.view") == "has")
-        check("可做题卡片 22 道", await ev("document.querySelectorAll('.hc-deploy.ready').length") == 22)
-        check("待部署卡片 12 道", await ev("document.querySelectorAll('.hc-deploy.pending').length") == 12)
+        check("可做题卡片 24 道", await ev("document.querySelectorAll('.hc-deploy.ready').length") == 24)
+        check("待部署卡片 10 道", await ev("document.querySelectorAll('.hc-deploy.pending').length") == 10)
         await ev("document.querySelectorAll('.has-card').forEach(b=>{if(b.querySelector('.hc-slug')?.textContent==='antenna')b.click()})")
         await asyncio.sleep(2)
         check("详情弹窗打开", await ev("!document.getElementById('has-detail').hidden"))
