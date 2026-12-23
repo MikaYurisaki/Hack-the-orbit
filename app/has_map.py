@@ -92,24 +92,25 @@ def build(orbits: dict, team_id: int, gate: dict,
                 has_solved = False
         is_gs = node.startswith("GS-")
         if is_gs:
+            # 地面站题不经过过境门控：站点本身直接可访问（打穿后才解锁该站视野）。
             captured = node in captured_gs
+            solved = captured or has_solved
             item = {
                 "slug": slug,
                 "node": node,
                 "node_kind": "ground_station",
                 "node_label": gs_names.get(node, node),
                 "orbit": "ground",
-                "state": "SOLVED" if (captured or has_solved) else (
-                    "DIRECT" if node in accessible_ground else "OUT"),
-                "direct": node in accessible_ground,
+                "state": "SOLVED" if solved else "DIRECT",
+                "direct": True,
                 "relay": False,
-                "hops": 0 if node in accessible_ground else None,
+                "hops": 0,
                 "los_in_sec": None,
                 "aos_in_sec": None,
                 "elevation_deg": None,
                 "visible_sats": gs_vis.get(node, []) if captured else None,
-                "solved": captured or has_solved,
-                "stamp": "地面站未解锁" if node not in accessible_ground else "",
+                "solved": solved,
+                "stamp": "",
             }
         else:
             met = _sat_metrics(orbits, node)

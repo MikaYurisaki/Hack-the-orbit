@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from '/static/vendor/OrbitControls.js';
-import { HAS_CATEGORIES, HAS_TOTAL, HAS_REPO } from '/static/has2020.js?v=9l';
+import { HAS_CATEGORIES, HAS_TOTAL, HAS_REPO } from '/static/has2020.js?v=9m';
 
 const EARTH_RADIUS_KM = 6378.137;
 const GS_LAT = 34.3416 * Math.PI / 180;
@@ -293,12 +293,33 @@ function renderHasBoard() {
       <p class="has-cat-desc">${escapeHtml(cat.desc)}</p>
       <div class="has-cards">
         ${cat.challenges.map((c, idx) => `
-          <button class="has-card cut-frame" data-cat="${ci}" data-idx="${idx}" data-slug="${escapeHtml(c.slug)}" data-state="OUT" type="button">
+          <button class="has-card cut-frame" data-cat="${ci}" data-idx="${idx}" data-slug="${escapeHtml(c.slug)}" data-state="" type="button">
             <span class="hc-relay-mark" title="需要星间多跳转发">!</span>
             <div class="hc-top">
               <span class="hc-id">${String(ci + 1).padStart(2, "0")}-${String(idx + 1).padStart(2, "0")}</span>
               <span class="hc-diff" title="官方难度 ${c.diff}/5">${stars(c.diff)}</span>
             </div>
+            <span class="hc-tower" title="地面站 · 直接访问" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2v2.4M9.4 2.1a5.2 5.2 0 0 1 0 3.6M14.6 2.1a5.2 5.2 0 0 0 0 3.6"/>
+                <path d="M9.8 4.4h4.4"/>
+                <path d="M10.4 4.4 6.8 21.4M13.6 4.4l3.6 17"/>
+                <path d="M8.3 12h7.4M7.5 17h9"/>
+                <path d="M9.1 8.2 14.7 12M14.9 8.2 9.3 12"/>
+                <path d="M8.2 13.8 16 17M15.8 13.8 8 17"/>
+                <path d="M5.9 21.4h12.2"/>
+              </svg>
+            </span>
+            <span class="hc-tower-bg" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2v2.4M9.4 2.1a5.2 5.2 0 0 1 0 3.6M14.6 2.1a5.2 5.2 0 0 0 0 3.6"/>
+                <path d="M9.8 4.4h4.4"/>
+                <path d="M10.4 4.4 6.8 21.4M13.6 4.4l3.6 17"/>
+                <path d="M8.3 12h7.4M7.5 17h9"/>
+                <path d="M9.1 8.2 14.7 12M14.9 8.2 9.3 12"/>
+                <path d="M5.9 21.4h12.2"/>
+              </svg>
+            </span>
             <span class="hc-deploy ${c.deployed ? "ready" : "pending"}">${c.deployed ? "● 可做题" : "○ 待部署"}</span>
             <div class="hc-name">${escapeHtml(c.name)}</div>
             <div class="hc-slug">${escapeHtml(c.slug)}</div>
@@ -319,6 +340,12 @@ function renderHasBoard() {
   host.innerHTML = parts.join("");
   host.querySelectorAll(".has-card").forEach((btn) => {
     btn.addEventListener("click", () => {
+      const item = hasNodeOf(btn.dataset.slug);
+      // 不可达节点只给回执，不打开详情/做题区
+      if (item && item.state === "OUT") {
+        toast(`目标 ${item.node} 当前不在通信范围，等待过境或先攻破前置节点`, "warn");
+        return;
+      }
       const cat = HAS_CATEGORIES[Number(btn.dataset.cat)];
       const ch = cat.challenges[Number(btn.dataset.idx)];
       openHasDetail(cat, ch);
@@ -337,18 +364,22 @@ async function refreshHasNodes() {
       const card = document.querySelector(`.has-card[data-slug="${slug}"]`);
       if (card) {
         card.dataset.state = item.state;
+        card.dataset.kind = item.node_kind || "";
         const badge = $(`hc-node-${slug}`);
         if (badge) {
+          const isGs = item.node_kind === "ground_station";
+          const stateText = isGs
+            ? (item.state === "SOLVED" ? "已攻破" : "可访问")
+            : (STATE_LABEL[item.state] || item.state);
           badge.innerHTML = `<span class="hc-node-id">${escapeHtml(item.node)}</span>`
             + `<span class="hc-node-label">${escapeHtml(item.node_label || "")}</span>`
-            + `<span class="hc-state ${item.state.toLowerCase()}">${escapeHtml(STATE_LABEL[item.state] || item.state)}</span>`;
+            + `<span class="hc-state ${isGs && item.state === "DIRECT" ? "direct" : item.state.toLowerCase()}">${escapeHtml(stateText)}</span>`;
         }
         const stamp = card.querySelector(".hc-stamp");
         if (stamp) {
-          const text = item.node_kind === "ground_station"
-            ? "地面站未解锁<br>需先打下飞临卫星"
+          stamp.innerHTML = item.node_kind === "ground_station"
+            ? "地面站<br>直接访问"
             : "无法访问<br>不在通信范围";
-          stamp.innerHTML = text;
         }
       }
     }
@@ -407,7 +438,7 @@ function renderAttackView() {
   if (st) st.textContent = node ? (STATE_LABEL[node.state] || node.state) : "--";
   const set = (id, val) => { const el = $(id); if (el) el.textContent = val; };
   set("ak-node", node ? node.node : "--");
-  set("ak-orbit", node ? (node.orbit === "ground" ? "地面站" : String(node.orbit).toUpperCase()) : "--");
+  set("ak-orbit", node ? (node.orbit === "ground" ? "地面站 · 高塔" : String(node.orbit).toUpperCase()) : "--");
   set("ak-elev", node && node.elevation_deg != null ? `${node.elevation_deg.toFixed(1)}°` : "--");
   set("ak-range", node && node.range_km ? `${node.range_km.toLocaleString()} km` : "--");
   set("ak-delay", node && node.delay_one_way_ms ? `${node.delay_one_way_ms} ms` : "--");
@@ -428,9 +459,14 @@ function renderAttackView() {
   if (timer) {
     if (node && node.state === "DIRECT") {
       timer.hidden = false;
-      $("ct-remain").textContent = node.los_in_sec == null
-        ? "恒定可见" : `T-${fmtSeconds(node.los_in_sec)}`;
-      $("ct-sub").textContent = node.los_in_sec == null ? "GEO 常驻窗口" : "直连剩余";
+      if (node.node_kind === "ground_station") {
+        $("ct-remain").textContent = "地面站直达";
+        $("ct-sub").textContent = "直接访问 · 无过境窗口";
+      } else {
+        $("ct-remain").textContent = node.los_in_sec == null
+          ? "恒定可见" : `T-${fmtSeconds(node.los_in_sec)}`;
+        $("ct-sub").textContent = node.los_in_sec == null ? "GEO 常驻窗口" : "直连剩余";
+      }
       timer.classList.remove("is-warn", "is-down");
       if (linkEl) linkEl.textContent = "LINK DIRECT";
     } else if (node && node.state === "RELAY") {
@@ -2596,7 +2632,8 @@ const sunSurface = new THREE.Mesh(
     `,
   })
 );
-celestialGroup.add(sunSurface);
+// 暂时移除太阳/月球/火星等“别的天体”，首页只保留地球 + 深空星场（后续硬件摄像头题需要时再挂回）
+// celestialGroup.add(sunSurface);
 
 /* 太阳光晕：径向渐变 + 柔化射线，双层叠加模拟强光溢出 */
 function makeSunGlowTexture() {
@@ -2645,7 +2682,7 @@ const sunGlow = new THREE.Sprite(new THREE.SpriteMaterial({
 }));
 sunGlow.scale.setScalar(13);
 sunGlow.renderOrder = 3;
-celestialGroup.add(sunHalo, sunGlow);
+// celestialGroup.add(sunHalo, sunGlow);
 
 /* 月球：NASA SVS CGI Moon Kit 月面反照率 + 由 LOLA 高程生成的法线贴图 */
 const moonTex = textureLoader.load("/static/textures/moon_color.jpg");
@@ -2665,7 +2702,7 @@ const moonSurface = new THREE.Mesh(
     emissiveIntensity: 0.42,
   })
 );
-celestialGroup.add(moonSurface);
+// celestialGroup.add(moonSurface);
 
 /* 火星：远处一颗小型赭红行星，给取景补一点太阳系纵深（未来也可作为相机观测目标） */
 const marsTex = textureLoader.load("/static/textures/mars_color.jpg");
@@ -2681,13 +2718,13 @@ const marsSurface = new THREE.Mesh(
     emissiveIntensity: 0.45,
   })
 );
-celestialGroup.add(marsSurface);
+// celestialGroup.add(marsSurface);
 const marsGlow = new THREE.Sprite(new THREE.SpriteMaterial({
   map: spriteDotTexture, color: 0xff8a4a, transparent: true, opacity: 0.42,
   blending: THREE.AdditiveBlending, depthWrite: false,
 }));
 marsGlow.scale.setScalar(1.7);
-celestialGroup.add(marsGlow);
+// celestialGroup.add(marsGlow);
 
 /* 任务首页专用地球临边辉光：让地球边缘有一层蓝色大气散射，不是一条硬边 */
 const welcomeRim = new THREE.Mesh(
@@ -2880,10 +2917,7 @@ function placeSkyLabel(el, obj) {
   el.style.top = `${(-v.y * 0.5 + 0.5) * 100}%`;
 }
 function updateSkyLabels() {
-  if (document.body.dataset.view !== "welcome") return;
-  placeSkyLabel($("sky-label-sun"), sunSurface);
-  placeSkyLabel($("sky-label-moon"), moonSurface);
-  placeSkyLabel($("sky-label-mars"), marsSurface);
+  // 天体已暂时移除，首页不再有 SOL/LUNA/MARS 标签
 }
 function updateCelestial() {
   if (!celestialGroup.visible) return;

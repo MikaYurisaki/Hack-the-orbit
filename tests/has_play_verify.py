@@ -50,7 +50,7 @@ async def main():
             await ev("document.querySelector('.has-detail-close').click()")
             await asyncio.sleep(0.4)
 
-        check("版本 v=9l", "v=9l" in str(await ev("document.querySelector('script[type=module]').src")))
+        check("版本 v=9m", "v=9m" in str(await ev("document.querySelector('script[type=module]').src")))
         # 真实注册
         name = "hasui" + time.strftime("%H%M%S")
         await ev("document.getElementById('team-name').value='%s';document.getElementById('team-pass').value='test1234';document.getElementById('btn-register').click()" % name)
@@ -64,23 +64,46 @@ async def main():
         check("节点状态已同步到卡片", await ev("document.querySelectorAll('.has-card:not([data-state=OUT])').length") > 0)
         check("GEO 新手题恒定直连", await ev("document.querySelector('.has-card[data-slug=basic-file]').dataset.state") == "DIRECT")
 
-        # 不可达节点：卡片灰化盖章，且开题区给出警告并隐藏连接/附件
+        # 不可达卫星：卡片灰化盖章，点击只弹警告，不打开详情/做题区
         out_slug = await ev("""(() => {
-          const c = [...document.querySelectorAll('.has-card[data-state=OUT]')]
+          const c = [...document.querySelectorAll('.has-card[data-state=OUT][data-kind=satellite]')]
             .find(x => x.querySelector('.hc-deploy.ready') && x.querySelector('.hc-mode')?.textContent.includes('命令行'));
           return c ? c.dataset.slug : null;
         })()""")
-        check("存在不可达已部署题", bool(out_slug), out_slug)
+        check("存在不可达已部署卫星题", bool(out_slug), out_slug)
         if out_slug:
             check("不可达卡片显示印章", await ev("document.querySelector('.has-card[data-slug=%s] .hc-stamp')?.textContent.includes('不在通信范围')" % out_slug))
             await click_slug(out_slug)
-            check("不可达题显示范围警告", "不在通信范围" in str(await ev("document.getElementById('hd-verify').textContent")))
-            check("不可达题隐藏连接与附件", await ev("document.getElementById('hd-step-connect').hidden && document.getElementById('hd-step-attach').hidden"))
+            check("点击不可达卡片不打开详情", await ev("document.getElementById('has-detail') === null || document.getElementById('has-detail').hidden") is True)
+            check("点击不可达卡片给出回执", "不在通信范围" in str(await ev("document.getElementById('toast').textContent")))
+
+        # 地面站题：直达可访问，不灰化不盖章，有高塔标识，点击可进入
+        gs_info = await ev("""(() => {
+          const cards = [...document.querySelectorAll('.has-card[data-kind=ground_station]')];
+          const ready = cards.filter(c => c.querySelector('.hc-deploy.ready'));
+          const bad = cards.filter(c => c.dataset.state === 'OUT' || c.dataset.state === 'DIRECT' && false);
+          const tower = cards.filter(c => getComputedStyle(c.querySelector('.hc-tower')).display !== 'none');
+          const c0 = ready[0];
+          return {
+            count: cards.length, ready: ready.length, tower: tower.length,
+            states: cards.map(c => c.dataset.state),
+            stampShown: cards.filter(c => { const s = c.querySelector('.hc-stamp'); return s && getComputedStyle(s).display !== 'none'; }).length,
+            slug: c0 ? c0.dataset.slug : null,
+          };
+        })()""")
+        check("地面站卡片共 5 张", gs_info and gs_info["count"] == 5, gs_info)
+        check("地面站无不可达状态", gs_info and all(s in ("DIRECT", "SOLVED") for s in gs_info["states"]), gs_info)
+        check("地面站不显示不可达印章", gs_info and gs_info["stampShown"] == 0, gs_info)
+        check("地面站显示高塔标识", gs_info and gs_info["tower"] == 5, gs_info)
+        if gs_info and gs_info["slug"]:
+            await click_slug(gs_info["slug"])
+            check("点击地面站卡片打开做题详情", await ev("!document.getElementById('has-detail').hidden"))
+            check("地面站题可直接开题", "已开题" in str(await ev("document.getElementById('hd-verify').textContent")))
             await close_modal()
 
-        # 直连且 nc+附件 的题：连接命令 / 首行 / 附件 / 错误 flag 回执
+        # 直连且 nc+附件 的卫星题：连接命令 / 首行 / 附件 / 错误 flag 回执
         live_slug = await ev("""(() => {
-          const c = [...document.querySelectorAll('.has-card[data-state=DIRECT]')]
+          const c = [...document.querySelectorAll('.has-card[data-state=DIRECT][data-kind=satellite]')]
             .find(x => x.querySelector('.hc-deploy.ready') && x.querySelector('.hc-mode')?.textContent.includes('命令行 + 附件'));
           return c ? c.dataset.slug : null;
         })()""")
