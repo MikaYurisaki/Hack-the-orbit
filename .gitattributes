@@ -22,3 +22,4 @@ targets/** text eol=lf
 *.bin binary
 *.zip binary
 *.wav binary
+targets/has-2020/rfmagic/vmips binary
