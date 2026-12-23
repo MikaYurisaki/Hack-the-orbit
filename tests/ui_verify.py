@@ -79,17 +79,17 @@ async def main():
         health = json.loads(urllib.request.urlopen(BASE + "/api/health", timeout=5).read())
         check("服务端形态为 range", health.get("edition") == "range", health.get("edition"))
         ver = await evaluate("document.querySelector('script[type=module]').src")
-        check("静态资源为 v=9i", "v=9i" in str(ver), ver)
+        check("静态资源为 v=9l", "v=9l" in str(ver), ver)
 
         # --- 1. 形态徽标可点 + 预览切换 ---
         badge_tag = await evaluate("document.getElementById('edition-badge').tagName")
         check("形态徽标是 button", badge_tag == "BUTTON", badge_tag)
         label0 = await evaluate("document.getElementById('edition-badge').textContent")
         check("初始标签为演练专业版", "演练" in str(label0), label0)
-        hidden0 = await evaluate("getComputedStyle(document.querySelector('.submit-row')).display")
+        hidden0 = await evaluate("getComputedStyle(document.getElementById('ad-submit-btn')).display")
         check("演练版也显示 flag 提交框（不因形态隐藏）", hidden0 != "none", hidden0)
-        console0 = await evaluate("getComputedStyle(document.getElementById('console-input-row')).display")
-        check("演练版显示 CONSOLE 命令输入", console0 != "none", console0)
+        console0 = await evaluate("getComputedStyle(document.querySelector('.atk-detail-panel')).display")
+        check("演练版显示攻击页题目详情区", console0 != "none", console0)
 
         # 点击徽标切到 CTF 预览
         await evaluate("document.getElementById('edition-badge').click()")
@@ -98,11 +98,10 @@ async def main():
         check("点击后切到 CTF 预览", "CTF" in str(label1), label1)
         body_ed = await evaluate("document.body.dataset.edition")
         check("body.edition 变为 ctf", body_ed == "ctf", body_ed)
-        cap_disp = await evaluate("getComputedStyle(document.getElementById('capture-panel')).display")
-        check("CTF 预览隐藏占领面板", cap_disp == "none", cap_disp)
-        form_disp = await evaluate("getComputedStyle(document.querySelector('.submit-row')).display")
-        check("CTF 预览恢复 flag 提交框", form_disp != "none", form_disp)
-        srv = await evaluate("JSON.stringify({ds:document.body.dataset.edition})")
+        cap_disp = await evaluate("!!document.getElementById('bus-panel') || !!document.getElementById('capture-panel') || !!document.getElementById('console-input')")
+        check("攻击终端已移除三舱、占领与旧命令控制台", cap_disp is False, cap_disp)
+        form_disp = await evaluate("getComputedStyle(document.getElementById('ad-submit-btn')).display")
+        check("攻击页保留 FLAG 提交按钮", form_disp != "none", form_disp)
         # 服务端形态不受影响
         health2 = json.loads(urllib.request.urlopen(BASE + "/api/health", timeout=5).read())
         check("前端预览不改服务端形态", health2.get("edition") == "range", health2.get("edition"))
@@ -113,47 +112,32 @@ async def main():
         label2 = await evaluate("document.getElementById('edition-badge').textContent")
         check("再次点击切回演练版", "演练" in str(label2), label2)
 
-        # --- 2. CONSOLE 命令入口：用真实交互，不靠全局函数（app.js 是 ES module）---
-        placeholder = await evaluate("document.getElementById('console-input').placeholder")
-        check("命令输入框提示 CRED", "CRED" in str(placeholder), placeholder)
-        log0 = await evaluate("document.getElementById('log').children.length")
-        await evaluate("document.getElementById('console-input').value='CRED SATCTF{test}'")
-        await evaluate("document.getElementById('btn-console-send').click()")
-        await asyncio.sleep(0.4)
-        log1 = await evaluate("document.getElementById('log').children.length")
-        check("CONSOLE 命令执行有回执", log1 > log0, f"log {log0}->{log1}")
-        all_log = await evaluate("document.getElementById('log').textContent")
-        check("命令回显含 CRED", "ORBIT> CRED SATCTF{test}" in str(all_log), all_log[-120:])
-        cleared = await evaluate("document.getElementById('console-input').value")
-        check("命令执行后输入框清空", cleared == "", cleared)
+        # --- 2. 攻击页核心元素：3D 地球 + 卫星详情 + 剩余时间 + 非直连警告 + FLAG 提交 ---
+        for eid in ("atk-globe-host", "contact-timer", "ct-remain", "ct-sub",
+                    "atk-warn", "ak-node", "ak-state", "ak-elev", "ak-range",
+                    "ad-name", "ad-flag", "ad-submit-btn"):
+            exists = await evaluate(f"!!document.getElementById('{eid}')")
+            check(f"攻击页元素存在 {eid}", exists is True, exists)
+        check("3D 地球 canvas 已初始化", await evaluate("!!document.getElementById('globe')") is True)
+        flag_ph = await evaluate("document.getElementById('ad-flag').placeholder")
+        check("FLAG 输入框提示 SATCTF", "SATCTF" in str(flag_ph), flag_ph)
 
-        # --- 3. 链路告警弹窗：DOM 完整性 + 源码挂载点（ES module 函数不暴露全局）---
+        # 从服务端拉源码，确认三视图同源与旧弹窗禁用
+        src = urllib.request.urlopen(BASE + "/static/app.js?v=9l", timeout=5).read().decode("utf-8", "replace")
+        check("同源状态接口 /api/has/nodes 已挂载", '"/api/has/nodes"' in src)
+        check("三视图同源刷新函数已定义", "async function refreshHasNodes()" in src)
+        check("攻击页相机跟随目标星", "camera.position.add(delta)" in src)
+        check("靶场页印章与多跳感叹号已渲染", "hc-stamp" in src and "hc-relay-mark" in src)
+
+        # --- 3. 链路告警弹窗：旧版断链模态框已停用，改为内联警告 ---
         alert_hidden = await evaluate("document.getElementById('link-alert').hidden")
         check("链路告警默认隐藏", alert_hidden is True, alert_hidden)
         for eid in ("link-alert-kicker", "link-alert-title", "link-alert-body",
                     "link-alert-meta", "btn-link-alert-ok"):
             exists = await evaluate(f"!!document.getElementById('{eid}')")
             check(f"告警弹窗元素存在 {eid}", exists is True, exists)
-        # 从服务端拉源码，确认 checkLinkAlert 已挂进 updateLinkUI 且两种分支都在
-        src = urllib.request.urlopen(BASE + "/static/app.js?v=9i", timeout=5).read().decode("utf-8", "replace")
-        check("链路告警函数已定义", "function checkLinkAlert(view)" in src)
-        check("告警挂进 updateLinkUI", "checkLinkAlert(view);" in src)
-        check("含卫星不可达分支", "卫星已离开通信范围" in src)
-        check("含星间中继分支", "直连不可达，正在经星间链路传输" in src)
-        check("告警已做去重", "lastLinkEventKey" in src)
-
-        # --- 3a. 中继星不可攻击：选中后按钮变灰并给出明确原因，不再报 unknown challenge ---
-        check("中继星识别函数已定义", "function isMissionTarget(slug)" in src)
-        check("中继星按钮禁用文案", "纯中继 · 无载荷" in src)
-        check("攻击终端入口按钮文案", "进入攻击终端" in src)
-
-        # --- 3b. 三舱协同显性化：带宽/丢包格子 + 续活链回执 ---
-        for eid in ("bus-bw", "bus-loss"):
-            exists = await evaluate(f"!!document.getElementById('{eid}')")
-            check(f"三舱面板存在 {eid}", exists is True, exists)
-        check("三舱面板渲染续活链", "module.chain || {}" in src)
-        check("三舱面板渲染链路回执", "module.uplink_note" in src)
-        check("协同分只结算一次由服务端判定", "STAGE_POINTS" not in src)
+        check("旧断链弹窗已禁用", "不再弹旧版断链模态框" in src)
+        check("攻击页内联警告由 HAS_NODES 驱动", "atk-warn" in src and "node.state" in src)
 
         # --- 4. 直连窗口倒计时：锁星后必须给出"还能打多久" ---
         def post_json(path, body):
@@ -183,19 +167,26 @@ async def main():
               g.get("direct") is True and g.get("los_in_sec") is None, g)
 
         await send("Page.navigate", {"url": BASE + "/?sat=G02#attack"})
-        await asyncio.sleep(7)
+        for _ in range(20):
+            await asyncio.sleep(0.8)
+            if await evaluate("document.body.dataset.view") == "attack":
+                break
         view = await evaluate("document.body.dataset.view")
         check("深链直达攻击台", view == "attack", view)
+        check("攻击页复用同一台 3D 地球渲染器", await evaluate("!!document.querySelector('#atk-globe-host canvas')") is True)
         t_hidden = await evaluate("document.getElementById('contact-timer').hidden")
         check("锁定目标后显示直连窗口", t_hidden is False, t_hidden)
         t_text = await evaluate("document.getElementById('ct-remain').textContent")
         check("GEO 显示恒定可见", "恒定" in str(t_text), t_text)
 
-        # LEO 过境窗口只有几分钟，等一颗进场再验（最多等 90 秒）
+        # LEO 过境窗口只有几分钟，等一颗绑定了真题的 LEO 进场再验（最多等 90 秒）
         leo = []
         for _ in range(30):
-            uni = json.loads(urllib.request.urlopen(BASE + "/api/universe", timeout=10).read())
-            leo = [n["id"] for n in uni["nodes"] if n["orbit"] == "leo" and n["direct"]]
+            hn = json.loads(urllib.request.urlopen(
+                BASE + "/api/has/nodes?token=" + str(token), timeout=10).read())
+            leo = [v["node"] for v in (hn.get("items") or {}).values()
+                   if v.get("state") == "DIRECT" and v.get("orbit") == "leo"
+                   and isinstance(v.get("los_in_sec"), (int, float))]
             if leo:
                 break
             await asyncio.sleep(3)
@@ -207,19 +198,18 @@ async def main():
             await send("Page.navigate", {"url": BASE + f"/?sat={leo[0]}#attack"})
             await asyncio.sleep(7)
             t2 = await evaluate("document.getElementById('ct-remain').textContent")
-            check("LEO 倒计时为 mm:ss", ":" in str(t2), t2)
+            check("LEO 倒计时为 T-xmXXs", "T-" in str(t2) and "m" in str(t2) and "s" in str(t2), t2)
             s2 = await evaluate("document.getElementById('ct-sub').textContent")
-            check("LEO 提示后失去直连", "失去直连" in str(s2), s2)
+            check("LEO 显示直连剩余倒计时", "直连剩余" in str(s2), s2)
             toast2 = await evaluate("document.getElementById('toast').hidden")
             check("深链进攻击台不弹未锁定警告", toast2 is True, toast2)
         else:
             print("SKIP 此刻没有直连 LEO，过境倒计时跳过（换一个仿真时刻可复验）")
 
-        # --- 4b. 网络攻防视图：IP 路由表 + shell + 测控硬边界 + 遥测 ---
+        # --- 4b. 网络攻防视图已退役（能力留给硬件端），后端 API 仍在线 ---
         net_tab = await evaluate("!!document.querySelector('.nav-tab[data-view=net]')")
-        check("存在网络攻防 tab", net_tab is True, net_tab)
-        view_net = await evaluate("!!document.getElementById('view-net')")
-        check("存在网络攻防视图", view_net is True, view_net)
+        check("网络攻防 tab 已从虚拟端退役", net_tab is False, net_tab)
+        check("旧 net 链接回落到作战视图", "if (name === \"net\" || name === \"rf\") name = \"bridge\";" in src)
 
         # API 三件套：拓扑 / shell / 遥测
         topo = json.loads(urllib.request.urlopen(BASE + "/api/net/topology", timeout=10).read())
@@ -230,33 +220,14 @@ async def main():
         check("测控站为硬边界", len(hard) == 1 and hard[0]["status"] == "HARDENED", hard)
         check("未登录也有直连星路由", topo.get("tc", {}).get("direct", 0) > 0, topo.get("tc"))
 
-        # 切到 net 视图，DOM 应渲染出路由表
-        await evaluate("document.querySelector('.nav-tab[data-view=net]').click()")
-        await asyncio.sleep(1.0)
-        body_view = await evaluate("document.body.dataset.view")
-        check("切换到 net 视图", body_view == "net", body_view)
-        row_count = await evaluate("document.getElementById('net-routes').children.length")
-        check("路由表渲染出行", (row_count or 0) > 10, row_count)
-        hard_cell = await evaluate("document.getElementById('net-routes').textContent")
-        check("路由表显示硬边界", "硬边界" in str(hard_cell), "")
-
         # shell：ping 测控站必须被拒（用户态命令真实走 API）
-        await evaluate("document.getElementById('net-input').value='ping 10.32.1.53'")
-        await evaluate("document.getElementById('btn-net-send').click()")
-        await asyncio.sleep(0.8)
-        net_log = await evaluate("document.getElementById('net-log').textContent")
-        check("shell ping 测控站被拒", "ttc_hardened" in str(net_log), str(net_log)[-160:])
+        _, sh_hard = post_json("/api/net/shell", {"token": token, "command": "ping 10.32.1.53"})
+        check("shell ping 测控站被拒", "ttc_hardened" in "\n".join(sh_hard.get("lines", [])),
+              sh_hard.get("lines"))
 
-        # 遥测只读帧
-        tm = await evaluate("document.getElementById('net-tm-frame').textContent")
-        check("遥测帧渲染 SYNC/APID", "SYNC" in str(tm) and "APID" in str(tm), str(tm)[:100])
-        check("遥测标注 READ_ONLY", "READ_ONLY" in str(tm), str(tm)[-80:])
-
-        # --- 4c. 无线对抗：干扰机链路预算 + 压制断链 + GNSS 星历欺骗 ---
-        check("存在无线对抗 tab",
-              await evaluate("!!document.querySelector('.nav-tab[data-view=rf]')") is True)
-        check("存在无线对抗视图",
-              await evaluate("!!document.getElementById('view-rf')") is True)
+        # --- 4c. 无线对抗视图已退役（能力留给硬件端），RF/GNSS 后端 API 仍在线 ---
+        check("无线对抗 tab 已从虚拟端退役",
+              await evaluate("!!document.querySelector('.nav-tab[data-view=rf]')") is False)
         health_rf = json.loads(urllib.request.urlopen(BASE + "/api/health", timeout=5).read())
         check("health 暴露 rf 能力", (health_rf.get("rf") or {}).get("enabled") is True,
               health_rf.get("rf"))
@@ -297,15 +268,9 @@ async def main():
             check("shell ping 被压制星返回 JAMMED",
                   "JAMMED" in "\n".join(sh.get("lines", [])), sh.get("lines"))
 
-            await evaluate("document.querySelector('.nav-tab[data-view=rf]').click()")
-            await asyncio.sleep(1.2)
-            check("切换到 rf 视图",
-                  await evaluate("document.body.dataset.view") == "rf")
-            rf_dom = await evaluate("document.getElementById('rf-js').textContent")
-            check("RF 面板显示 J/S 数值", "dB" in str(rf_dom), rf_dom)
-            read_dom = await evaluate("document.getElementById('rf-jam-readout').textContent")
-            check("干扰机回执含压制判定", "压制成功" in str(read_dom), str(read_dom)[:160])
-            await evaluate("document.getElementById('btn-rf-jam-off').click()")
+            code, jam_off = post_json("/api/rf/jam", {
+                "token": token, "action": "off", "band": "sband"})
+            check("关闭干扰接口返回成功", code == 200, jam_off)
             await asyncio.sleep(0.8)
             topo_back = json.loads(urllib.request.urlopen(
                 BASE + "/api/net/topology?token=" + str(token), timeout=10).read())
@@ -321,14 +286,6 @@ async def main():
         check("欺骗后 GNSS 判 SPOOFED", g_sp.get("state") == "SPOOFED", g_sp.get("state"))
         check("定位误差北向≈500m", abs(err_sp.get("north_m", 0) - 500) < 5, err_sp)
         check("定位误差东向≈-200m", abs(err_sp.get("east_m", 0) + 200) < 5, err_sp)
-        # 前端 4s 轮询一次 RF 态势，等一轮再断言 DOM
-        await asyncio.sleep(4.5)
-        g_dom = await evaluate("document.getElementById('rf-gnss-state').textContent")
-        check("前端显示 SPOOFED", str(g_dom) == "SPOOFED", g_dom)
-        read_gnss = await evaluate("document.getElementById('rf-gnss-readout').textContent")
-        check("前端显示定位误差 ≈538.5 m",
-              "定位误差" in str(read_gnss) and "538.5" in str(read_gnss),
-              str(read_gnss)[:160])
 
         # L1 干扰 → GNSS 失锁（压制优先于欺骗）
         code, jl = post_json("/api/rf/jam", {

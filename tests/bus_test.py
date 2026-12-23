@@ -118,7 +118,7 @@ def main() -> None:
     migrated = set(satos.get("families") or []) if satos.get("enabled") else set()
     candidates = [spec for spec in layout.CONSTELLATIONS["geo"]
                   if spec["family"] not in migrated
-                  and spec["family"] != "ground-ops"]
+                  and spec["family"] not in ("ground-ops", "relay")]
     if not candidates:
         # 全部载荷族都迁到容器之后，总线链路由 satos_test 在真机上覆盖。
         print("[SKIP] 没有仍在协议引擎上的载荷族；三舱链路见 tests/satos_test.py")

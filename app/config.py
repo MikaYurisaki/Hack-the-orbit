@@ -55,6 +55,50 @@ CHALLENGE_SATELLITES: dict[str, str] = {
 }
 CHALLENGE_SATELLITE_IDS = tuple(CHALLENGE_SATELLITES)
 
+# HaaS 2020 真题 → 物理节点绑定（按题目类型归位，不划分星上舱位；舱位留给硬件端）。
+#   * 新兵营 3 题放 GEO：对西安恒定可见，不用死等过境窗口；
+#   * 地面段 5 题对应 5 个敌方地面站 GS-02..GS-06（rbs_m2/vaxthesat 待部署）；
+#   * 其余 21 道已上线题一星一题，覆盖全部 24 颗星（LEO 14 + MEO 5 + GEO 5）。
+HAS_NODE_MAP: dict[str, str] = {
+    # 新兵训练营 → GEO 恒定可见
+    "basic-file": "G01",
+    "basic-service": "G02",
+    "basic-handoff": "G03",
+    # 地面段 → 敌方地面站
+    "antenna": "GS-02",
+    "verizon": "GS-03",
+    "goose": "GS-04",
+    "rbs_m2": "GS-05",
+    "vaxthesat": "GS-06",
+    # 天文 · 天体 · 轨道 → MEO（可见窗口长）+ L01-01
+    "beckley": "M01-01",
+    "attitude": "M01-02",
+    "centroids": "M01-03",
+    "filter": "M02-01",
+    "spacebook": "M02-02",
+    "myspace": "L01-01",
+    # 卫星平台 → LEO
+    "bus": "L01-02",
+    "patch": "L01-03",
+    "sparc1": "L01-04",
+    "sparc2": "L01-05",
+    "chagford": "L01-06",
+    # 通信系统 → LEO
+    "phasor": "L01-07",
+    "modem": "L02-01",
+    "phasor2": "L02-02",
+    "major_tom": "L02-03",
+    # 载荷模块 → LEO（L02-05 为硬件接口星）
+    "leaky": "L02-04",
+    "rfmagic": "L02-05",
+    # 综合杂项 → GEO + LEO
+    "jackson": "G04",
+    "mission": "G05",
+    "tweet": "L02-06",
+    "rogue": "L02-07",
+}
+HAS_GROUND_SLUGS = tuple(s for s, n in HAS_NODE_MAP.items() if n.startswith("GS-"))
+
 # 攻防门控：只有已攻破的地面站 / 已打穿的卫星才允许访问下一跳。
 # 老回归测试可在本地用 RANGE_ACCESS_GATE=0 关掉（不影响线上默认行为）。
 ACCESS_GATE_ENABLED = os.environ.get("RANGE_ACCESS_GATE", "1") == "1"
@@ -214,21 +258,21 @@ FAMILY_COLORS = {
 # 三个轨道都拥有多颗卫星，且每颗卫星对应一个独立靶场题实例。
 ORBIT_DEFS: dict[str, dict] = {
     "leo": {
-        "label": "LEO · 低轨通信星座 2×5",
+        "label": "LEO · 低轨通信星座 2×7",
         "short": "LEO",
         "mode": "sgp4",
         "min_elev_deg": 10.0,
         "loss_floor": 0.01,
         "loss_slope": 0.08,
         "color": "#2f8f6b",
-        "note": "真实 TLE 驱动，10 颗星 / 2 个轨道面，过境只有几分钟，LOS 后必须等待下一圈。",
+        "note": "真实 TLE 驱动，14 颗星 / 2 个轨道面，过境只有几分钟，LOS 后必须等待下一圈。",
         "constellation": {
             "planes": 2,
-            "sats_per_plane": [5, 5],
+            "sats_per_plane": [7, 7],
             "raan_step_deg": 60.0,
             "family_cycle": ["ground-station", "ccsds-overflow", "weak-prng", "isl-route", "nav-spoof"],
-            # 5 星一面的相位间隔 72°，相邻星弦长约 8000 km，
-            # 因此激光链路距离上限要放宽到 9500 km，环内才真的连通。
+            # 7 星一面的相位间隔约 51.4°，相邻星弦长约 7100 km，
+            # 因此激光链路距离上限 9500 km，环内依然连通。
             "isl_max_range_km": 9500.0,
             "isl_processing_ms": 0.35,
             "isl_loss_per_hop": 0.004,

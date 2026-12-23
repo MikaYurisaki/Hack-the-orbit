@@ -60,9 +60,9 @@ def main() -> None:
         check(False, "服务健康", str(exc))
         return
     check(h.get("ok"), "服务健康")
-    check(h.get("satellites") == {"leo": 10, "meo": 5, "geo": 5},
-          "三轨道 20 星", str(h.get("satellites")))
-    check(h.get("challenges") == 20, "20 道题", str(h.get("challenges")))
+    check(h.get("satellites") == {"leo": 14, "meo": 5, "geo": 5},
+          "三轨道 24 星", str(h.get("satellites")))
+    check(h.get("challenges") == 8, "8 类星上载荷", str(h.get("challenges")))
 
     # 2. 磁盘水位：这是同机邻居日志暴涨时最先崩的地方
     free = int(h.get("disk_free_mb") or 0)
@@ -82,11 +82,14 @@ def main() -> None:
     html = urllib.request.urlopen(BASE + "/static/index.html", timeout=15).read().decode("utf-8", "ignore")
     ver = re.search(r"app\.js\?v=([0-9a-z]+)", html)
     check(bool(ver), "静态资源带版本号", ver.group(1) if ver else "no version")
-    for token in ("capture-panel", "h-access", "h-route", "btn-cap-claim", "bridge-blue"):
+    for token in ("atk-detail-panel", "ad-submit-btn", "contact-timer", "atk-warn", "bridge-blue"):
         check(token in html, f"UI 元素 {token}")
+    appjs = urllib.request.urlopen(BASE + "/static/app.js", timeout=15).read().decode("utf-8", "ignore")
+    for token in ("hc-stamp", "hc-relay-mark", "/api/has/nodes"):
+        check(token in appjs, f"靶场状态同步 {token}")
     catalog = api("/api/challenges")
     leaked = [c for c in catalog if set(c.keys()) - {
-        "slug", "id", "orbit", "satellite_id", "satellite_label", "color"
+        "slug", "id", "seq", "orbit", "satellite_id", "satellite_label", "color"
     }]
     check(not leaked, "题库不泄露载荷类型", f"{len(leaked)} leaked" if leaked else "")
 

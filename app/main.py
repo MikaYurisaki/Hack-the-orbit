@@ -28,7 +28,7 @@ from . import access as accessmod
 from . import blue as satblue
 from . import bus as satbus
 from . import capture as satcapture
-from . import challenges, config, gs as gsmod, gsblue, has, ipnet, rf, satnet
+from . import challenges, config, gs as gsmod, gsblue, has, has_map, ipnet, rf, satnet
 from .challenges import DEFAULT_BY_FAMILY, ORDERED, REGISTRY, resolve
 from .link_proxy import LinkProxy
 from .orbit import ConstellationEngine, universe_probe, universe_snapshot
@@ -100,6 +100,14 @@ CREATE TABLE IF NOT EXISTS gs_progress (
   score INTEGER NOT NULL DEFAULT 0,
   solved_at TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (team_id, gs_id)
+);
+-- HaaS 真题解出 → 对应星/地面站节点攻破记录（与 access.py 跳板门控共用）。
+CREATE TABLE IF NOT EXISTS has_node_capture (
+  team_id INTEGER NOT NULL,
+  slug TEXT NOT NULL,
+  node TEXT NOT NULL,
+  solved_at TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (team_id, slug)
 );
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -402,7 +410,12 @@ def captured_sat_ids(team_id: int) -> set[str]:
         "SELECT c.slug FROM progress p JOIN challenges c ON c.id=p.challenge_id "
         "WHERE p.team_id=? AND p.solved=1", (team_id,)
     ).fetchall()
-    return {r["slug"] for r in rows}
+    out = {r["slug"] for r in rows}
+    extra = DB.execute(
+        "SELECT node FROM has_node_capture WHERE team_id=?", (team_id,)
+    ).fetchall()
+    out |= {r["node"] for r in extra if r["node"] and not r["node"].startswith("GS-")}
+    return out
 
 
 def captured_gs_ids(team_id: int) -> set[str]:
@@ -976,9 +989,11 @@ async def contact(sat: str):
     预测范围内不会失联，前端据此显示"恒定可见"。
     """
     item = REGISTRY.get(sat)
-    if item is None:
+    orbit = item["orbit"] if item else next(
+        (k for k, specs in config.CONSTELLATIONS.items() if any(s["id"] == sat for s in specs)), None
+    )
+    if orbit is None:
         return JSONResponse(status_code=400, content={"error": "unknown_satellite"})
-    orbit = item["orbit"]
     engine = ORBITS.get(orbit)
     if engine is None:
         return JSONResponse(status_code=503, content={"error": "orbit_engine_unavailable"})
@@ -1250,10 +1265,34 @@ async def rf_reset(request: Request):
     return _rf_status(token)
 
 
-# ---------- Hack-a-Sat 2020 真题靶场（antenna 标杆） ----------
+# ---------- Hack-a-Sat 2020 真题靶场（按节点绑定 + 实时门控） ----------
+def _has_node_item(team_id: int, token: str, slug: str) -> dict | None:
+    """单题的节点状态：与首页、靶场页、攻击页共用同一份投影。"""
+    snap = has_map.build(
+        ORBITS, team_id, access_gate(team_id), captured_has_nodes(team_id),
+        has.status, token,
+    )
+    return snap["items"].get(slug)
+
+
+def captured_has_nodes(team_id: int) -> set[str]:
+    assert DB is not None
+    rows = DB.execute("SELECT node FROM has_node_capture WHERE team_id=?", (team_id,)).fetchall()
+    return {r["node"] for r in rows if r["node"]}
+
+
+@app.get("/api/has/nodes")
+async def has_nodes(token: str = ""):
+    """全部 HaaS 题的节点绑定与实时可达状态（三视图同步唯一数据源）。"""
+    team = team_by_token(token) if token else None
+    tid = team["id"] if team else 0
+    return has_map.build(ORBITS, tid, access_gate(tid), captured_has_nodes(tid),
+                         has.status if team else None, token)
+
+
 @app.post("/api/has/open")
 async def has_open(request: Request):
-    """开题：分配该队 SEED/FLAG，返回 nc 连接信息与附件地址。"""
+    """开题：先校验节点可达，再分配该队 SEED/FLAG，返回 nc 与附件地址。"""
     try:
         body = await request.json()
     except Exception:
@@ -1263,7 +1302,21 @@ async def has_open(request: Request):
     team = team_by_token(token)
     if team is None:
         return JSONResponse(status_code=401, content={"error": "invalid token"})
-    return has.issue(team["id"], token, slug)
+    if slug not in has.DEPLOYED:
+        return JSONResponse(status_code=404, content={"error": "not_deployed"})
+    item = _has_node_item(team["id"], token, slug)
+    if item and item["state"] == "OUT":
+        return JSONResponse(status_code=403, content={
+            "error": "node_out_of_range", "node": item["node"],
+            "message": f"目标节点 {item['node']} 当前不在通信范围内，等待过境或先攻破前置节点。",
+        })
+    out = has.issue(team["id"], token, slug)
+    out["node"] = item["node"] if item else config.HAS_NODE_MAP.get(slug)
+    out["node_label"] = item["node_label"] if item else ""
+    out["state"] = item["state"] if item else "DIRECT"
+    out["los_in_sec"] = item.get("los_in_sec") if item else None
+    out["aos_in_sec"] = item.get("aos_in_sec") if item else None
+    return out
 
 
 @app.get("/api/has/status")
@@ -1271,12 +1324,17 @@ async def has_status(token: str = "", slug: str = "antenna"):
     team = team_by_token(token)
     if team is None:
         return JSONResponse(status_code=401, content={"error": "invalid token"})
-    return has.status(team["id"], token, slug)
+    st = has.status(team["id"], token, slug)
+    item = _has_node_item(team["id"], token, slug)
+    if item:
+        st.update({"node": item["node"], "state": item["state"],
+                   "los_in_sec": item.get("los_in_sec"), "aos_in_sec": item.get("aos_in_sec")})
+    return st
 
 
 @app.post("/api/has/submit")
 async def has_submit(request: Request):
-    """提交 flag：与开题时派生的 flag 恒定比较。"""
+    """提交 flag：判分正确后写节点攻破记录，驱动 access.py 解锁视野/下一跳。"""
     try:
         body = await request.json()
     except Exception:
@@ -1287,9 +1345,32 @@ async def has_submit(request: Request):
     team = team_by_token(token)
     if team is None:
         return JSONResponse(status_code=401, content={"error": "invalid token"})
+    item = _has_node_item(team["id"], token, slug)
+    if item and item["state"] == "OUT":
+        return JSONResponse(status_code=403, content={
+            "error": "node_out_of_range", "node": item["node"],
+            "message": f"目标节点 {item['node']} 当前不在通信范围内，无法提交。",
+        })
     result = has.submit(team["id"], token, flag, slug)
     if result.get("ok"):
-        add_event("has_solved", json.dumps({"team": team["id"], "challenge": slug}))
+        node = (item or {}).get("node") or config.HAS_NODE_MAP.get(slug)
+        if node:
+            now = now_iso()
+            if node.startswith("GS-") and node != config.PRIMARY_GS:
+                _ensure_gs_rows(DB, team["id"])
+                digest = hashlib.sha256(str(flag).encode()).hexdigest()
+                DB.execute(
+                    "UPDATE gs_progress SET solved=1, score=?, solved_at=? WHERE team_id=? AND gs_id=?",
+                    (config.GS_CHALLENGE_POINTS, now, team["id"], node),
+                )
+            DB.execute(
+                "INSERT OR IGNORE INTO has_node_capture(team_id,slug,node,solved_at) VALUES(?,?,?,?)",
+                (team["id"], slug, node, now),
+            )
+            if not node.startswith("GS-"):
+                record_probe(team["id"], {node})
+            DB.commit()
+        add_event("has_solved", json.dumps({"team": team["id"], "challenge": slug, "node": node}))
     return result
 
 
@@ -2116,7 +2197,8 @@ async def cleanup_test_teams(request: Request):
         return JSONResponse(status_code=403, content={"error": "ops only"})
     prefixes = ("preflight-", "regression", "auth-", "bus-chain-test", "contact-",
                 "satos-", "handover-test", "cap-", "blue-", "demo-walk-",
-                "ui-cap-", "diag-", "ui-", "gate-")
+                "ui-cap-", "diag-", "ui-", "gate-", "hasui", "deeplinkprobe",
+                "t19", "t20", "dbg", "gdbg", "uicheck", "bindtest_")
     rows = DB.execute("SELECT id,name FROM teams").fetchall()
     victims = [r["id"] for r in rows
                if any(r["name"].startswith(p) for p in prefixes)]

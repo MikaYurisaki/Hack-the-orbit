@@ -179,10 +179,10 @@ def main() -> None:
     health = api("/api/health")
     assert health["ok"], health
     assert set(health["orbits"]) == {"leo", "meo", "geo"}, health
-    assert health["satellites"] == {"leo": 10, "meo": 5, "geo": 5}, health
+    assert health["satellites"] == {"leo": 14, "meo": 5, "geo": 5}, health
     assert health["challenges"] == 8, health
     assert health["ground_stations"] == 6, health
-    print("[PASS] health: 3 orbits / 20 satellites / 8 challenges + 6 ground stations")
+    print("[PASS] health: 3 orbits / 24 satellites / 8 challenges + 6 ground stations")
 
     all_challenges = api("/api/challenges")
     assert len(all_challenges) == 8, len(all_challenges)
@@ -353,22 +353,22 @@ def main() -> None:
     api("/api/orbit", {"orbit": "leo"})
     link = api("/api/link")
     assert link["orbit"] == "leo" and link["satellite_id"], link
-    assert len(link["satellites"]) == 10, len(link["satellites"])
+    assert len(link["satellites"]) == 14, len(link["satellites"])
     assert link["handover_seq"] >= 1, link
     topo = api("/api/topology?orbit=leo")
-    assert len(topo["nodes"]) == 10 and len(topo["edges"]) == 15, topo
+    assert len(topo["nodes"]) == 14 and len(topo["edges"]) == 21, (len(topo["nodes"]), len(topo["edges"]))
     meo_topo = api("/api/topology?orbit=meo")
     geo_topo = api("/api/topology?orbit=geo")
     assert len(meo_topo["nodes"]) == 5 and len(geo_topo["nodes"]) == 5
-    print(f"[PASS] multi-orbit mesh: LEO 10/15, MEO {len(meo_topo['nodes'])}, GEO {len(geo_topo['nodes'])}")
+    print(f"[PASS] multi-orbit mesh: LEO 14/21, MEO {len(meo_topo['nodes'])}, GEO {len(geo_topo['nodes'])}")
 
-    # 三轨道混合星座：一次给出 20 星与跨轨道激光中继，直连数由仰角门限算出。
+    # 三轨道混合星座：一次给出 24 星与跨轨道激光中继，直连数由仰角门限算出。
     uni = api("/api/universe")
-    assert len(uni["nodes"]) == 20, len(uni["nodes"])
+    assert len(uni["nodes"]) == 24, len(uni["nodes"])
     assert any(e["kind"] == "cross" for e in uni["edges"]), "no cross-orbit ISL"
     assert set(uni["coverages"]) == {"leo", "meo", "geo"}
-    assert isinstance(uni["direct_count"], int) and 0 <= uni["direct_count"] <= 20
-    print(f"[PASS] hybrid universe: 20 nodes / {len(uni['edges'])} links / {uni['direct_count']} direct")
+    assert isinstance(uni["direct_count"], int) and 0 <= uni["direct_count"] <= 24
+    print(f"[PASS] hybrid universe: 24 nodes / {len(uni['edges'])} links / {uni['direct_count']} direct")
 
     summary = api("/api/teacher/summary")
     assert summary["teams"] >= 1 and summary["challenges"] == 8, summary

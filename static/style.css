@@ -1224,3 +1224,39 @@ body[data-view="has"] #view-has { display: block; }
 .hd-pending { margin-top: 18px; padding: 14px 16px; display: flex; align-items: center; gap: 12px; font-size: 12.5px; line-height: 1.6; color: var(--muted); background: rgba(255,255,255,.03); border: 1px dashed rgba(255,255,255,.14); }
 .hd-pending b { color: var(--green); }
 .hd-pending-tag { flex: 0 0 auto; font-family: var(--font-tech); font-size: 10px; letter-spacing: .1em; color: #04121a; background: var(--muted); padding: 3px 8px; }
+
+/* ---------- 靶场卡片 ↔ 卫星/地面站实时状态（三视图同源） ---------- */
+.hc-node { display: flex; align-items: center; gap: 7px; margin-top: 7px; font-family: var(--font-tech); font-size: 11px; letter-spacing: .04em; }
+.hc-node-id { color: var(--cyan); background: rgba(87,226,255,.09); border: 1px solid rgba(87,226,255,.24); padding: 2px 7px; }
+.hc-node-label { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hc-state { margin-left: auto; flex: 0 0 auto; font-size: 10px; padding: 2px 6px; border: 1px solid currentColor; }
+.hc-state.direct { color: var(--green); }
+.hc-state.relay { color: var(--amber); }
+.hc-state.solved { color: var(--cyan); }
+.hc-state.out { color: var(--muted); }
+.hc-relay-mark { display: none; position: absolute; top: 11px; left: 12px; width: 22px; height: 22px; border-radius: 50%; align-items: center; justify-content: center; font-family: var(--font-display); font-weight: 700; font-size: 15px; color: #1a1000; background: var(--amber); box-shadow: 0 0 14px rgba(255,180,84,.65); }
+.has-card[data-state="RELAY"] .hc-relay-mark { display: flex; }
+.has-card[data-state="OUT"] { filter: grayscale(.88); opacity: .54; }
+.has-card[data-state="OUT"]::before { background: #667585; }
+.has-card .hc-stamp { display: none; position: absolute; right: 12px; bottom: 52px; transform: rotate(-12deg); padding: 5px 10px; font-family: var(--font-cn); font-size: 11px; font-weight: 700; line-height: 1.35; text-align: center; letter-spacing: .06em; color: rgba(255,138,128,.9); border: 2px double rgba(255,138,128,.75); background: rgba(28,8,10,.45); pointer-events: none; }
+.has-card[data-state="OUT"] .hc-stamp { display: block; }
+.has-card[data-state="OUT"]:hover { opacity: .76; transform: none; box-shadow: none; }
+
+/* ---------- 攻击终端：跟随目标的 3D 地球 + 实时状态 + 题目详情 ---------- */
+.view-attack .attack-grid { grid-template-columns: minmax(0, 1.15fr) minmax(380px, .85fr); min-height: calc(100vh - 190px); }
+.atk-globe-wrap { position: relative; height: clamp(360px, 52vh, 620px); min-height: 340px; overflow: hidden; border: 1px solid rgba(87,226,255,.22); clip-path: polygon(0 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% 100%, var(--cut) 100%, 0 calc(100% - var(--cut))); background: radial-gradient(circle at 50% 45%, #0c2437 0%, #040b14 72%); }
+.atk-globe-wrap canvas { width: 100% !important; height: 100% !important; display: block; }
+.atk-warn { margin-top: 12px; padding: 12px 16px; font-size: 13px; line-height: 1.6; color: #ffd39a; background: rgba(255,160,60,.09); border: 1px solid rgba(255,170,70,.42); border-left: 4px solid var(--amber); }
+.atk-warn.is-out { color: #ffb8b2; background: rgba(255,80,70,.08); border-color: rgba(255,100,90,.4); border-left-color: var(--red); }
+.atk-sat-panel { margin-top: 12px; }
+.atk-sat-kv { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 12px; padding: 14px 18px 16px; }
+.atk-sat-kv > div { display: flex; flex-direction: column; gap: 3px; padding: 7px 10px; background: rgba(255,255,255,.03); border: 1px solid rgba(255,255,255,.07); }
+.atk-sat-kv span { font-size: 10.5px; letter-spacing: .06em; color: var(--muted); }
+.atk-sat-kv b { font-family: var(--font-tech); font-size: 14px; font-weight: 600; color: #e8f6ff; }
+.atk-detail-panel { display: flex; flex-direction: column; height: 100%; overflow: auto; }
+.atk-detail-panel .hd-head { padding: 22px 24px 14px; border-bottom: 1px solid rgba(255,255,255,.08); }
+.atk-detail-panel .hd-body { padding: 18px 24px; flex: 1; }
+.atk-detail-panel .hd-foot { padding: 14px 24px; }
+.atk-detail-panel .hd-play[hidden], .atk-detail-panel .hd-pending[hidden], .atk-detail-panel .hd-step[hidden] { display: none; }
+.ad-node-line { margin-top: 12px; font-family: var(--font-tech); font-size: 12px; letter-spacing: .06em; color: var(--cyan); }
+@media (max-width: 900px) { .atk-sat-kv { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

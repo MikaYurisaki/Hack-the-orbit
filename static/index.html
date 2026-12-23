@@ -6,7 +6,7 @@
 <title>HACK THE ORBIT // 卫星网络安全靶场</title>
 <link rel="preload" href="/static/fonts/Rajdhani-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/static/fonts/ChakraPetch-500.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/style.css?v=9i">
+<link rel="stylesheet" href="/static/style.css?v=9l">
 </head>
 <body data-view="welcome">
 <div class="fx-grid" aria-hidden="true"></div>
@@ -89,7 +89,7 @@
         <div class="globe-corner br">SGP4 · <span id="tle-source">--</span></div>
         <div class="direct-panel" id="direct-panel">
           <div class="dp-head"><i></i>GROUND LINK</div>
-          <div class="dp-num"><b id="dp-count">--</b><span>可直连 / <em id="dp-total">20</em> 星</span></div>
+          <div class="dp-num"><b id="dp-count">--</b><span>可直连 / <em id="dp-total">24</em> 星</span></div>
           <div class="dp-rows">
             <div><span class="dp-dot leo"></span>LEO<b id="dp-leo">--</b></div>
             <div><span class="dp-dot meo"></span>MEO<b id="dp-meo">--</b></div>
@@ -454,7 +454,7 @@
 <!-- ==================== 05 攻击终端 ==================== -->
 <div class="view view-attack" id="view-attack">
   <div class="attack-head">
-    <button id="btn-back-bridge" class="ghost-button">← 指挥中心</button>
+    <button id="btn-back-bridge" class="ghost-button">← 返回靶场</button>
     <div class="attack-heading">
       <h2>ATTACK CONSOLE</h2>
       <div class="attack-sub">TARGET <span id="a-target-sub">--</span></div>
@@ -467,154 +467,63 @@
     </div>
   </div>
 
-  <div class="target-lock" id="target-lock">
-    <div class="lock-cell lock-primary">
-      <span class="lock-k">TARGET / 目标星</span>
-      <b id="h-target">--</b>
-      <small id="h-sat">--</small>
-    </div>
-    <div class="lock-cell">
-      <span class="lock-k">PLATFORM / 平台</span>
-      <b id="h-family">--</b>
-      <small id="h-orbit">--</small>
-    </div>
-    <div class="lock-cell">
-      <span class="lock-k">ACCESS / 接入星</span>
-      <b id="h-access">--</b>
-      <small id="h-access-sub">ground link</small>
-    </div>
-    <div class="lock-cell">
-      <span class="lock-k">ROUTE</span>
-      <b id="h-hop">--</b>
-      <small id="h-route">--</small>
-    </div>
-    <div class="lock-cell">
-      <span class="lock-k">OWLT</span>
-      <b id="h-delay">--</b>
-      <small>single trip</small>
-    </div>
-    <div class="lock-cell lock-link">
-      <span class="lock-k">LINK</span>
-      <b id="h-link">--</b>
-      <small>ground ↔ orbit</small>
-    </div>
-  </div>
-
   <div class="attack-grid">
     <div class="attack-main">
-      <section class="panel step-panel">
-        <div class="step-body">
-          <h3>身份</h3>
-          <div class="session-line">
-            <b id="sess-name">未登录</b>
-            <span id="sess-meta">-- · --</span>
-          </div>
-          <div class="row" style="margin-top:10px">
-            <button id="btn-sess-switch" class="btn-outline">更换身份</button>
-            <button id="btn-sess-logout" class="btn-outline">退出登录</button>
-          </div>
-          <div class="hidden-metrics" aria-hidden="true">
-            <span id="m-team">--</span><span id="m-score">0</span>
-          </div>
-        </div>
-      </section>
-
-      <section class="panel step-panel">
-        <div class="step-body">
-          <h3>目标</h3>
-          <select id="challenge-select"></select>
-          <button id="btn-set-challenge" class="btn-outline" style="margin-top:10px">↻ 切换目标星</button>
-          <div id="challenge-target" class="hint-line">--</div>
-        </div>
-      </section>
-
-      <section class="panel step-panel" id="bus-panel">
-        <div class="step-body">
-          <h3>星上总线</h3>
-          <div class="chain" id="bus-chain">
-            <div class="chain-node" data-stage="payload"><i></i><b>载荷舱</b><span>PAYLOAD</span></div>
-            <div class="chain-line"></div>
-            <div class="chain-node" data-stage="comms"><i></i><b>通信舱</b><span>COMMS</span></div>
-            <div class="chain-line"></div>
-            <div class="chain-node" data-stage="adcs"><i></i><b>姿控舱</b><span>ADCS</span></div>
-          </div>
-          <div class="chain-tel">
-            <div><span>姿态</span><b id="bus-state">--</b></div>
-            <div><span>指向误差</span><b id="bus-point">--</b></div>
-            <div><span>链路余量</span><b id="bus-margin">--</b></div>
-            <div><span>反作用轮</span><b id="bus-wheel">--</b></div>
-            <div><span>带宽</span><b id="bus-bw">--</b></div>
-            <div><span>额外丢包</span><b id="bus-loss">--</b></div>
-          </div>
-          <div class="hint-line" id="bus-note">BUS TM --</div>
-        </div>
-      </section>
-
-      <section class="panel step-panel" id="capture-panel">
-        <div class="step-body">
-          <h3>控制权 <b class="cap-state" id="cap-state">NOMINAL</b><small id="cap-blue">BLUE --</small></h3>
-          <div class="chain-tel">
-            <div><span>可持续</span><b id="cap-sustain">--</b></div>
-            <div><span>排他</span><b id="cap-exclusive">--</b></div>
-            <div><span>后果</span><b id="cap-effect">--</b></div>
-          </div>
-          <div class="row" style="margin-top:10px">
-            <input id="cap-comms" placeholder="COMMS 凭据" autocomplete="off">
-            <input id="cap-adcs" placeholder="ADCS 口令" autocomplete="off">
-          </div>
-          <button id="btn-cap-claim" class="btn-primary" style="margin-top:10px;width:100%">宣告控制 →</button>
-          <div class="hint-line" id="cap-note">S=-- E=-- F=--</div>
-          <div class="chain-tel" style="margin-top:8px">
-            <div><span>保持</span><b id="cap-held">0s</b></div>
-            <div><span>积分</span><b id="cap-points">0</b></div>
-            <div><span>失守</span><b id="cap-lost">0</b></div>
-          </div>
-        </div>
-      </section>
-
-      <section class="panel step-panel" id="uplink-panel">
-        <div class="step-body">
-          <h3>上行</h3>
-          <div class="code-block" id="uplink-block">
-            <div class="code-bar"><span>TERMINAL</span><span class="code-actions"><button id="btn-copy-ncat" class="copy-btn" hidden>复制 ncat</button><button id="btn-copy-cmd" class="copy-btn">复制</button></span></div>
-            <code id="nc-command">无上行链路</code>
-          </div>
-          <div class="hint-line" id="link-note">UPLINK --</div>
-          <div class="console-hint" id="ncat-hint">Windows 没有 <b>nc</b>：点「复制 ncat」拿到参数相同的 <b>ncat</b> 命令。</div>
-        </div>
-      </section>
-
-      <section class="panel step-panel submit-panel">
-        <div class="step-body">
-          <h3>载荷舱接管凭证</h3>
-          <div class="submit-row">
-            <input id="flag-input" placeholder="SATCTF{...}" autocomplete="off">
-            <button id="btn-submit" class="btn-danger">提交</button>
-          </div>
-          <div class="console-hint">也可以在右侧 CONSOLE 输入 <b>CRED &lt;凭证&gt;</b>，效果相同。</div>
-          <div class="row" style="margin-top:10px">
-            <button id="btn-reset" class="btn-outline">重置本星</button>
-          </div>
-          <input id="team-token" class="token-input" readonly placeholder="TOKEN">
+      <div class="atk-globe-wrap" id="atk-globe-host"></div>
+      <div class="atk-warn" id="atk-warn" hidden></div>
+      <section class="panel atk-sat-panel">
+        <div class="panel-head"><h2 id="ak-title">卫星实时状态</h2><span class="live-tag" id="ak-state">--</span></div>
+        <div class="atk-sat-kv" id="ak-kv">
+          <div><span>节点</span><b id="ak-node">--</b></div>
+          <div><span>轨道</span><b id="ak-orbit">--</b></div>
+          <div><span>仰角</span><b id="ak-elev">--</b></div>
+          <div><span>斜距</span><b id="ak-range">--</b></div>
+          <div><span>单程时延</span><b id="ak-delay">--</b></div>
+          <div><span>多普勒</span><b id="ak-doppler">--</b></div>
+          <div><span>轨道高度</span><b id="ak-alt">--</b></div>
+          <div><span>姿态控制</span><b id="ak-attitude">--</b></div>
+          <div><span>指向误差</span><b id="ak-point">--</b></div>
+          <div><span>链路余量</span><b id="ak-margin">--</b></div>
+          <div><span>母线电压</span><b id="ak-power">--</b></div>
+          <div><span>载荷温度</span><b id="ak-temp">--</b></div>
         </div>
       </section>
     </div>
 
     <div class="attack-side">
-      <section class="panel terminal-panel">
-        <div class="panel-head"><h2>CONSOLE</h2><span class="live-tag">LIVE</span></div>
-        <div id="log"></div>
-        <div id="events" class="event-feed"></div>
-        <div class="console-input-row" id="console-input-row">
-          <span class="console-prompt">ORBIT&gt;</span>
-          <input id="console-input" placeholder="CRED &lt;载荷凭证&gt; · HELP 查看命令" autocomplete="off" spellcheck="false">
-          <button id="btn-console-send" class="btn-outline">执行</button>
+      <section class="panel atk-detail-panel cut-frame">
+        <div class="hd-head">
+          <span class="hd-kicker" id="ad-kicker">HACK-A-SAT 2020</span>
+          <h2 id="ad-name">--</h2>
+          <div class="hd-meta"><span id="ad-cat">--</span><span id="ad-diff">--</span><span id="ad-mode">--</span></div>
+          <div class="ad-node-line" id="ad-node">--</div>
         </div>
-      </section>
-
-      <section class="panel progress-panel">
-        <div class="panel-head"><h2>PROGRESS</h2><b class="progress-count" id="progress-count">0/0</b></div>
-        <div id="challenge-progress" class="progress-list"></div>
+        <div class="hd-body">
+          <div class="hd-block"><span class="hd-label">题面概述</span><p id="ad-desc">--</p></div>
+          <div class="hd-block"><span class="hd-label">解法提示</span><p id="ad-detail">--</p></div>
+          <div class="hd-block hd-slug"><span class="hd-label">官方内部代号</span><code id="ad-slug">--</code></div>
+          <div class="hd-play" id="ad-play" hidden>
+            <div class="hd-play-head"><span class="hd-label">开始做题</span><span class="hd-live" id="ad-live">● 已部署到本靶场</span></div>
+            <div class="hd-steps">
+              <div class="hd-step" id="ad-step-attach"><span>下载附件</span><a id="ad-attach" href="#" download>附件 ↓</a></div>
+              <div class="hd-step" id="ad-step-connect"><span>连接题目</span><code id="ad-connect">nc ...</code><button class="hd-copy" id="ad-copy" type="button">复制</button></div>
+              <div class="hd-step hd-step-first" id="ad-step-first"><span>连接后首行发送</span><code id="ad-firstline">TEAM ...</code></div>
+            </div>
+            <div class="hd-submit">
+              <input id="ad-flag" placeholder="SATCTF{...} 在题目输出/附件里拿到 flag" autocomplete="off" spellcheck="false">
+              <button id="ad-submit-btn" class="btn-primary" type="button">提交判分</button>
+            </div>
+            <div class="hd-verify" id="ad-verify">--</div>
+          </div>
+          <div class="hd-pending" id="ad-pending" hidden>
+            <span class="hd-pending-tag">待部署</span>
+            <span>这道题尚未部署到本靶场，当前仅展示题面。</span>
+          </div>
+        </div>
+        <div class="hd-foot">
+          <span>题面为中文概述，以官方仓库为准</span>
+          <a id="ad-repo" href="#" target="_blank" rel="noopener">查看官方仓库 ↗</a>
+        </div>
       </section>
     </div>
   </div>
@@ -642,6 +551,6 @@
   }
 }
 </script>
-<script type="module" src="/static/app.js?v=9i"></script>
+<script type="module" src="/static/app.js?v=9l"></script>
 </body>
 </html>
