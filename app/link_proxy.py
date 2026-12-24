@@ -162,6 +162,22 @@ class LinkProxy:
             await server.wait_closed()
         self.servers.clear()
 
+    async def close_port(self, port: int) -> None:
+        """关闭单个队伍的代理监听，释放端口给后续新队复用。
+
+        运维清理测试队伍时必须同步关掉旧的 asyncio server，否则
+        `start()` 会因为端口仍在 `servers` 中直接返回，新队伍连到
+        的仍是已被删除队伍的 handler（读不到 active_challenge）。
+        """
+        server = self.servers.pop(port, None)
+        if not server:
+            return
+        server.close()
+        try:
+            await server.wait_closed()
+        except Exception:
+            pass
+
     def _valid_checkpoint(self, team_id: int, slug: str) -> dict | None:
         cp = self.checkpoints.get(self._key(team_id, slug))
         if not cp:

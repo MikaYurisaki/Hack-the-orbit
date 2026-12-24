@@ -50,7 +50,7 @@ async def main():
             await ev("document.querySelector('.has-detail-close').click()")
             await asyncio.sleep(0.4)
 
-        check("版本 v=9o", "v=9o" in str(await ev("document.querySelector('script[type=module]').src")))
+        check("版本 v=9q", "v=9q" in str(await ev("document.querySelector('script[type=module]').src")))
         # 真实注册
         name = "hasui" + time.strftime("%H%M%S")
         await ev("document.getElementById('team-name').value='%s';document.getElementById('team-pass').value='test1234';document.getElementById('btn-register').click()" % name)

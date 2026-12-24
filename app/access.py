@@ -6,11 +6,10 @@
 
 规则（与服务端所有入口保持一致）：
   * 我方入口站 GS-01 开局即控：它当前直视的卫星可直接访问（不泄露其它站范围）。
+  * 敌方地面站（GS-02..GS-06）开局全部可见、可直接攻击，没有先后顺序；
+    攻破后它此刻直视的卫星全部解锁（"打穿地面站才拿得到直连范围"）。
   * 已攻破卫星 → 它在 ISL 图上直接相邻的下一跳卫星可访问；一次只放一跳，
     沿 1-3-5-7 链路时，打下 1 只能到 3，到不了 5/7。
-  * 已攻破敌方地面站（GS-02..GS-06）→ 它此刻直视的卫星全部可访问
-    （"打穿地面站才拿得到直连范围"）。
-  * 已攻破卫星 → 它此刻飞临的敌方地面站可访问（于是能继续打这个站，解锁该站视野）。
   * GS-01 是我方入口，不作为攻击目标；未攻破的敌方站不暴露 direct_range（null）。
 """
 
@@ -96,14 +95,11 @@ def evaluate(solved_sats, captured_gs, snapshot: dict) -> dict:
     for sid in solved_sats:
         accessible_sats |= set(adj.get(sid, set()))
 
-    # 可攻击的敌方地面站：已攻破的 + 有已攻破卫星正在其视野内的站。
-    # 我方入口站不列入攻击目标。
-    accessible_ground: set[str] = set(captured_gs)
-    for gid, visible in gs_vis.items():
-        if gid == own_gs:
-            continue
-        if solved_sats & set(visible):
-            accessible_ground.add(gid)
+    # 敌方地面站开局全部可攻击：想打哪个打哪个，不需要先打下飞临该站的卫星。
+    # 我方入口站 GS-01 不列入攻击目标。
+    accessible_ground: set[str] = {
+        g["id"] for g in config.GROUND_STATIONS if g["id"] != own_gs
+    }
 
     stations: list[dict] = []
     for gs in config.GROUND_STATIONS:
@@ -129,8 +125,7 @@ def evaluate(solved_sats, captured_gs, snapshot: dict) -> dict:
             "captured": captured,
             "accessible": is_own or gid in accessible_ground,
             # 我方入口站的范围天然可见（它就是我们的跳板）；敌方站未攻破不暴露 direct_range。
-            "direct_range": list(direct) if (is_own or gid in captured_gs) else None,
-            "direct_now": list(direct) if (is_own or gid in captured_gs) else None,
+            "direct_range": list(direct) if (is_own or gid in captured_gs) else None,            "direct_now": list(direct) if (is_own or gid in captured_gs) else None,
             "direct_count": len(direct) if (is_own or gid in captured_gs) else None,
             "solved": captured,
         })

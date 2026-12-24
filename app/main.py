@@ -484,8 +484,8 @@ def access_payload(team_id: int, gate: dict | None = None) -> dict:
     return {
         "enabled": config.ACCESS_GATE_ENABLED,
         "rule": "西安 GS-01 是我方入口站（开局即控，其直视卫星可直接攻击）；"
-                "已攻破卫星解锁其 ISL 相邻下一跳；已攻破卫星飞临的敌方地面站可被攻击；"
-                "攻破敌方地面站（GS-02..GS-06，配站控蓝军 IDS）解锁它当前直视卫星。",
+                "敌方地面站 GS-02..GS-06 开局全部可攻击，攻破后解锁它当前直视的卫星；"
+                "已攻破卫星解锁其 ISL 相邻下一跳。",
         "ground_stations": stations,
         "accessible_ground": gate["accessible_ground"],
         "accessible_satellites": gate["accessible_satellites"],
@@ -1909,8 +1909,8 @@ async def select_challenge(body: ChallengeIn):
     is_gs = gsmod.is_gs(slug)
 
     if config.ACCESS_GATE_ENABLED:
-        # 跳板门控：只能锁定此刻真的可访问的目标——已攻破卫星的 ISL 下一跳、
-        # 我方入口站/已攻破敌方站直视的卫星、已攻破卫星飞临的敌方站点。
+        # 跳板门控：地面站 GS-02..GS-06 开局全可打；卫星需在已解锁范围
+        # （我方入口站/已攻破敌方站直视、已攻破卫星的 ISL 下一跳）。
         # 我方入口站 GS-01 本身不是攻击目标。
         gate = access_gate(team["id"])
         if gsmod.is_own(slug):
@@ -1924,8 +1924,7 @@ async def select_challenge(body: ChallengeIn):
             return JSONResponse(
                 status_code=403,
                 content={"error": reason,
-                         "detail": "该目标尚未解锁：先攻破跳板链上的上一跳，或攻破其视野内的地面站"},
-            )
+                         "detail": "该目标尚未解锁：先攻破跳板链上的上一跳，或攻破其视野内的地面站"},            )
     elif slug != old_slug:
         # 门控关闭（兼容旧回归）：目标必须是已识别或直连可见的卫星。
         if is_gs:
@@ -2189,8 +2188,8 @@ async def cleanup_test_teams(request: Request):
     """运维：回收回归/体检产生的临时队伍，释放代理端口池。
 
     只接受回环调用（选手从公网进来会被拒），且只删带测试前缀的队伍，
-    admin 与正式演示账号不受影响。服务重启后旧监听不会自动关闭，
-    清理后需重启一次服务才能真正释放端口。
+    admin 与正式演示账号不受影响。删除后同步关闭对应代理监听，端口池
+    可立即复用，不再需要重启服务。
     """
     assert DB is not None
     client = request.client.host if request.client else ""
@@ -2198,11 +2197,12 @@ async def cleanup_test_teams(request: Request):
         return JSONResponse(status_code=403, content={"error": "ops only"})
     prefixes = ("preflight-", "regression", "auth-", "bus-chain-test", "contact-",
                 "satos-", "handover-test", "cap-", "blue-", "demo-walk-",
-                "ui-cap-", "diag-", "ui-", "gate-", "hasui", "deeplinkprobe",
-                "t19", "t20", "dbg", "gdbg", "uicheck", "bindtest_")
-    rows = DB.execute("SELECT id,name FROM teams").fetchall()
+                "ui-cap-", "diag-", "ui-", "gate-", "hasui", "gsui", "rdbg",
+                "deeplinkprobe", "t19", "t20", "dbg", "gdbg", "uicheck", "bindtest_")
+    rows = DB.execute("SELECT id,name,port FROM teams").fetchall()
     victims = [r["id"] for r in rows
                if any(r["name"].startswith(p) for p in prefixes)]
+    ports = {r["id"]: r["port"] for r in rows if r["id"] in victims}
     if victims:
         ph = ",".join("?" * len(victims))
         for table in ("submissions", "progress", "discovery",
@@ -2213,8 +2213,12 @@ async def cleanup_test_teams(request: Request):
         DB.commit()
         for tid in victims:
             gsblue.REGISTRY.drop_team(tid)
-    return {"ok": True, "removed": len(victims),
-            "restart_needed": bool(victims)}
+            if PROXY is not None:
+                PROXY.clear_checkpoint(tid)
+                port = ports.get(tid)
+                if port:
+                    await PROXY.close_port(port)
+    return {"ok": True, "removed": len(victims), "restart_needed": False}
 
 
 @app.get("/api/teacher/export.csv")

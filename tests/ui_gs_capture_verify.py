@@ -8,6 +8,7 @@ import asyncio
 import base64
 import json
 import os
+import re
 import tempfile
 import socket
 import sys
@@ -239,6 +240,76 @@ async def main():
             shot = await send("Page.captureScreenshot", {"format": "png"})
             with open(os.path.join(tempfile.gettempdir(), "ui_captured_sat.png"), "wb") as f:
                 f.write(base64.b64decode(shot["result"]["data"]))
+
+        def recv_until(sock, needle: bytes, timeout: float = 6.0) -> str:
+            sock.settimeout(timeout)
+            buf = b""
+            deadline = time.time() + timeout
+            while needle not in buf and time.time() < deadline:
+                try:
+                    chunk = sock.recv(4096)
+                except Exception:
+                    break
+                if not chunk:
+                    break
+                buf += chunk
+            return buf.decode("utf-8", "ignore")
+
+        # --- 5. 攻破敌方地面站 GS-02：站控台注入拿 flag → 判分 → 已攻破链路渲染 ---
+        swap = api("/api/challenge", {"token": token, "slug": "GS-02"})
+        check("敌方站 GS-02 开局即可锁定（200 ground）",
+              swap.get("active_challenge") == "GS-02" and swap.get("orbit") == "ground", swap)
+        sock = socket.create_connection((HOST, port), timeout=15)
+        banner_gs = recv_until(sock, b"> ", 8.0)
+        sock.sendall(b"TRACK $(cat /var/lib/antctrl/station.key) 10 20\n")
+        gs_out = recv_until(sock, b"> ", 8.0)
+        sock.close()
+        m = re.search(r"SATCTF\{[^}]+\}", gs_out)
+        gs_flag = m.group(0) if m else ""
+        check("站控台 operator 字段注入回显该站 flag", bool(gs_flag), (banner_gs[-120:], gs_out[-200:]))
+        res_gs = api("/api/submit", {"token": token, "flag": gs_flag, "challenge": "GS-02"})
+        check("提交 GS-02 flag 判分正确 +100", res_gs.get("correct") is True and res_gs.get("score") == 200, res_gs)
+        acc_gs = api("/api/access?token=" + urllib.parse.quote(token))
+        gs_row = next((g for g in acc_gs.get("ground_stations", []) if g["id"] == "GS-02"), {})
+        check("GS-02 标记 captured 且暴露 direct_range",
+              gs_row.get("captured") is True and isinstance(gs_row.get("direct_range"), list) and len(gs_row["direct_range"]) > 0,
+              gs_row)
+        range_n = len(gs_row.get("direct_range") or [])
+
+        saved["active_challenge"] = "GS-02"
+        saved["score"] = res_gs.get("score", 200)
+        await ev("localStorage.setItem('orbit-team', %s);" % json.dumps(json.dumps(saved)))
+        await send("Page.navigate", {"url": BASE + "/#bridge"})
+        await send("Page.bringToFront")
+        await asyncio.sleep(5.0)
+        await send("Page.bringToFront")
+        await asyncio.sleep(0.8)
+        links = await ev("window.__orbitGsLinks ? window.__orbitGsLinks() : null")
+        link_list = (links or {}).get("links") or []
+        check("已攻破 GS-02 与直连卫星画出链路（条数 = direct_range）",
+              len([l for l in link_list if l.get("gs") == "GS-02"]) == range_n,
+              (links, gs_row.get("direct_range")))
+        check("已攻破 GS 链路带双向流动光点（发送/收到包动画数据）",
+              (links or {}).get("captureFlows") == 2 * len(link_list) and (links or {}).get("dots", 0) > 0,
+              links)
+        hits_bridge = await ev("window.__orbitHits ? window.__orbitHits() : []")
+        gs_hits = [h["id"] for h in (hits_bridge or []) if str(h.get("id", "")).startswith("GS-")]
+        check("作战视图 3D 命中列表含地面站（可点选）", len(gs_hits) > 0, gs_hits)
+        rows = await ev("JSON.stringify([...document.querySelectorAll('#mp-gs-list .mp-gs-row')]"
+                        ".map((r) => ({id: r.dataset.gs, cls: r.className, txt: r.innerText})))")
+        rows = json.loads(rows) if rows else []
+        check("任务面板列出全部 6 站且敌方站均可攻击/已攻破",
+              len(rows) == 6 and all(("open" in r["cls"] or "captured" in r["cls"] or "own" in r["cls"])
+                                     for r in rows), rows)
+        open_n = len([r for r in rows if "open" in r["cls"] or "captured" in r["cls"]])
+        check("开局起 5 个敌方站都不再是未解锁状态", open_n >= 5, open_n)
+        await send("Page.navigate", {"url": BASE + "/#welcome"})
+        await send("Page.bringToFront")
+        await asyncio.sleep(4.0)
+        links_w = await ev("window.__orbitGsLinks ? window.__orbitGsLinks() : null")
+        check("概览视图同样显示已攻破 GS 链路+流动光点",
+              len([l for l in ((links_w or {}).get("links") or []) if l.get("gs") == "GS-02"]) == range_n
+              and (links_w or {}).get("captureFlows", 0) > 0, links_w)
 
         # 无 JS 异常由页面错误日志粗检（对照 ui_verify 的做法，这里直接读 window 状态）
         await send("Page.close")

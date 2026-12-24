@@ -3,7 +3,7 @@
 规则（服务端 /api/access 为唯一真值）：
   * GS-01 是我方入口站：不需要攻击、不判分、没有 flag；开局即控，其当前直视的
     卫星直接可访问，direct_range 天然可见。
-  * 敌方站 GS-02..GS-06：未攻破不暴露 direct_range；已攻破卫星飞临的敌方站可访问；
+  * 敌方站 GS-02..GS-06：开局全部可见、可攻击，不分先后，未攻破不暴露 direct_range；
     攻破后解锁其当前直视卫星。敌方站控制台后有站控蓝军 IDS（见 tests/gsblue_test.py）。
   * 已攻破卫星 → ISL 直接相邻的下一跳可访问（一次只放一跳）。
   * 不可访问的目标：/api/challenge、/api/probe 均 403。
@@ -121,12 +121,12 @@ def unit_gate_rules() -> None:
     }
     g0 = accessmod.evaluate(set(), set(), snap)
     st0 = {g["id"]: g for g in g0["ground_stations"]}
-    check("[单测] 开局无敌方地面站可攻击（GS-01 是入口站）",
-          g0["accessible_ground"] == [], g0["accessible_ground"])
-    check("[单测] GS-01 own/captured/accessible，敌方站均未解锁",
+    check("[单测] 开局敌方地面站全部可攻击（不按顺序）",
+          g0["accessible_ground"] == sorted(ENEMY_GS), g0["accessible_ground"])
+    check("[单测] GS-01 own/captured，五个敌方站 accessible 且未攻破",
           st0["GS-01"]["own"] is True and st0["GS-01"]["captured"] is True
           and st0["GS-01"]["accessible"] is True and st0["GS-01"]["attackable"] is False
-          and all(not st0[g]["captured"] and not st0[g]["accessible"] and st0[g]["attackable"]
+          and all(not st0[g]["captured"] and st0[g]["accessible"] and st0[g]["attackable"]
                   for g in ENEMY_GS), st0["GS-01"])
     check("[单测] GS-01 入口站直连范围天然可见，敌方站 direct_range 为 null",
           st0["GS-01"]["direct_range"] == g0["gs_visible"]["GS-01"]
@@ -143,9 +143,9 @@ def unit_gate_rules() -> None:
     check("[单测] 3 号星被攻破 → 可访问 5 号（以及上一跳 1 号），7 号仍不可达",
           g3h["accessible_satellites"] == ["S1", "S3", "S5"], g3h["accessible_satellites"])
 
-    # 已攻破卫星 S3 在其视野内（GS-02）→ GS-02 可被攻击，但 direct_range 仍为 null。
+    # 敌方站始终可访问，但未攻破前 direct_range 仍为 null（不泄露其直视清单）。
     st3 = {g["id"]: g for g in g3h["ground_stations"]}
-    check("[单测] 已攻破卫星视野内的敌方站可访问，且 direct_range 仍为 null",
+    check("[单测] 未攻破敌方站可攻击但 direct_range 仍为 null",
           "GS-02" in g3h["accessible_ground"] and st3["GS-02"]["direct_range"] is None,
           (g3h["accessible_ground"], st3["GS-02"]["direct_range"]))
 
@@ -205,17 +205,17 @@ def main() -> int:
           gs01["own"] is True and gs01["accessible"] is True and gs01["attackable"] is False, gs01)
     check("GS-01 direct_range 开局非 null 且等于其直视范围",
           isinstance(gs01["direct_range"], list) and len(gs01["direct_range"]) >= 0, gs01["direct_range"])
-    check("开局没有敌方地面站可攻击", acc["accessible_ground"] == [], acc["accessible_ground"])
+    check("开局敌方地面站全部可攻击", acc["accessible_ground"] == sorted(ENEMY_GS), acc["accessible_ground"])
     check("敌方站开局 direct_range 均为 null 且标记为 attackable",
           all(g["direct_range"] is None and g["attackable"] is True
               for g in acc["ground_stations"] if g["id"] in ENEMY_GS))
     check("开局可访问卫星 = GS-01 直视范围",
           set(acc["accessible_satellites"]) == set(gs01["direct_range"]),
           (acc["accessible_satellites"], gs01["direct_range"]))
-    check("targets 只含可攻击目标，不含入口站 GS-01 / 未解锁敌方站",
-          all(t["slug"] in acc["accessible_satellites"] and t["slug"] in CHALLENGE_SATS
-              for t in acc["targets"]) and bool(acc["targets"]),
-          [t["slug"] for t in acc["targets"]])
+    slugs = [t["slug"] for t in acc["targets"]]
+    check("targets = 开局可攻击敌方站 + 已解锁卫星，不含入口站 GS-01",
+          all(s in acc["accessible_satellites"] or s in ENEMY_GS for s in slugs)
+          and all(g in slugs for g in ENEMY_GS) and "GS-01" not in slugs, slugs)
     check("counts：5 个敌方站、6 站总数",
           acc["counts"]["ground_stations"] == 5 and acc["counts"]["ground_total"] == 6, acc["counts"])
 
@@ -239,8 +239,8 @@ def main() -> int:
           st == 403 and r.get("error") == "satellite_not_accessible", (st, r))
     other_gs = ENEMY_GS[0]
     st, r = api("/api/challenge", {"token": token, "slug": other_gs})
-    check("未解锁敌方站不能锁定 (403 ground_station_not_accessible)",
-          st == 403 and r.get("error") == "ground_station_not_accessible", (st, r))
+    check("敌方站开局即可直接锁定 (200 ground)",
+          st == 200 and r.get("orbit") == "ground" and r.get("active_challenge") == other_gs, (st, r))
 
     # 可访问的入口站直视星：锁定 / 探测都放行；探针回传不越权。
     acc_sats = [s for s in acc["accessible_satellites"] if s in CHALLENGE_SATS]
@@ -294,12 +294,12 @@ def main() -> int:
               all(g["direct_range"] is None for g in acc2["ground_stations"]
                   if g["id"] in ENEMY_GS and not g["captured"]))
 
-        # 敌方站控制台流程（若这颗星当前飞临某个敌方站）
+        # 敌方站控制台流程（开局即可打任意敌方站，与卫星是否飞临无关）
         new_gs = [g for g in acc2["accessible_ground"] if g in ENEMY_GS]
         if new_gs:
             gid = new_gs[0]
             st, r = api("/api/challenge", {"token": token, "slug": gid})
-            check(f"攻破 {solved_one} 后其视野内敌方站 {gid} 可锁定",
+            check(f"敌方站 {gid} 开局即可锁定 (200 ground)",
                   st == 200 and r.get("orbit") == "ground", (st, r))
             sock = socket.create_connection((HOST, port), timeout=10)
             hello_raw = read_until(sock, "\n")

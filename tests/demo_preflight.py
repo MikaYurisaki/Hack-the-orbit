@@ -60,8 +60,8 @@ def main() -> None:
         check(False, "服务健康", str(exc))
         return
     check(h.get("ok"), "服务健康")
-    check(h.get("satellites") == {"leo": 16, "meo": 6, "geo": 5},
-          "三轨道 27 星", str(h.get("satellites")))
+    check(h.get("satellites") == {"leo": 10, "meo": 10, "geo": 7},
+          "三轨道 27 星（LEO 10 / MEO 10 / GEO 7）", str(h.get("satellites")))
     check(h.get("challenges") == 8, "8 类星上载荷", str(h.get("challenges")))
 
     # 2. 磁盘水位：这是同机邻居日志暴涨时最先崩的地方
@@ -126,6 +126,18 @@ def main() -> None:
         # 体检不能留垃圾：清掉自建的临时队，避免把 21 个端口池占满。
         try:
             api("/api/ops/cleanup-test-teams", {})
+            if port:
+                # 清理必须同步关掉旧监听，否则复用端口的新队伍会连到已删队伍的 handler。
+                closed, last_err = False, ""
+                for _ in range(5):
+                    try:
+                        with socket.create_connection((HOST, port), timeout=1):
+                            __import__("time").sleep(0.3)
+                    except OSError as exc:
+                        closed, last_err = True, str(exc)
+                        break
+                check(closed, "清理临时队后代理端口已释放（无需重启）",
+                      last_err or f"{HOST}:{port} still accepting")
         except Exception:
             pass  # 从公网调会被拒绝（仅回环），不影响体检结论
     except Exception as exc:

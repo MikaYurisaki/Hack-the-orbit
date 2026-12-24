@@ -13,7 +13,7 @@ GS_LON_DEG = 108.9398
 
 # 地面站：全球分布 6 个站。西安 GS-01 是红方自己的入口站（不需要攻击，
 # 开局即控，它当前直视的卫星就是第一批可攻击目标）；GS-02..GS-06 是敌方站，
-# 各有站控蓝军（IDS/封禁），需要先打下飞临该站的卫星才能把它列为攻击目标。
+# 各有站控蓝军（IDS/封禁），开局全部可见、可攻击，攻破后解锁该站直视的卫星。
 # 注意：GS_LAT_DEG/GS_LON_DEG 仍被轨道引擎当作"默认主场"（西安），保留兼容。
 PRIMARY_GS = "GS-01"
 GROUND_STATIONS = (
@@ -69,48 +69,46 @@ CHALLENGE_SATELLITE_IDS = tuple(CHALLENGE_SATELLITES)
 
 # HaaS 2020 真题 → 物理节点绑定（按题目类型归位，不划分星上舱位；舱位留给硬件端）。
 #   * 新兵营 3 题放 GEO：对西安恒定可见，不用死等过境窗口；
-#   * 地面段 5 题对应 5 个敌方地面站 GS-02..GS-06（rbs_m2/vaxthesat 待部署）；
-#   * 其余 21 道已上线题一星一题，覆盖全部 24 颗星（LEO 14 + MEO 5 + GEO 5）。
+#   * 地面段 5 题对应 5 个敌方地面站 GS-02..GS-06（开局全部可攻击）；
+#   * 重分析/长会话题放 GEO + MEO（可见窗口长），短平快交互题放 LEO；
+#   * 27 道已映射卫星题：LEO 10 + MEO 10 + GEO 7。
 HAS_NODE_MAP: dict[str, str] = {
     # 新兵训练营 → GEO 恒定可见
     "basic-file": "G01",
     "basic-service": "G02",
     "basic-handoff": "G03",
-    # 地面段 → 敌方地面站
+    # 地面段 → 敌方地面站（全部开局可打，不按顺序）
     "antenna": "GS-02",
     "verizon": "GS-03",
     "goose": "GS-04",
     "rbs_m2": "GS-05",
     "vaxthesat": "GS-06",
-    # 天文 · 天体 · 轨道 → MEO（可见窗口长）+ L01-01
+    # 长会话 / 重分析 → GEO（G06/G07）+ MEO（可见窗口长）
+    "monroe": "G06",
+    "nena": "G07",
+    "jackson": "G04",
+    "mission": "G05",
     "beckley": "M01-01",
     "attitude": "M01-02",
     "centroids": "M01-03",
-    "filter": "M02-01",
-    "spacebook": "M02-02",
-    "myspace": "L01-01",
-    # 卫星平台 → LEO
-    "bus": "L01-02",
-    "patch": "L01-03",
-    "sparc1": "L01-04",
-    "sparc2": "L01-05",
-    "chagford": "L01-06",
-    # 通信系统 → LEO
-    "phasor": "L01-07",
-    "nena": "L01-08",
+    "filter": "M01-04",
+    "spacebook": "M01-05",
+    "myspace": "M02-01",
+    "major_tom": "M02-02",
+    "chagford": "M02-03",
+    "sparc2": "M02-04",
+    "rogue": "M02-05",
+    # 短平快交互题 → LEO（10 颗）
+    "bus": "L01-01",
+    "patch": "L01-02",
+    "sparc1": "L01-03",
+    "phasor": "L01-04",
+    "phasor2": "L01-05",
     "modem": "L02-01",
-    "phasor2": "L02-02",
-    "major_tom": "L02-03",
-    # 载荷模块 → LEO（L02-05 为硬件接口星）
-    "leaky": "L02-04",
-    "rfmagic": "L02-05",
-    "monroe": "L02-08",
-    # 综合杂项 → GEO + LEO + MEO
-    "jackson": "G04",
-    "mission": "G05",
-    "tweet": "L02-06",
-    "rogue": "L02-07",
-    "apollo_gcm": "M02-03",
+    "leaky": "L02-02",
+    "rfmagic": "L02-03",
+    "tweet": "L02-04",
+    "apollo_gcm": "L02-05",
 }
 HAS_GROUND_SLUGS = tuple(s for s, n in HAS_NODE_MAP.items() if n.startswith("GS-"))
 
@@ -273,20 +271,20 @@ FAMILY_COLORS = {
 # 三个轨道都拥有多颗卫星，且每颗卫星对应一个独立靶场题实例。
 ORBIT_DEFS: dict[str, dict] = {
     "leo": {
-        "label": "LEO · 低轨通信星座 2×8",
+        "label": "LEO · 低轨通信星座 2×5",
         "short": "LEO",
         "mode": "sgp4",
         "min_elev_deg": 10.0,
         "loss_floor": 0.01,
         "loss_slope": 0.08,
         "color": "#2f8f6b",
-        "note": "真实 TLE 驱动，16 颗星 / 2 个轨道面，过境只有几分钟，LOS 后必须等待下一圈。",
+        "note": "真实 TLE 驱动，10 颗星 / 2 个轨道面，过境只有几分钟，LOS 后必须等待下一圈。",
         "constellation": {
             "planes": 2,
-            "sats_per_plane": [8, 8],
+            "sats_per_plane": [5, 5],
             "raan_step_deg": 60.0,
             "family_cycle": ["ground-station", "ccsds-overflow", "weak-prng", "isl-route", "nav-spoof"],
-            # 8 星一面的相位间隔 45°，相邻星弦长约 5300-5900 km，
+            # 5 星一面的相位间隔 72°，相邻星弦长约 8100 km，
             # 因此激光链路距离上限 9500 km，环内依然连通。
             "isl_max_range_km": 9500.0,
             "isl_processing_ms": 0.35,
@@ -294,7 +292,7 @@ ORBIT_DEFS: dict[str, dict] = {
         },
     },
     "meo": {
-        "label": "MEO · 导航星座 2×3",
+        "label": "MEO · 导航星座 2×5",
         "short": "MEO",
         "mode": "circular",
         "alt_km": 20200.0,
@@ -306,12 +304,12 @@ ORBIT_DEFS: dict[str, dict] = {
         "loss_floor": 0.005,
         "loss_slope": 0.03,
         "color": "#7a5cc4",
-        "note": "典型导航星座高度，6 颗星分两轨道面，约 12 小时一圈，可见窗口长，传播时延明显高于 LEO。",
+        "note": "典型导航星座高度，10 颗星分两轨道面，约 12 小时一圈，可见窗口长，传播时延明显高于 LEO。",
         "constellation": {
             "planes": 2,
-            "sats_per_plane": [3, 3],
+            "sats_per_plane": [5, 5],
             "raan_step_deg": 90.0,
-            "phase_step_deg": 120.0,
+            "phase_step_deg": 72.0,
             "family_cycle": ["nav-spoof", "weak-prng", "isl-route", "ccsds-overflow", "ground-station"],
             "isl_max_range_km": 46000.0,
             "isl_processing_ms": 0.8,
@@ -319,7 +317,7 @@ ORBIT_DEFS: dict[str, dict] = {
         },
     },
     "geo": {
-        "label": "GEO · 中继星座 5 星",
+        "label": "GEO · 中继星座 7 星",
         "short": "GEO",
         "mode": "fixed_longitude",
         "alt_km": 35786.0,
@@ -327,7 +325,7 @@ ORBIT_DEFS: dict[str, dict] = {
         "loss_floor": 0.002,
         "loss_slope": 0.01,
         "color": "#c47a1e",
-        "note": "4 颗不同经度的中继星，对西安近乎恒定可见，单程传播时延约 120ms，与 LEO 的切换体验完全不同。",
+        "note": "4 颗主经度中继星 + 3 颗附加中继星，对西安近乎恒定可见，单程传播时延约 120ms，与 LEO 的切换体验完全不同。",
         "constellation": {
             "longitudes_deg": [75.0, 105.0, 135.0, 165.0],
             "family_cycle": ["nav-spoof", "ground-station", "ccsds-overflow", "weak-prng"],
@@ -336,6 +334,8 @@ ORBIT_DEFS: dict[str, dict] = {
             # LEO 一次过境只有几分钟，SSH 里连信息收集都做不完。
             "extra_sats": [
                 {"id": "G05", "label": "RELAY-05", "lon_deg": 85.0, "family": "ground-ops"},
+                {"id": "G06", "label": "RELAY-06", "lon_deg": 55.0, "family": "relay"},
+                {"id": "G07", "label": "RELAY-07", "lon_deg": 145.0, "family": "relay"},
             ],
             "isl_max_range_km": 85000.0,
             "isl_processing_ms": 1.2,

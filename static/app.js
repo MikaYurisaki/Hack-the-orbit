@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from '/static/vendor/OrbitControls.js';
-import { HAS_CATEGORIES, HAS_TOTAL, HAS_REPO } from '/static/has2020.js?v=9o';
+import { HAS_CATEGORIES, HAS_TOTAL, HAS_REPO } from '/static/has2020.js?v=9q';
 
 const EARTH_RADIUS_KM = 6378.137;
 const GS_LAT = 34.3416 * Math.PI / 180;
@@ -290,7 +290,6 @@ function renderHasBoard() {
         <div class="has-cat-tag">${escapeHtml(cat.tag)}</div>
         <div class="has-cat-count">${cat.challenges.length} CHAL</div>
       </div>
-      <p class="has-cat-desc">${escapeHtml(cat.desc)}</p>
       <div class="has-cards">
         ${cat.challenges.map((c, idx) => `
           <button class="has-card cut-frame" data-cat="${ci}" data-idx="${idx}" data-slug="${escapeHtml(c.slug)}" data-state="" type="button">
@@ -322,7 +321,6 @@ function renderHasBoard() {
             </span>
             <span class="hc-deploy ${c.deployed ? "ready" : "pending"}">${c.deployed ? "● 可做题" : "○ 待部署"}</span>
             <div class="hc-name">${escapeHtml(c.name)}</div>
-            <div class="hc-slug">${escapeHtml(c.slug)}</div>
             <div class="hc-node" id="hc-node-${escapeHtml(c.slug)}">
               <span class="hc-node-id">--</span><span class="hc-node-label">绑定节点加载中</span>
               <span class="hc-state out">--</span>
@@ -343,7 +341,7 @@ function renderHasBoard() {
       const item = hasNodeOf(btn.dataset.slug);
       // 不可达节点只给回执，不打开详情/做题区
       if (item && item.state === "OUT") {
-        toast(`目标 ${item.node} 当前不在通信范围，等待过境或先攻破前置节点`, "warn");
+        toast(`目标 ${item.node} 不在通信范围`, "warn");
         return;
       }
       const cat = HAS_CATEGORIES[Number(btn.dataset.cat)];
@@ -509,6 +507,9 @@ function renderAttackView() {
       $("ct-sub").textContent = node.node_kind === "ground_station" ? "地面站未解锁" : "AOS 倒计时";
       timer.classList.add("is-down"); timer.classList.remove("is-warn");
       if (linkEl) linkEl.textContent = "LINK DOWN";
+    } else if (node && node.state === "SOLVED") {
+      timer.hidden = true;
+      if (linkEl) linkEl.textContent = node.node_kind === "ground_station" ? "GROUND LINK" : "LINK UP";
     } else {
       timer.hidden = true;
       if (linkEl) linkEl.textContent = "LINK --";
@@ -520,13 +521,12 @@ function renderAttackView() {
   if (warn) {
     if (node && node.state === "RELAY") {
       warn.hidden = false; warn.classList.remove("is-out");
-      warn.innerHTML = `⚠ <b>非直连目标</b>：${escapeHtml(node.node)} 当前不在直连窗口，需经 <b>${node.hops ?? "?"} 跳星间中继</b>转发；`
-        + `直连 AOS 还有 ${node.aos_in_sec == null ? "下一轮过境" : fmtSeconds(node.aos_in_sec)}，链路延迟与丢包会明显上升。`;
+      warn.innerHTML = `⚠ <b>${escapeHtml(node.node)} 非直连</b> · ${node.hops ?? "?"} 跳中继`
+        + (node.aos_in_sec == null ? "" : ` · 直连 AOS ${fmtSeconds(node.aos_in_sec)}`);
     } else if (node && node.state === "OUT") {
       warn.hidden = false; warn.classList.add("is-out");
-      warn.innerHTML = `⛔ <b>无法访问</b>：${escapeHtml(node.node)}（${escapeHtml(node.node_label || "")}）`
-        + (node.node_kind === "ground_station"
-          ? " 尚未解锁，先攻破飞临该站的卫星。" : " 不在通信范围内，等待过境或先攻破前置节点。");
+      warn.innerHTML = `⛔ <b>${escapeHtml(node.node)} 不在通信范围</b>`
+        + (node.node_kind === "ground_station" ? " · 先攻破该地面站" : " · 等待过境或先攻破上一跳");
     } else {
       warn.hidden = true;
     }
@@ -543,9 +543,8 @@ function renderAttackView() {
   set("ad-cat", cat.en);
   set("ad-diff", `难度 ${ch.diff}/5`);
   set("ad-mode", MODE_LABEL[ch.mode] || ch.mode);
-  set("ad-node", node ? `绑定节点 ${node.node} · ${node.node_label || ""} · ${STATE_LABEL[node.state] || node.state}` : "--");
+  set("ad-node", node ? `${node.node} · ${node.node_label || ""} · ${STATE_LABEL[node.state] || node.state}` : "--");
   set("ad-desc", ch.desc);
-  set("ad-detail", ch.detail);
   set("ad-slug", ch.slug);
   const repo = $("ad-repo"); if (repo) repo.href = HAS_REPO;
   const play = $("ad-play"), pending = $("ad-pending");
@@ -591,9 +590,8 @@ async function attackOpenChallenge(ch, node) {
     const btn = $("ad-submit-btn");
     if (btn) btn.onclick = () => attackSubmitFlag(ch);
     if (verify) verify.textContent = (node ? `节点 ${node.node} · ` : "")
-      + (info.solved ? "✅ 这道题你已经解出（仍可重新作答）。"
-        : isNc ? "已开题：连上后先发首行 TEAM，再按题面交互；flag 会打印在题目输出里。"
-          : "已开题：下载附件并分析，找出 flag 后提交。");
+      + (info.solved ? "已解出"
+        : isNc ? "已开题 · 先发 TEAM 首行，flag 在输出里" : "已开题 · flag 在附件里");
   } catch (e) {
     if (verify) verify.textContent = `开题失败：${e.message}`;
   }
@@ -608,8 +606,8 @@ async function attackSubmitFlag(ch) {
     const res = await api("/api/has/submit", {
       method: "POST", body: JSON.stringify({ token: team.token, flag, slug: ch.slug }),
     });
-    if (verify) verify.textContent = res.ok ? "✅ 正确！节点已攻破，视野与下一跳已同步解锁。" : "✗ 不正确，再检查一下解法。";
-    if (res.ok) { toast("节点攻破 +1，星图已同步", "ok"); if (input) input.value = ""; }
+    if (verify) verify.textContent = res.ok ? "✓ 正确 · 节点已攻破，视野与下一跳已解锁" : "✗ flag 不正确";
+    if (res.ok) { toast("节点已攻破", "ok"); if (input) input.value = ""; }
     await refreshHasNodes();
     if (typeof refreshState === "function") refreshState();
   } catch (e) {
@@ -635,31 +633,28 @@ function openHasDetail(cat, ch) {
           <div class="hd-meta"><span id="hd-cat">--</span><span id="hd-diff">--</span><span id="hd-mode">--</span></div>
         </div>
         <div class="hd-body">
-          <div class="hd-block"><span class="hd-label">题面概述</span><p id="hd-desc">--</p></div>
-          <div class="hd-block"><span class="hd-label">解法提示</span><p id="hd-detail">--</p></div>
-          <div class="hd-block hd-slug"><span class="hd-label">官方内部代号</span><code id="hd-slug">--</code></div>
+          <p class="hd-desc" id="hd-desc">--</p>
           <div class="hd-play" id="hd-play" hidden>
-            <div class="hd-play-head"><span class="hd-label">开始做题</span><span class="hd-live" id="hd-live">● 已部署到本靶场</span></div>
             <div class="hd-steps">
-              <div class="hd-step" id="hd-step-attach"><span>下载附件</span><a id="hd-attach" href="#" download>附件 ↓</a></div>
-              <div class="hd-step" id="hd-step-connect"><span>连接题目</span><code id="hd-connect">nc ...</code><button class="hd-copy" id="hd-copy" type="button">复制</button></div>
-              <div class="hd-step hd-step-first" id="hd-step-first"><span>连接后首行发送</span><code id="hd-firstline">TEAM ...</code></div>
+              <div class="hd-step" id="hd-step-attach"><span>附件</span><a id="hd-attach" href="#" download>下载 ↓</a></div>
+              <div class="hd-step" id="hd-step-connect"><span>连接</span><code id="hd-connect">nc ...</code><button class="hd-copy" id="hd-copy" type="button">复制</button></div>
+              <div class="hd-step hd-step-first" id="hd-step-first"><span>首行</span><code id="hd-firstline">TEAM ...</code></div>
             </div>
             <div class="hd-submit">
-              <input id="hd-flag" placeholder="SATCTF{...} 在题目输出/附件里拿到 flag" autocomplete="off" spellcheck="false">
-              <button id="hd-submit-btn" class="btn-primary" type="button">提交判分</button>
+              <input id="hd-flag" placeholder="SATCTF{...}" autocomplete="off" spellcheck="false">
+              <button id="hd-submit-btn" class="btn-primary" type="button">提交</button>
             </div>
             <button id="hd-enter" class="btn-outline" type="button" style="margin-top:10px;width:100%">进入攻击终端 →</button>
             <div class="hd-verify" id="hd-verify">--</div>
           </div>
           <div class="hd-pending" id="hd-pending" hidden>
             <span class="hd-pending-tag">待部署</span>
-            <span>这道题尚未部署到本靶场，当前仅展示题面。已上线题目：<b id="hd-deployed-list">--</b>。</span>
+            <span>该题尚未部署。已上线：<b id="hd-deployed-list">--</b></span>
           </div>
         </div>
         <div class="hd-foot">
-          <span>题面为中文概述，以官方仓库为准</span>
-          <a id="hd-repo" href="${HAS_REPO}" target="_blank" rel="noopener">查看官方仓库 ↗</a>
+          <code id="hd-slug" class="hd-slug-inline">--</code>
+          <a id="hd-repo" href="${HAS_REPO}" target="_blank" rel="noopener">题目来源 ↗</a>
         </div>
       </div>`;
     document.body.appendChild(box);
@@ -673,7 +668,6 @@ function openHasDetail(cat, ch) {
   $("hd-diff").textContent = `难度 ${ch.diff}/5`;
   $("hd-mode").textContent = MODE_LABEL[ch.mode] || ch.mode;
   $("hd-desc").textContent = ch.desc;
-  $("hd-detail").textContent = ch.detail;
   $("hd-slug").textContent = ch.slug;
   $("hd-repo").href = HAS_REPO;
 
@@ -698,7 +692,7 @@ function openHasDetail(cat, ch) {
     $("hd-submit-btn").onclick = () => hasSubmitFlag(ch);
     $("hd-enter").onclick = () => {
       const item = hasNodeOf(ch.slug);
-      if (item && item.state === "OUT") { toast("目标当前不在通信范围，等待过境或先攻破前置节点", "warn"); return; }
+      if (item && item.state === "OUT") { toast("目标不在通信范围", "warn"); return; }
       if (item) selectedSlug = item.node;
       closeHasDetail();
       setView("attack");
@@ -707,7 +701,7 @@ function openHasDetail(cat, ch) {
       const t = $("hd-connect").textContent;
       const first = $("hd-firstline").textContent;
       copyText(`${t}\n${first}`);
-      toast("已复制连接命令（含首行）", "ok");
+      toast("已复制连接命令", "ok");
     };
     hasOpenChallenge(ch);
   }
@@ -728,14 +722,13 @@ function copyText(text) {
 
 async function hasOpenChallenge(ch) {
   if (!team) {
-    $("hd-verify").textContent = "请先在任务首页建立身份。";
+    $("hd-verify").textContent = "请先在任务首页建立身份";
     ["hd-step-attach", "hd-step-connect", "hd-step-first"].forEach((id) => { $(id).hidden = true; });
     return;
   }
   const node = hasNodeOf(ch.slug);
   if (node && node.state === "OUT") {
-    $("hd-verify").textContent = `⚠ 目标 ${node.node}（${node.node_label || ""}）当前不在通信范围：`
-      + (node.node_kind === "ground_station" ? "先打下飞临该站的卫星解锁视野。" : "等待过境窗口或先攻破前置节点。");
+    $("hd-verify").textContent = `${node.node} 不在通信范围 · 等待过境或先攻破上一跳`;
     ["hd-step-attach", "hd-step-connect", "hd-step-first"].forEach((id) => { $(id).hidden = true; });
     return;
   }
@@ -758,14 +751,8 @@ async function hasOpenChallenge(ch) {
       $("hd-connect").textContent = info.connect_command || `nc ${location.hostname} ${info.port}`;
       $("hd-firstline").textContent = info.first_line || `TEAM ${team.token}`;
     }
-    const prefix = info.node ? `节点 ${info.node}${info.node_label ? " · " + info.node_label : ""}　` : "";
-    $("hd-verify").textContent = prefix + (info.solved
-      ? "✅ 这道题你已经解出（仍可重新作答）。"
-      : info.slug === "basic-handoff"
-        ? "已开题：连上后先发首行 TEAM，按它给出的 http 地址用浏览器打开页面，在页面里拿 flag。"
-        : isNc
-          ? "已开题：连上后先发首行 TEAM，再按题面交互；flag 会打印在题目输出里。"
-          : "已开题：下载附件并分析，找出 flag 后提交。");
+    $("hd-verify").textContent = info.solved ? "已开题 · 已解出"
+      : isNc ? "已开题 · 先发首行 TEAM" : "已开题 · flag 在附件里";
   } catch (e) {
     $("hd-verify").textContent = `开题失败：${e.message}`;
   }
@@ -773,7 +760,7 @@ async function hasOpenChallenge(ch) {
 
 async function hasSubmitFlag(ch) {
   const flag = ($("hd-flag").value || "").trim();
-  if (!flag) { toast("先填入 flag", "warn"); return; }
+  if (!flag) { toast("先填 flag", "warn"); return; }
   if (!team) { toast("请先建立身份", "warn"); return; }
   try {
     const res = await api("/api/has/submit", {
@@ -781,11 +768,11 @@ async function hasSubmitFlag(ch) {
       body: JSON.stringify({ token: team.token, flag, slug: ch.slug }),
     });
     if (res.ok) {
-      $("hd-verify").textContent = "✅ 正确！这道题已解出。";
-      toast("HAS 真题解出 +1", "ok");
+      $("hd-verify").textContent = "✓ 正确 · 已解出";
+      toast("已解出", "ok");
       if (typeof refreshState === "function") refreshState();
     } else {
-      $("hd-verify").textContent = "✗ 不正确，再检查一下解法。";
+      $("hd-verify").textContent = "✗ flag 不正确";
       toast("flag 不正确", "warn");
     }
   } catch (e) {
@@ -818,7 +805,7 @@ function setView(name) {
   if (name === "attack" && !selectedSlug) {
     name = "has";
     if (!pendingDeepAttack && document.body.dataset.view !== "has") {
-      toast("未锁定目标：先在真题靶场或指挥中心点选一颗卫星", "warn");
+      toast("先锁定目标", "warn");
     }
   }
   // 虚拟端已收敛为 CTF 靶场：无线对抗 / 网络攻防两个视图退役，
@@ -1047,12 +1034,14 @@ bridgeGroup.add(bridgeDownFlow);
 const netGroup = new THREE.Group();
 const BACKBONE_SEG = 10;
 const BACKBONE_MAX_ISL = 96;
-const BACKBONE_MAX_GS = 32;
-const BACKBONE_MAX_DOTS = 160;
+const BACKBONE_MAX_GS = 128;
+const BACKBONE_MAX_DOTS = 560;
 let backboneIslLine = null;
 let backboneGsLine = null;
 let backboneDots = null;
 let backboneFlows = [];
+let capturedGsLinks = [];
+let capturedFlows = 0;
 const gsScenePosCache = new Map();
 
 function backboneGsPos(gid) {
@@ -1106,10 +1095,13 @@ function drawBackboneNetwork(satPos) {
   const bb = backboneData;
   const links = (bb && bb.enabled !== false && Array.isArray(bb.isl_links)) ? bb.isl_links : [];
   const downs = (bb && Array.isArray(bb.downlinks)) ? bb.downlinks : [];
-  if (!links.length && !downs.length) {
+  const capGsList = (accessInfo && Array.isArray(accessInfo.ground_stations))
+    ? accessInfo.ground_stations.filter((g) => g && g.captured && !g.own) : [];
+  if (!links.length && !downs.length && !capGsList.length) {
     backboneIslLine.visible = false;
     backboneGsLine.visible = false;
     backboneDots.visible = false;
+    capturedGsLinks = [];
     return;
   }
   const get = (id) => (satPos instanceof Map ? satPos.get(id) : satPos[id]);
@@ -1162,6 +1154,40 @@ function drawBackboneNetwork(satPos) {
         pts: buf, c: [1.0, 0.78, 0.42],
         off: (backboneFlows.length * 0.211) % 1, speed: 0.46,
       });
+    }
+  }
+
+  // 已攻破的敌方地面站：与它当前直视的每颗卫星建双向链路，
+  // 青色光点（GS → 卫星，发指令）与橙色光点（卫星 → GS，收数据）相向流动。
+  capturedGsLinks = [];
+  capturedFlows = 0;
+  const satPosOf = (sid) => {
+    const direct = get(sid);
+    if (direct) return direct;
+    const n = (topology && Array.isArray(topology.nodes) ? topology.nodes : [])
+      .find((x) => x && x.id === sid && x.ecef_km);
+    return n ? toScene(n.ecef_km) : null;
+  };
+  for (const g of capGsList) {
+    const pg = backboneGsPos(g.id);
+    const range = Array.isArray(g.direct_range) ? g.direct_range : [];
+    for (const sid of range) {
+      const pa = satPosOf(sid);
+      if (!pa || !pg || gk + 6 > gsArr.length) continue;
+      const line = [];
+      pushArc(line, pa, pg, BACKBONE_SEG, 0.05);
+      gk = writeSeg(gsArr, gk, gsArr.length, line);
+      const uplink = [];
+      pushArc(uplink, pg, pa, BACKBONE_SEG, 0.05);
+      if (backboneFlows.length < BACKBONE_MAX_DOTS) {
+        backboneFlows.push({ pts: uplink, c: [0.49, 0.92, 1.0], off: 0.0, speed: 0.58 });
+        capturedFlows += 1;
+      }
+      if (backboneFlows.length < BACKBONE_MAX_DOTS) {
+        backboneFlows.push({ pts: line, c: [1.0, 0.62, 0.25], off: 0.42, speed: 0.44 });
+        capturedFlows += 1;
+      }
+      capturedGsLinks.push({ gs: g.id, sat: sid });
     }
   }
   backboneGsLine.geometry.attributes.position.needsUpdate = true;
@@ -1480,6 +1506,12 @@ function renderBridgeScene(view) {
     sp.scale.setScalar(dotSize * bump);
     if (direct && !dimmed) directList.push(pos);
     bridgeHits.push({ id, x: 0, y: 0, pos });
+  }
+  // 地面站同样可点选：被地球挡在背面的站不进命中列表
+  for (const g of gsList()) {
+    const gp = gsMarkerPos.get(g.id);
+    if (!gp || occludedByEarth(gp)) continue;
+    bridgeHits.push({ id: g.id, x: 0, y: 0, pos: gp });
   }
 
   const ringPulse = 1 + Math.sin(performance.now() / 420) * 0.12;
@@ -2463,10 +2495,10 @@ async function setChallengeTo(slug) {
 async function engageSelected() {
   pendingDeepAttack = false;
   const node = selectedSlug;
-  if (!node) return toast("先在星图或靶场页点选目标", "warn");
+  if (!node) return toast("先选目标", "warn");
   if (!team) {
     setView("welcome");
-    toast("先建立身份：有了账号才能对星发探测包", "warn");
+    toast("先建立身份", "warn");
     const name = $("team-name");
     if (name) name.focus();
     return;
@@ -3530,6 +3562,13 @@ function ensureCapturedMarker(id) {
 /* 只读调试钩子：无头测试确认已攻破金环/标签是否显示 */
 window.__orbitCaptured = () => [...capturedMarkers.entries()]
   .map(([id, mk]) => ({ id, visible: mk.ring.visible && mk.label.visible }));
+/* 只读调试钩子：已攻破地面站的星地链路（含双向包动画）是否在画 */
+window.__orbitGsLinks = () => ({
+  links: capturedGsLinks.map((x) => ({ ...x })),
+  captureFlows: capturedFlows,
+  flows: backboneFlows.length,
+  dots: backboneDots ? backboneDots.geometry.drawRange.count : 0,
+});
 
 /* 概览：单星航线视图 */
 function renderWelcomeScene(view) {
@@ -4596,7 +4635,7 @@ function renderChallengeOptions() {
   if (!allRows.length) {
     const opt = document.createElement("option");
     opt.value = "";
-    opt.textContent = targets ? "NO TARGET · 等待入口站视野内出现可攻击目标" : "NO TARGET · DISCOVERED 0";
+    opt.textContent = targets ? "NO TARGET · 等待可攻击目标" : "NO TARGET · DISCOVERED 0";
     sel.appendChild(opt);
     sel.disabled = true;
     if (setBtn) setBtn.disabled = true;
@@ -4917,7 +4956,7 @@ async function refreshCapture() {
 async function claimCapture() {
   if (!team) return toast("先建立身份再宣告控制", "warn");
   if (!selectedSlug) return toast("先在星图上锁定一颗卫星", "warn");
-  if (isGsSlug(selectedSlug)) return toast("地面站目标不适用控制权宣告：直接提交站控台取回的凭证", "warn");
+  if (isGsSlug(selectedSlug)) return toast("地面站直接提交 flag", "warn");
   const comms_key = ($("cap-comms").value || "").trim();
   const adcs_key = ($("cap-adcs").value || "").trim();
   if (!comms_key || !adcs_key) {
@@ -5061,7 +5100,7 @@ if (gsListEl) {
     if (g && g.own) {
       // 入口站只做查看：显示它的直视范围，不进入攻击流程。
       pickSatellite(id, { fly: document.body.dataset.view === "welcome" });
-      toast("GS-01 是我方入口站，无需攻击；它当前直视的卫星已直接解锁", "ok");
+      toast("GS-01 是入口站，无需攻击", "ok");
       return;
     }
     pickSatellite(id, { fly: document.body.dataset.view === "welcome" });

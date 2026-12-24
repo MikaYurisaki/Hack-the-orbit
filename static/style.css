@@ -1196,6 +1196,8 @@ body[data-view="has"] #view-has { display: block; }
 .hd-meta { display: flex; gap: 8px; flex-wrap: wrap; }
 .hd-meta span { font-family: var(--font-tech); font-size: 11px; letter-spacing: .04em; color: var(--cyan); padding: 3px 10px; background: rgba(87, 226, 255, .08); border: 1px solid rgba(87, 226, 255, .2); }
 .hd-body { padding: 20px 0; }
+.hd-desc { margin: 0 0 16px; font-size: 14px; line-height: 1.8; color: #d3e4f2; }
+.hd-slug-inline { font-family: var(--font-mono); font-size: 11px; color: var(--muted); opacity: .85; }
 .hd-block { margin-bottom: 18px; }
 .hd-label { display: block; font-family: var(--font-tech); font-size: 11px; letter-spacing: .16em; color: var(--muted); text-transform: uppercase; margin-bottom: 7px; }
 .hd-block p { margin: 0; font-size: 14px; line-height: 1.8; color: #d3e4f2; }

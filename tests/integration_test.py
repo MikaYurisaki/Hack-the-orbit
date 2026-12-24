@@ -179,10 +179,10 @@ def main() -> None:
     health = api("/api/health")
     assert health["ok"], health
     assert set(health["orbits"]) == {"leo", "meo", "geo"}, health
-    assert health["satellites"] == {"leo": 16, "meo": 6, "geo": 5}, health
+    assert health["satellites"] == {"leo": 10, "meo": 10, "geo": 7}, health
     assert health["challenges"] == 8, health
     assert health["ground_stations"] == 6, health
-    print("[PASS] health: 3 orbits / 27 satellites / 8 challenges + 6 ground stations")
+    print("[PASS] health: 3 orbits / 27 satellites (LEO 10 / MEO 10 / GEO 7) / 8 challenges + 6 ground stations")
 
     all_challenges = api("/api/challenges")
     assert len(all_challenges) == 8, len(all_challenges)
@@ -353,14 +353,14 @@ def main() -> None:
     api("/api/orbit", {"orbit": "leo"})
     link = api("/api/link")
     assert link["orbit"] == "leo" and link["satellite_id"], link
-    assert len(link["satellites"]) == 16, len(link["satellites"])
+    assert len(link["satellites"]) == 10, len(link["satellites"])
     assert link["handover_seq"] >= 1, link
     topo = api("/api/topology?orbit=leo")
-    assert len(topo["nodes"]) == 16 and len(topo["edges"]) == 24, (len(topo["nodes"]), len(topo["edges"]))
+    assert len(topo["nodes"]) == 10 and len(topo["edges"]) == 15, (len(topo["nodes"]), len(topo["edges"]))
     meo_topo = api("/api/topology?orbit=meo")
     geo_topo = api("/api/topology?orbit=geo")
-    assert len(meo_topo["nodes"]) == 6 and len(geo_topo["nodes"]) == 5
-    print(f"[PASS] multi-orbit mesh: LEO 16/24, MEO {len(meo_topo['nodes'])}, GEO {len(geo_topo['nodes'])}")
+    assert len(meo_topo["nodes"]) == 10 and len(geo_topo["nodes"]) == 7
+    print(f"[PASS] multi-orbit mesh: LEO 10/15, MEO {len(meo_topo['nodes'])}, GEO {len(geo_topo['nodes'])}")
 
     # 三轨道混合星座：一次给出 27 星与跨轨道激光中继，直连数由仰角门限算出。
     uni = api("/api/universe")

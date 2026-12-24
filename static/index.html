@@ -6,7 +6,7 @@
 <title>HACK THE ORBIT // 卫星网络安全靶场</title>
 <link rel="preload" href="/static/fonts/Rajdhani-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/static/fonts/ChakraPetch-500.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/style.css?v=9o">
+<link rel="stylesheet" href="/static/style.css?v=9q">
 </head>
 <body data-view="welcome">
 <div class="fx-grid" aria-hidden="true"></div>
@@ -165,7 +165,7 @@
     <div class="has-title">
       <div class="eyebrow">HACK-A-SAT 2020 QUALIFIER · OPEN CTF</div>
       <h2>真题靶场 <em>CHALLENGES</em></h2>
-      <p>全部题目来自 Hack-a-Sat 2020 资格赛官方开源题库，按官方七大分类排列。点开任意一题看题面与交互形式。</p>
+      <p>34 道真题已挂到星座节点上。攻破节点，解锁下一跳。</p>
     </div>
     <div class="has-stats">
       <div><span>题目总数</span><b id="has-count">--</b></div>
@@ -174,8 +174,8 @@
     </div>
   </div>
   <div class="has-source">
-    <span class="has-source-tag">SOURCE</span>
-    <span>题面为中文概述，依据官方开源仓库与公开题解整理；原始赛题以 <a id="has-repo-link" href="https://github.com/cromulencellc/hackasat-qualifier-2020" target="_blank" rel="noopener">Hack-a-Sat 官方仓库</a> 为准。</span>
+    <span class="has-source-tag">SRC</span>
+    <a id="has-repo-link" href="https://github.com/cromulencellc/hackasat-qualifier-2020" target="_blank" rel="noopener">Hack-a-Sat 2020 官方题源 ↗</a>
   </div>
   <div class="has-cats" id="has-cats"></div>
 </div>
@@ -506,30 +506,27 @@
           <div class="ad-node-line" id="ad-node">--</div>
         </div>
         <div class="hd-body">
-          <div class="hd-block"><span class="hd-label">题面概述</span><p id="ad-desc">--</p></div>
-          <div class="hd-block"><span class="hd-label">解法提示</span><p id="ad-detail">--</p></div>
-          <div class="hd-block hd-slug"><span class="hd-label">官方内部代号</span><code id="ad-slug">--</code></div>
+          <p class="hd-desc" id="ad-desc">--</p>
           <div class="hd-play" id="ad-play" hidden>
-            <div class="hd-play-head"><span class="hd-label">开始做题</span><span class="hd-live" id="ad-live">● 已部署到本靶场</span></div>
             <div class="hd-steps">
-              <div class="hd-step" id="ad-step-attach"><span>下载附件</span><a id="ad-attach" href="#" download>附件 ↓</a></div>
-              <div class="hd-step" id="ad-step-connect"><span>连接题目</span><code id="ad-connect">nc ...</code><button class="hd-copy" id="ad-copy" type="button">复制</button></div>
-              <div class="hd-step hd-step-first" id="ad-step-first"><span>连接后首行发送</span><code id="ad-firstline">TEAM ...</code></div>
+              <div class="hd-step" id="ad-step-attach"><span>附件</span><a id="ad-attach" href="#" download>下载 ↓</a></div>
+              <div class="hd-step" id="ad-step-connect"><span>连接</span><code id="ad-connect">nc ...</code><button class="hd-copy" id="ad-copy" type="button">复制</button></div>
+              <div class="hd-step hd-step-first" id="ad-step-first"><span>首行</span><code id="ad-firstline">TEAM ...</code></div>
             </div>
             <div class="hd-submit">
-              <input id="ad-flag" placeholder="SATCTF{...} 在题目输出/附件里拿到 flag" autocomplete="off" spellcheck="false">
-              <button id="ad-submit-btn" class="btn-primary" type="button">提交判分</button>
+              <input id="ad-flag" placeholder="SATCTF{...}" autocomplete="off" spellcheck="false">
+              <button id="ad-submit-btn" class="btn-primary" type="button">提交</button>
             </div>
             <div class="hd-verify" id="ad-verify">--</div>
           </div>
           <div class="hd-pending" id="ad-pending" hidden>
             <span class="hd-pending-tag">待部署</span>
-            <span>这道题尚未部署到本靶场，当前仅展示题面。</span>
+            <span>该题尚未部署</span>
           </div>
         </div>
         <div class="hd-foot">
-          <span>题面为中文概述，以官方仓库为准</span>
-          <a id="ad-repo" href="#" target="_blank" rel="noopener">查看官方仓库 ↗</a>
+          <code id="ad-slug" class="hd-slug-inline">--</code>
+          <a id="ad-repo" href="#" target="_blank" rel="noopener">题目来源 ↗</a>
         </div>
       </section>
     </div>
@@ -558,6 +555,6 @@
   }
 }
 </script>
-<script type="module" src="/static/app.js?v=9o"></script>
+<script type="module" src="/static/app.js?v=9q"></script>
 </body>
 </html>
