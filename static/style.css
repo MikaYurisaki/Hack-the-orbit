@@ -371,7 +371,19 @@ body[data-view="attack"] #view-attack { display: flex; flex-direction: column; m
   font-size: 12.5px; line-height: 1.5; color: #b8cbdc; margin-bottom: 8px;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
+.sc-chal {
+  display: flex; align-items: center; gap: 8px; margin: 2px 0 6px; padding: 6px 9px;
+  border: 1px solid rgba(255, 209, 102, .3); border-left: 2px solid rgba(255, 209, 102, .85);
+  background: rgba(255, 209, 102, .06); font-size: 12px;
+}
+.sc-chal span { flex: none; color: var(--muted); font-size: 11.5px; letter-spacing: .08em; }
+.sc-chal b { color: #ffe6b0; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sc-chal em { margin-left: auto; flex: none; font-style: normal; color: var(--muted); font-family: var(--font-tech); font-size: 11px; }
+.sc-chal.solved { border-color: rgba(99, 240, 168, .45); border-left-color: rgba(99, 240, 168, .95); background: rgba(99, 240, 168, .08); }
+.sc-chal.solved b { color: var(--green); }
+.sc-chal.solved em { color: var(--green); }
 .sat-kv { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 6px 0 8px; border-top: 1px dashed rgba(87, 226, 255, .18); }
+.sat-kv[hidden] { display: none; }
 .sat-kv div { display: flex; flex-direction: column; gap: 3px; }
 .sat-kv span { font-size: 11.5px; color: var(--muted); }
 .sat-kv b { font-family: var(--font-display); font-size: 16px; font-weight: 600; color: #eaf6ff; font-variant-numeric: tabular-nums; }

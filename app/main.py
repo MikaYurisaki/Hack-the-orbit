@@ -1043,6 +1043,7 @@ async def access_status(token: str | None = None):
             "ground_stations": [
                 {**{k: v for k, v in gsmod.info(g["id"]).items()
                     if k in ("id", "name", "label", "lat_deg", "lon_deg", "region",
+                             "alt_m", "antenna_m", "antennas", "bands", "role",
                              "primary", "own", "attackable", "blue")},
                  "captured": bool(g.get("primary")),
                  "accessible": bool(g.get("primary")),

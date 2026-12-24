@@ -18,17 +18,29 @@ GS_LON_DEG = 108.9398
 PRIMARY_GS = "GS-01"
 GROUND_STATIONS = (
     {"id": "GS-01", "name": "西安", "label": "XI'AN", "lat_deg": 34.3416,
-     "lon_deg": 108.9398, "primary": True, "region": "CN"},
+     "lon_deg": 108.9398, "primary": True, "region": "CN",
+     "alt_m": 400, "antenna_m": 13.0, "antennas": 3, "bands": "S/X/Ka",
+     "role": "红方主控入口站"},
     {"id": "GS-02", "name": "斯瓦尔巴", "label": "SVALBARD", "lat_deg": 78.2297,
-     "lon_deg": 15.4075, "primary": False, "region": "NO"},
+     "lon_deg": 15.4075, "primary": False, "region": "NO",
+     "alt_m": 450, "antenna_m": 12.0, "antennas": 2, "bands": "S/X",
+     "role": "极区测控站"},
     {"id": "GS-03", "name": "马德里", "label": "MADRID", "lat_deg": 40.4168,
-     "lon_deg": -3.7038, "primary": False, "region": "ES"},
+     "lon_deg": -3.7038, "primary": False, "region": "ES",
+     "alt_m": 660, "antenna_m": 15.0, "antennas": 3, "bands": "S/X/Ka",
+     "role": "欧洲测控站"},
     {"id": "GS-04", "name": "哈特比斯特胡克", "label": "HARTEBEESTHOEK",
-     "lat_deg": -25.8885, "lon_deg": 27.6883, "primary": False, "region": "ZA"},
+     "lat_deg": -25.8885, "lon_deg": 27.6883, "primary": False, "region": "ZA",
+     "alt_m": 1400, "antenna_m": 12.0, "antennas": 2, "bands": "S/X",
+     "role": "非洲测控站"},
     {"id": "GS-05", "name": "堪培拉", "label": "CANBERRA", "lat_deg": -35.4014,
-     "lon_deg": 148.9817, "primary": False, "region": "AU"},
+     "lon_deg": 148.9817, "primary": False, "region": "AU",
+     "alt_m": 700, "antenna_m": 13.0, "antennas": 3, "bands": "S/X/Ka",
+     "role": "澳洲测控站"},
     {"id": "GS-06", "name": "库鲁", "label": "KOUROU", "lat_deg": 5.1611,
-     "lon_deg": -52.6493, "primary": False, "region": "GF"},
+     "lon_deg": -52.6493, "primary": False, "region": "GF",
+     "alt_m": 50, "antenna_m": 15.0, "antennas": 2, "bands": "S/X",
+     "role": "赤道发射场测控站"},
 )
 GS_ALT_KM = 0.4
 
@@ -85,17 +97,20 @@ HAS_NODE_MAP: dict[str, str] = {
     "chagford": "L01-06",
     # 通信系统 → LEO
     "phasor": "L01-07",
+    "nena": "L01-08",
     "modem": "L02-01",
     "phasor2": "L02-02",
     "major_tom": "L02-03",
     # 载荷模块 → LEO（L02-05 为硬件接口星）
     "leaky": "L02-04",
     "rfmagic": "L02-05",
-    # 综合杂项 → GEO + LEO
+    "monroe": "L02-08",
+    # 综合杂项 → GEO + LEO + MEO
     "jackson": "G04",
     "mission": "G05",
     "tweet": "L02-06",
     "rogue": "L02-07",
+    "apollo_gcm": "M02-03",
 }
 HAS_GROUND_SLUGS = tuple(s for s, n in HAS_NODE_MAP.items() if n.startswith("GS-"))
 
@@ -258,20 +273,20 @@ FAMILY_COLORS = {
 # 三个轨道都拥有多颗卫星，且每颗卫星对应一个独立靶场题实例。
 ORBIT_DEFS: dict[str, dict] = {
     "leo": {
-        "label": "LEO · 低轨通信星座 2×7",
+        "label": "LEO · 低轨通信星座 2×8",
         "short": "LEO",
         "mode": "sgp4",
         "min_elev_deg": 10.0,
         "loss_floor": 0.01,
         "loss_slope": 0.08,
         "color": "#2f8f6b",
-        "note": "真实 TLE 驱动，14 颗星 / 2 个轨道面，过境只有几分钟，LOS 后必须等待下一圈。",
+        "note": "真实 TLE 驱动，16 颗星 / 2 个轨道面，过境只有几分钟，LOS 后必须等待下一圈。",
         "constellation": {
             "planes": 2,
-            "sats_per_plane": [7, 7],
+            "sats_per_plane": [8, 8],
             "raan_step_deg": 60.0,
             "family_cycle": ["ground-station", "ccsds-overflow", "weak-prng", "isl-route", "nav-spoof"],
-            # 7 星一面的相位间隔约 51.4°，相邻星弦长约 7100 km，
+            # 8 星一面的相位间隔 45°，相邻星弦长约 5300-5900 km，
             # 因此激光链路距离上限 9500 km，环内依然连通。
             "isl_max_range_km": 9500.0,
             "isl_processing_ms": 0.35,
@@ -291,10 +306,10 @@ ORBIT_DEFS: dict[str, dict] = {
         "loss_floor": 0.005,
         "loss_slope": 0.03,
         "color": "#7a5cc4",
-        "note": "典型导航星座高度，5 颗星分两轨道面，约 12 小时一圈，可见窗口长，传播时延明显高于 LEO。",
+        "note": "典型导航星座高度，6 颗星分两轨道面，约 12 小时一圈，可见窗口长，传播时延明显高于 LEO。",
         "constellation": {
             "planes": 2,
-            "sats_per_plane": [3, 2],
+            "sats_per_plane": [3, 3],
             "raan_step_deg": 90.0,
             "phase_step_deg": 120.0,
             "family_cycle": ["nav-spoof", "weak-prng", "isl-route", "ccsds-overflow", "ground-station"],

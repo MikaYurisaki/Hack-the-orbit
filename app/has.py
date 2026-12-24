@@ -18,9 +18,11 @@ import hmac
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 from pathlib import Path
 
@@ -170,6 +172,26 @@ DEPLOYED: dict[str, dict] = {
         "kind": "nc", "port": 17222,
         "attach_name": "patch.zip",
         "attach_label": "patch.zip（本队 kit_to.so + 地面站接口说明）",
+    },
+    "rbs_m2": {
+        "kind": "nc", "port": 17233,
+        "attach_name": "rbs_m2_signals.zip",
+        "attach_label": "rbs_m2_signals.zip（本队三路天线 PWM 侧信道采样 signal_0..2.bin）",
+    },
+    "apollo_gcm": {
+        "kind": "nc", "port": 17234,
+        "attach_name": "",
+        "attach_label": "",
+    },
+    "monroe": {
+        "kind": "nc", "port": 17235,
+        "attach_name": "cosmos.tar.gz",
+        "attach_label": "cosmos.tar.gz（COSMOS 地面站工具，约 24MB）",
+    },
+    "nena": {
+        "kind": "file", "port": None,
+        "attach_name": "challenge.wav",
+        "attach_label": "challenge.wav（被噪声与频偏干扰的 DQPSK 遥测采样）",
     },
 }
 
@@ -480,6 +502,60 @@ def _phasor_wav(slug: str, flag: str) -> Path:
     return out
 
 
+def _rbs_m2_zip(seed: str) -> Path:
+    """按官方 rbs_m2 generator 逻辑产出本队 signal_0..2.bin 压缩包。"""
+    ATTACH_CACHE.mkdir(parents=True, exist_ok=True)
+    out = ATTACH_CACHE / f"rbs_m2_{seed}_signals.zip"
+    if out.exists():
+        return out
+    tmp = ATTACH_CACHE / f"rbs_m2_{seed}_{os.getpid()}.zip.tmp"
+    gen = HAS_DIR / "rbs_m2" / "gen_rbs_m2.py"
+    env = dict(os.environ, SEED=str(seed), HAS_RBS_OUT=str(tmp))
+    subprocess.run([sys.executable, str(gen)], env=env, check=True, timeout=180)
+    tmp.replace(out)
+    return out
+
+
+def _nena_wav(seed: str, flag: str) -> Path:
+    """按官方 nena generator（GNU Radio 3.7 + python2 调制）产出带本队 flag 的 challenge.wav。
+
+    官方生成链依赖 python2/GNU Radio，服务器上以本地镜像 has2020/nena-gen:local 运行；
+    每次生成使用独立临时目录，结束后清理。容器内只写挂载的输出目录。
+    """
+    ATTACH_CACHE.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(f"{seed}:{flag}".encode()).hexdigest()[:16]
+    out = ATTACH_CACHE / f"nena_{key}_challenge.wav"
+    if out.exists():
+        return out
+    tmpdir = Path(tempfile.mkdtemp(prefix=f"nena_{key}_", dir=str(ATTACH_CACHE)))
+    gen_dir = HAS_DIR / "nena" / "generator"
+    env = dict(os.environ, SEED=str(seed), FLAG=flag)
+    cname = f"has-nena-{os.getpid()}-{threading.get_ident()}"
+    cmd = [
+        "docker", "run", "--rm", "--name", cname,
+        "-v", f"{gen_dir}:/generator:ro", "-v", f"{tmpdir}:/out",
+        "-e", "SEED", "-e", "FLAG", "-e", "DIR=/out",
+        "has2020/nena-gen:local", "bash", "-c",
+        "mkdir -p /mnt /work && cp -r /generator/. /work/ && "
+        "cd /work/utils && python3 setup.py install >/tmp/setup.log 2>&1 && "
+        "cd /work && python3 generate.py",
+    ]
+    try:
+        subprocess.run(cmd, env=env, check=True, timeout=180,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        wav = tmpdir / "challenge.wav"
+        if not wav.exists() or wav.stat().st_size < 10000:
+            raise RuntimeError("nena generator produced no wav")
+        tmp_final = out.with_suffix(f".{os.getpid()}.wav.tmp")
+        shutil.copyfile(wav, tmp_final)
+        tmp_final.replace(out)
+        return out
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        subprocess.run(["docker", "rm", "-f", cname],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def _basic_file_tar(flag: str) -> bytes:
     """等价官方 basic-file generator：tar.gz 里放一个 flag.txt。"""
     buf = io.BytesIO()
@@ -595,4 +671,21 @@ def attachment_response(token: str, slug: str, team_id: int):
         except Exception:
             return Response(status_code=503)
         return FileResponse(p, filename="patch.zip", media_type="application/zip")
+    if slug == "rbs_m2":
+        try:
+            p = _rbs_m2_zip(st["seed"])
+        except Exception:
+            return Response(status_code=503)
+        return FileResponse(p, filename="rbs_m2_signals.zip", media_type="application/zip")
+    if slug == "monroe":
+        p = HAS_DIR / "monroe" / "static" / "cosmos.tar.gz"
+        if not p.exists():
+            return Response(status_code=404)
+        return FileResponse(p, filename="cosmos.tar.gz", media_type="application/x-tar")
+    if slug == "nena":
+        try:
+            p = _nena_wav(st["seed"], st["flag"])
+        except Exception:
+            return Response(status_code=503)
+        return FileResponse(p, filename="challenge.wav", media_type="audio/wav")
     return Response(status_code=404)

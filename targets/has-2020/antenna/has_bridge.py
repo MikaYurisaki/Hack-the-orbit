@@ -146,7 +146,7 @@ def build_routes(antenna_port: int):
             "env": {
                 "PUBLIC_HOST": os.environ.get("RANGE_PUBLIC_HOST", "119.45.187.186"),
                 "CHAGFORD_PORT_MIN": "17223",
-                "CHAGFORD_PORT_MAX": "17242",
+                "CHAGFORD_PORT_MAX": "17232",
                 "TIMEOUT": "420",
             },
             "banner": "Ticket please:\r\n",
@@ -178,6 +178,26 @@ def build_routes(antenna_port: int):
                 "PUBLIC_HOST": os.environ.get("RANGE_PUBLIC_HOST", "119.45.187.186"),
                 "TIMEOUT": "300",
             },
+        },
+        "rbs_m2": {
+            "port": 17233,
+            "cwd": os.path.join(BASE, "rbs_m2"),
+            "cmd": [py, "-u", os.path.join(BASE, "rbs_m2", "challenge.py"),
+                    "--tle-file", os.path.join(BASE, "rbs_m2", "active.txt"),
+                    "--groundstation-file", os.path.join(BASE, "rbs_m2", "worldcities_agg.csv")],
+            "env": {"TIMEOUT": "300"},
+        },
+        "apollo_gcm": {
+            "port": 17234,
+            "cwd": os.path.join(BASE, "apollo_gcm"),
+            "cmd": [py, "-u", "run.py"],
+            "env": {"TIMEOUT": "300"},
+        },
+        "monroe": {
+            "port": 17235,
+            "cwd": os.path.join(BASE, "monroe"),
+            "cmd": [py, "-u", "run.py"],
+            "env": {"TIMEOUT": "300"},
         },
     }
 

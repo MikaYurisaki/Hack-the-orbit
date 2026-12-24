@@ -50,7 +50,7 @@ async def main():
             await ev("document.querySelector('.has-detail-close').click()")
             await asyncio.sleep(0.4)
 
-        check("版本 v=9m", "v=9m" in str(await ev("document.querySelector('script[type=module]').src")))
+        check("版本 v=9o", "v=9o" in str(await ev("document.querySelector('script[type=module]').src")))
         # 真实注册
         name = "hasui" + time.strftime("%H%M%S")
         await ev("document.getElementById('team-name').value='%s';document.getElementById('team-pass').value='test1234';document.getElementById('btn-register').click()" % name)
@@ -59,8 +59,8 @@ async def main():
         await ev("document.querySelector('.nav-tab[data-view=has]').click()")
         await asyncio.sleep(1.5)
         check("进入真题靶场", await ev("document.body.dataset.view") == "has")
-        check("可做题卡片 27 道", await ev("document.querySelectorAll('.hc-deploy.ready').length") == 27)
-        check("待部署卡片 7 道", await ev("document.querySelectorAll('.hc-deploy.pending').length") == 7)
+        check("可做题卡片 31 道", await ev("document.querySelectorAll('.hc-deploy.ready').length") == 31)
+        check("待部署卡片 3 道", await ev("document.querySelectorAll('.hc-deploy.pending').length") == 3)
         check("节点状态已同步到卡片", await ev("document.querySelectorAll('.has-card:not([data-state=OUT])').length") > 0)
         check("GEO 新手题恒定直连", await ev("document.querySelector('.has-card[data-slug=basic-file]').dataset.state") == "DIRECT")
 
@@ -146,11 +146,18 @@ async def main():
         })()""")
         check("多跳题黄色感叹号与状态同步", relay_count == await ev("document.querySelectorAll('.has-card[data-state=RELAY]').length"), relay_count)
 
-        # 待部署题不出现做题区矛盾
-        await click_slug("monroe")
+        # 本轮已上线 rbs_m2 / apollo_gcm / monroe / nena 四题；仍待部署的 3 题不出现做题区矛盾
+        check("待部署卡片 3 道", await ev("document.querySelectorAll('.hc-deploy.pending').length") == 3)
+        await click_slug("spacedb")
         await asyncio.sleep(0.6)
         check("待部署题显示待部署且隐藏做题区", await ev("!document.getElementById('hd-pending').hidden && document.getElementById('hd-play').hidden"))
         check("待部署提示列出已上线题目", "Track the Sat" in str(await ev("document.getElementById('hd-deployed-list').textContent")))
+        await close_modal()
+        await click_slug("monroe")
+        await asyncio.sleep(0.6)
+        check("原待部署题 monroe 已可做题", await ev("document.getElementById('hd-pending').hidden && !document.getElementById('hd-play').hidden"))
+        check("monroe 连接/附件区可见", "17235" in str(await ev("document.getElementById('hd-connect').textContent")) and "/api/has/attachment" in str(await ev("document.getElementById('hd-attach').href")))
+        await close_modal()
 
         try: await send("Page.close")
         except Exception: pass

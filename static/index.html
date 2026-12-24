@@ -6,7 +6,7 @@
 <title>HACK THE ORBIT // 卫星网络安全靶场</title>
 <link rel="preload" href="/static/fonts/Rajdhani-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/static/fonts/ChakraPetch-500.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/style.css?v=9m">
+<link rel="stylesheet" href="/static/style.css?v=9o">
 </head>
 <body data-view="welcome">
 <div class="fx-grid" aria-hidden="true"></div>
@@ -84,7 +84,7 @@
         <div class="globe-corner br">SGP4 · <span id="tle-source">--</span></div>
         <div class="direct-panel" id="direct-panel">
           <div class="dp-head"><i></i>GROUND LINK</div>
-          <div class="dp-num"><b id="dp-count">--</b><span>可直连 / <em id="dp-total">24</em> 星</span></div>
+          <div class="dp-num"><b id="dp-count">--</b><span>可直连 / <em id="dp-total">27</em> 星</span></div>
           <div class="dp-rows">
             <div><span class="dp-dot leo"></span>LEO<b id="dp-leo">--</b></div>
             <div><span class="dp-dot meo"></span>MEO<b id="dp-meo">--</b></div>
@@ -107,7 +107,8 @@
           <span id="sc-source">TLE</span>
         </div>
         <div class="sat-brief" id="sc-brief">TM LOCK · NOMINAL</div>
-        <div class="sat-kv">
+        <div class="sc-chal" id="sc-chal"><span>题目</span><b id="sc-chal-name">--</b><em id="sc-chal-slug"></em></div>
+        <div class="sat-kv" id="sc-kv">
           <div><span>仰角</span><b id="sc-elev">--</b></div>
           <div><span>单程时延</span><b id="sc-delay">--</b></div>
           <div><span>斜距</span><b id="sc-range">--</b></div>
@@ -119,6 +120,17 @@
           <div><span>姿态控制</span><b id="sc-attitude">NOMINAL</b></div>
           <div><span>指向误差</span><b id="sc-point">0.0°</b></div>
           <div><span>链路余量</span><b id="sc-margin">--</b></div>
+        </div>
+        <div class="sat-kv" id="sc-kv-gs" hidden>
+          <div><span>站址坐标</span><b id="sc-gs-pos">--</b></div>
+          <div><span>海拔</span><b id="sc-gs-alt">--</b></div>
+          <div><span>站型</span><b id="sc-gs-role">--</b></div>
+          <div><span>天线</span><b id="sc-gs-antenna">--</b></div>
+          <div><span>频段</span><b id="sc-gs-bands">--</b></div>
+          <div><span>仰角门限</span><b id="sc-gs-mask">--</b></div>
+          <div><span>直视卫星</span><b id="sc-gs-vis">--</b></div>
+          <div><span>站控状态</span><b id="sc-gs-state">--</b></div>
+          <div><span>接入方式</span><b id="sc-gs-link">--</b></div>
         </div>
         <button class="btn-capture" id="sc-capture">建立链路 →</button>
       </div>
@@ -546,6 +558,6 @@
   }
 }
 </script>
-<script type="module" src="/static/app.js?v=9m"></script>
+<script type="module" src="/static/app.js?v=9o"></script>
 </body>
 </html>

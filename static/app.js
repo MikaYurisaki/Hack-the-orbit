@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from '/static/vendor/OrbitControls.js';
-import { HAS_CATEGORIES, HAS_TOTAL, HAS_REPO } from '/static/has2020.js?v=9m';
+import { HAS_CATEGORIES, HAS_TOTAL, HAS_REPO } from '/static/has2020.js?v=9o';
 
 const EARTH_RADIUS_KM = 6378.137;
 const GS_LAT = 34.3416 * Math.PI / 180;
@@ -384,6 +384,7 @@ async function refreshHasNodes() {
       }
     }
     if (document.body.dataset.view === "attack") renderAttackView();
+    else renderSelectedCard();
     return data;
   } catch (e) {
     return null;
@@ -405,6 +406,33 @@ function hasChallengeOf(slug) {
     const ch = cat.challenges.find((x) => x.slug === slug);
     if (ch) return { cat, ch };
   }
+  return null;
+}
+
+/* 卡片题目行：节点 → HaaS 题目名 / 攻破状态（唯一真值 HAS_NODES） */
+function renderCardChallengeRow(nodeId, isGround) {
+  const wrap = $("sc-chal");
+  const found = nodeToHasSlug(nodeId);
+  const ch = found ? hasChallengeOf(found) : null;
+  const item = found ? hasNodeOf(found) : null;
+  if (ch) {
+    setMetric("sc-chal-name", ch.ch.name);
+    const em = $("sc-chal-slug");
+    if (em) em.textContent = `${found}${item && item.state === "SOLVED" ? " · 已攻破" : ""}`;
+    if (wrap) wrap.classList.toggle("solved", !!(item && item.state === "SOLVED"));
+  } else {
+    setMetric("sc-chal-name", isGround ? "未绑定题目" : "中继节点 · 无载荷题");
+    const em = $("sc-chal-slug"); if (em) em.textContent = "";
+    if (wrap) wrap.classList.remove("solved");
+  }
+}
+
+/* 该卫星节点是否已被本队攻破（HaaS 节点态优先，兼容旧 8 题 solvedSlugs） */
+function capturedSlugOfNode(nodeId) {
+  const slug = nodeToHasSlug(nodeId);
+  const item = slug ? hasNodeOf(slug) : null;
+  if (item && item.state === "SOLVED") return slug;
+  if (typeof solvedSlugs !== "undefined" && solvedSlugs && solvedSlugs.has(nodeId)) return nodeId;
   return null;
 }
 
@@ -825,7 +853,7 @@ function setView(name) {
       }
     });
   }
-  if (name === "has" || name === "attack") refreshHasNodes();
+  refreshHasNodes();
   window.scrollTo({ top: 0, behavior: "auto" });
   if (location.hash !== `#${name}`) history.replaceState(null, "", `#${name}`);
 }
@@ -1443,6 +1471,7 @@ function renderBridgeScene(view) {
     // 姿态失控的星在图上就是红的：这不是装饰，是它真的把天线偏出去了。
     if (att === "TUMBLE") col.setHex(0xff6a4a);
     if (att === "LOST") col.setHex(0x8f1f2b);
+    if (!isSel && !dimmed && capturedSlugOfNode(id)) col.lerp(new THREE.Color(0xffd166), 0.82);
     if (dimmed) col.multiplyScalar(0.34);
     sp.material.color.copy(col);
     sp.material.opacity = dimmed ? 0.55 : (isEcho ? 0.55 : 1);
@@ -1795,6 +1824,7 @@ function renderGroundStationMarkers() {
       );
       pin.position.copy(nrm.clone().multiplyScalar(1.042));
       pin.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), nrm);
+      gsMarkerPos.set(g.id, pin.position.clone());
       const glow = new THREE.Sprite(new THREE.SpriteMaterial({
         map: spriteDotTexture, color: 0x8a98aa, transparent: true, opacity: 0.55,
         blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false,
@@ -2063,11 +2093,30 @@ function renderSelectedCard() {
         : g.accessible
           ? `ACCESSIBLE · 未攻破 · 直连范围加密${blue.threat && blue.threat !== "NOMINAL" ? ` · IDS ${blue.threat}` : ""}`
           : `LOCKED · 先攻破相邻卫星或地面站${blue.locked ? ` · IDS 封禁 ${Math.ceil(blue.lock_left_sec || 0)}s` : ""}`);
-    setMetric("sc-elev", "90.0°");
-    setMetric("sc-delay", "18.0 ms");
-    setMetric("sc-range", "0 km");
+    setMetric("sc-elev", "--");
+    setMetric("sc-delay", "--");
+    setMetric("sc-range", "--");
     ["sc-alt", "sc-inc", "sc-power", "sc-temp", "sc-doppler", "sc-attitude", "sc-point", "sc-margin"]
       .forEach((id) => setMetric(id, "--"));
+    const kv = $("sc-kv"); if (kv) kv.hidden = true;
+    const kvGs = $("sc-kv-gs"); if (kvGs) kvGs.hidden = false;
+    const lat = Number(g.lat_deg), lon = Number(g.lon_deg);
+    setMetric("sc-gs-pos", Number.isFinite(lat) && Number.isFinite(lon)
+      ? `${Math.abs(lat).toFixed(2)}°${lat >= 0 ? "N" : "S"} ${Math.abs(lon).toFixed(2)}°${lon >= 0 ? "E" : "W"}`
+      : "--");
+    setMetric("sc-gs-alt", g.alt_m != null ? `${g.alt_m} m` : "--");
+    setMetric("sc-gs-role", g.role || (g.own ? "红方主控入口站" : "敌方测控站"));
+    setMetric("sc-gs-antenna", g.antenna_m ? `${g.antennas ?? 1} 副 · Ø${Number(g.antenna_m).toFixed(1)} m` : "--");
+    setMetric("sc-gs-bands", g.bands || "--");
+    setMetric("sc-gs-mask", "LEO 10° · MEO/GEO 5°");
+    setMetric("sc-gs-vis", range
+      ? `${range.length} 颗${range.length ? " · " + range.slice(0, 4).join(" ") + (range.length > 4 ? " …" : "") : ""}`
+      : "未解锁 · 攻破后可见");
+    setMetric("sc-gs-state", g.own ? "我方入口 · 在线不可攻"
+      : g.captured ? "已攻破 · 可接管"
+        : g.accessible ? "可攻击 · IDS 在线" : "未解锁 · 需相邻目标");
+    setMetric("sc-gs-link", (g.own || g.captured) ? "控制专线 · 无过境窗口" : "过境可见后接入");
+    renderCardChallengeRow(selectedSlug, true);
     const gsBadge = $("sc-state");
     if (gsBadge) {
       gsBadge.textContent = g.own ? "ENTRY" : g.captured ? "CAPTURED" : g.accessible ? "ACCESSIBLE" : "LOCKED";
@@ -2092,7 +2141,16 @@ function renderSelectedCard() {
   const p = satPlatform(selectedSlug);
   const known = isKnownSat(selectedSlug);
   const echo = echoInfo(selectedSlug);
+  const kvSat = $("sc-kv"); if (kvSat) kvSat.hidden = false;
+  const kvGsOff = $("sc-kv-gs"); if (kvGsOff) kvGsOff.hidden = true;
   card.hidden = false;
+  if (known) renderCardChallengeRow(selectedSlug, false);
+  else {
+    const wrap = $("sc-chal");
+    if (wrap) wrap.classList.remove("solved");
+    setMetric("sc-chal-name", "未识别 · 发探测包后显示");
+    const em = $("sc-chal-slug"); if (em) em.textContent = "";
+  }
   setMetric("sc-id", selectedSlug);
   // 没探到身份之前，这颗星对地面站只是一个反射体：不给平台名，也不给平台遥测。
   setMetric("sc-name", known ? ((t && t.label) || selectedSlug) : "UNKNOWN PLATFORM");
@@ -2962,6 +3020,8 @@ const gsMarker = new THREE.Mesh(
 gsMarker.position.copy(gsNormal.clone().multiplyScalar(1.045));
 gsMarker.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), gsNormal);
 scene.add(gsMarker);
+/* 点击拾取用：每个地面站 3D 标记的固定场景坐标 */
+const gsMarkerPos = new Map([["GS-01", gsMarker.position.clone()]]);
 
 /* 地面站：呼吸光晕 + 上行光柱，让"信号从这里发出去"一眼可见 */
 const stationGlow = new THREE.Sprite(new THREE.SpriteMaterial({
@@ -3433,6 +3493,44 @@ function frameOrbit() {
   }
 }
 
+/* 已攻破卫星标记：金色脉冲环 + 「已攻破」标签（世界坐标，不随卫星模型缩放） */
+const capturedRingTex = (() => {
+  const c = document.createElement("canvas");
+  c.width = 128; c.height = 128;
+  const g = c.getContext("2d");
+  g.strokeStyle = "rgba(255,209,102,0.95)";
+  g.lineWidth = 9;
+  g.beginPath(); g.arc(64, 64, 46, 0, Math.PI * 2); g.stroke();
+  g.strokeStyle = "rgba(255,209,102,0.32)";
+  g.lineWidth = 4;
+  g.beginPath(); g.arc(64, 64, 58, 0, Math.PI * 2); g.stroke();
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+})();
+const capturedMarkers = new Map();
+function ensureCapturedMarker(id) {
+  let mk = capturedMarkers.get(id);
+  if (mk) return mk;
+  const ring = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: capturedRingTex, color: 0xffd166, transparent: true, opacity: 0.95,
+    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false,
+  }));
+  ring.scale.setScalar(0.17);
+  ring.renderOrder = 8;
+  scene.add(ring);
+  const label = makeLabel("✓ 已攻破", "#ffd166");
+  label.scale.set(0.25, 0.056, 1);
+  label.renderOrder = 10;
+  scene.add(label);
+  mk = { ring, label, seen: false };
+  capturedMarkers.set(id, mk);
+  return mk;
+}
+/* 只读调试钩子：无头测试确认已攻破金环/标签是否显示 */
+window.__orbitCaptured = () => [...capturedMarkers.entries()]
+  .map(([id, mk]) => ({ id, visible: mk.ring.visible && mk.label.visible }));
+
 /* 概览：单星航线视图 */
 function renderWelcomeScene(view) {
   for (const node of satNodes.values()) node.group.visible = false;
@@ -3463,7 +3561,27 @@ function renderWelcomeScene(view) {
       node.halo.visible = true;
       node.halo.scale.setScalar(isSelected ? 1.7 : isTarget ? 1.25 : sat.visible ? 1.35 : 0.8);
     }
-    if (node.bodyMaterial && sat.color) node.bodyMaterial.color.set(sat.color);
+    const captured = !!capturedSlugOfNode(id);
+    if (node.bodyMaterial && sat.color) node.bodyMaterial.color.set(captured ? "#ffd166" : sat.color);
+    if (node.halo) node.halo.material.color.setHex(captured ? 0xffd166 : 0xffffff);
+    if (captured) {
+      const mk = ensureCapturedMarker(id);
+      const radial = pos.clone().normalize();
+      const pulse = 1 + Math.sin(performance.now() / 460) * 0.12;
+      mk.ring.position.copy(pos);
+      mk.ring.scale.setScalar((detail ? 0.2 : 0.15) * pulse);
+      mk.ring.material.opacity = detail ? 0.95 : 0.8;
+      mk.label.position.copy(pos).addScaledVector(radial, detail ? 0.11 : 0.075);
+      mk.label.scale.set(detail ? 0.27 : 0.2, detail ? 0.06 : 0.045, 1);
+      mk.ring.visible = true;
+      mk.label.visible = true;
+      mk.seen = true;
+    }
+  }
+  for (const mk of capturedMarkers.values()) {
+    if (mk.seen) { mk.seen = false; continue; }
+    mk.ring.visible = false;
+    mk.label.visible = false;
   }
 
   if (view.sat_ecef_km) {
@@ -3573,8 +3691,20 @@ function captureSatScreen() {
     if (v.z > 1) continue;
     out.push({ id, x: (v.x * 0.5 + 0.5) * rect.width, y: (-v.y * 0.5 + 0.5) * rect.height });
   }
+  // 地面站也可点选：只取面向镜头的站（背面站点被地球挡住）
+  for (const g of gsList()) {
+    const p = gsMarkerPos.get(g.id);
+    if (!p || occludedByEarth(p)) continue;
+    v.copy(p).project(camera);
+    if (v.z > 1) continue;
+    out.push({ id: g.id, x: (v.x * 0.5 + 0.5) * rect.width, y: (-v.y * 0.5 + 0.5) * rect.height });
+  }
   satScreen = out;
 }
+
+/* 只读调试钩子：无头测试读取当前 3D 可点选目标（卫星/地面站）的画布坐标 */
+window.__orbitHits = () => (document.body.dataset.view === "bridge" ? bridgeHits : satScreen)
+  .map((h) => ({ id: h.id, x: h.x, y: h.y }));
 
 function animate() {
   const view = document.body.dataset.view;
@@ -4980,6 +5110,7 @@ canvas.addEventListener("pointerup", (e) => {
   const rect = canvas.getBoundingClientRect();
   const hit = hitSatellite(e.clientX - rect.left, e.clientY - rect.top, inBridge ? bridgeHits : satScreen);
   if (hit) {
+    if (isGsSlug(hit)) { pickSatellite(hit, { fly: false }); return; }
     pickSatellite(hit, { fly: !inBridge });
     // 雷达回波星发不出探测包；已经识别过的星也不用再探一次。
     const echo = echoInfo(hit);

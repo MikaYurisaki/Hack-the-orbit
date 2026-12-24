@@ -79,7 +79,7 @@ async def main():
         health = json.loads(urllib.request.urlopen(BASE + "/api/health", timeout=5).read())
         check("服务端形态为 range", health.get("edition") == "range", health.get("edition"))
         ver = await evaluate("document.querySelector('script[type=module]').src")
-        check("静态资源为 v=9m", "v=9m" in str(ver), ver)
+        check("静态资源为 v=9o", "v=9o" in str(ver), ver)
 
         # --- 1. 形态徽标可点 + 预览切换 ---
         badge_tag = await evaluate("document.getElementById('edition-badge').tagName")
@@ -123,7 +123,7 @@ async def main():
         check("FLAG 输入框提示 SATCTF", "SATCTF" in str(flag_ph), flag_ph)
 
         # 从服务端拉源码，确认三视图同源与旧弹窗禁用
-        src = urllib.request.urlopen(BASE + "/static/app.js?v=9m", timeout=5).read().decode("utf-8", "replace")
+        src = urllib.request.urlopen(BASE + "/static/app.js?v=9o", timeout=5).read().decode("utf-8", "replace")
         check("同源状态接口 /api/has/nodes 已挂载", '"/api/has/nodes"' in src)
         check("三视图同源刷新函数已定义", "async function refreshHasNodes()" in src)
         check("攻击页相机跟随目标星", "camera.position.add(delta)" in src)

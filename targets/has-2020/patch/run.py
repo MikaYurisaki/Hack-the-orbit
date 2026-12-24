@@ -26,7 +26,7 @@ FLAG = os.getenv("FLAG", "SATCTF{patch_placeholder}")
 SEED = os.getenv("SEED", "1234567890")
 PUBLIC_HOST = os.getenv("RANGE_PUBLIC_HOST", "119.45.187.186")
 PORT_MIN = int(os.getenv("RANGE_PATCH_PORT_MIN", "17243"))
-PORT_MAX = int(os.getenv("RANGE_PATCH_PORT_MAX", "17263"))
+PORT_MAX = int(os.getenv("RANGE_PATCH_PORT_MAX", "17252"))
 
 
 def out(data: bytes) -> None:
