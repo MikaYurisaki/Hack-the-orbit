@@ -373,10 +373,13 @@ class LinkProxy:
         announce: bool = True,
         bandwidth: int | None = None,
     ) -> None:
-        """单方向转发：每个数据块都按当下轨道几何注入丢包、带宽与时延。
+        """单方向转发：每个数据块都按当下轨道几何注入误码重传、带宽与时延。
 
-        姿态耦合就在这里兑现：指向误差 -> 主瓣增益下降 -> 额外丢包上升、
-        可用带宽下降。玩家把姿控写坏之后，自己的 shell 会先变卡，然后断。
+        姿态耦合就在这里兑现：指向误差 -> 主瓣增益下降 -> 误码率上升、
+        可用带宽下降。误码不静默丢字节（那会把上层协议直接打坏：SSH 会
+        MAC 失败断连、nc 会出现缺字），而是等一个 RTO 退避后重传同一块，
+        终端上表现为卡顿和吞吐下降；连续重传失败才判定链路失步断开。
+
         announce=False 用于真实主机：平台不往字节流里塞自己的提示文本，
         否则 ssh 客户端会把它们当协议数据，直接报错断开。
         """
@@ -391,24 +394,25 @@ class LinkProxy:
             cur = self.attach_attitude(self._context(self.state_getter(), slug), team_id, slug)
             ok, why = self.contact_gate(cur)
             if not ok:
-                if announce:
-                    try:
-                        detail = ("姿态失控，天线指向偏出可用范围" if why == "attitude_lost"
-                                  else why)
-                        dst.write(f"\n[LINK LOST] {detail}\n".encode())
-                        await dst.drain()
-                    except Exception:
-                        pass
+                await self._link_lost(dst, why, announce)
                 return
-            # 星地段误码叠加每段 ISL 的转发丢包，跳数越多越容易丢；
-            # 指向误差再叠一层与增益成反比的额外丢包。
-            hops = int(cur.get("route_hops", 0) or 0)
-            per_hop = self._isl_loss(cur)
-            loss = 1.0 - (1.0 - cur["loss_probability"]) * ((1.0 - per_hop) ** hops)
-            extra = float(cur.get("attitude_extra_loss", 0.0) or 0.0)
-            loss = 1.0 - (1.0 - loss) * (1.0 - extra)
-            if random.random() < loss:
-                continue
+            # 链路层误码：按块判定；误码 -> RTO 退避重传（阻塞而不是丢数据）。
+            attempts = 0
+            while True:
+                loss = self._block_loss(cur)
+                if loss <= 0 or random.random() >= loss:
+                    break
+                attempts += 1
+                if attempts > config.LINK_MAX_RETRIES:
+                    await self._link_lost(dst, "link_error", announce)
+                    return
+                await asyncio.sleep(self._rto_seconds(cur, attempts))
+                cur = self.attach_attitude(
+                    self._context(self.state_getter(), slug), team_id, slug)
+                ok, why = self.contact_gate(cur)
+                if not ok:
+                    await self._link_lost(dst, why, announce)
+                    return
             # 天线增益掉多少，可用带宽就掉多少（同一条链路预算）。
             limit = max(200.0, base_limit * float(cur.get("attitude_bandwidth_scale", 1.0) or 1.0))
             now = time.monotonic()
@@ -425,6 +429,39 @@ class LinkProxy:
             )) / 1000.0)
             dst.write(data)
             await dst.drain()
+
+    @staticmethod
+    def _block_loss(cur: dict) -> float:
+        """单块误码概率：星地段 × 每跳 ISL 转发 × 姿态指向额外误码。"""
+        hops = int(cur.get("route_hops", 0) or 0)
+        per_hop = LinkProxy._isl_loss(cur)
+        loss = 1.0 - (1.0 - float(cur.get("loss_probability", 0.0))) * ((1.0 - per_hop) ** hops)
+        extra = float(cur.get("attitude_extra_loss", 0.0) or 0.0)
+        return max(0.0, 1.0 - (1.0 - loss) * (1.0 - extra))
+
+    @staticmethod
+    def _rto_seconds(cur: dict, attempt: int) -> float:
+        """重传超时：基准 + 两倍传播时延，按 attempt 指数退避并加抖动。"""
+        prop = float(cur.get("total_one_way_ms", cur.get("delay_one_way_ms", 0.0)) or 0.0) / 1000.0
+        cap = min(config.LINK_RTO_MAX_SEC,
+                  (config.LINK_RTO_BASE_SEC + 2.0 * prop) * (2 ** (attempt - 1)))
+        return cap * random.uniform(0.85, 1.15)
+
+    async def _link_lost(self, dst: asyncio.StreamWriter, why: str, announce: bool) -> None:
+        """链路断开回执。announce=False 的真实主机通道不写任何提示文本。"""
+        if not announce:
+            return
+        if why == "attitude_lost":
+            detail = "姿态失控，天线指向偏出可用范围"
+        elif why == "link_error":
+            detail = "连续重传失败，链路失步（误码超过链路预算）"
+        else:
+            detail = why
+        try:
+            dst.write(f"\n[LINK LOST] {detail}\n".encode())
+            await dst.drain()
+        except Exception:
+            pass
 
     async def _handle_raw(
         self,

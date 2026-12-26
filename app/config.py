@@ -242,8 +242,15 @@ BANDWIDTH_BYTES_PER_SEC = 8192
 CHUNK_SIZE = 1024
 
 # 真实主机靶机是交互式会话，带宽不能按遥测口径卡（SSH 一次密钥交换要几 KB），
-# 时延与丢包仍然照常注入。
+# 时延与误码仍然照常注入。
 RAW_BANDWIDTH_BYTES_PER_SEC = 65536
+
+# 链路层误码 → 重传。误码不破坏字节流（那会让 SSH 直接断、nc 出现乱码），
+# 而是按 RTO 退避重传同一块：终端上表现为卡顿/吞吐下降；连续失败超过
+# LINK_MAX_RETRIES 次才判定链路失步断开。
+LINK_MAX_RETRIES = 4
+LINK_RTO_BASE_SEC = 0.25
+LINK_RTO_MAX_SEC = 3.0
 
 # 动态 flag 签名密钥，生产环境应从环境变量注入
 FLAG_SECRET = os.environ.get("RANGE_FLAG_SECRET", "m1-local-demo-secret-change-me")
@@ -281,8 +288,8 @@ ORBIT_DEFS: dict[str, dict] = {
         "short": "LEO",
         "mode": "sgp4",
         "min_elev_deg": 10.0,
-        "loss_floor": 0.01,
-        "loss_slope": 0.08,
+        "loss_floor": 0.02,
+        "loss_slope": 0.10,
         "color": "#2f8f6b",
         "note": "真实 TLE 驱动，10 颗星 / 2 个轨道面，过境只有几分钟，LOS 后必须等待下一圈。",
         "constellation": {
@@ -307,8 +314,8 @@ ORBIT_DEFS: dict[str, dict] = {
         "phase_deg": 210.0,
         "epoch": "2026-11-23T00:00:00Z",
         "min_elev_deg": 5.0,
-        "loss_floor": 0.005,
-        "loss_slope": 0.03,
+        "loss_floor": 0.01,
+        "loss_slope": 0.05,
         "color": "#7a5cc4",
         "note": "典型导航星座高度，10 颗星分两轨道面，约 12 小时一圈，可见窗口长，传播时延明显高于 LEO。",
         "constellation": {
@@ -328,8 +335,8 @@ ORBIT_DEFS: dict[str, dict] = {
         "mode": "fixed_longitude",
         "alt_km": 35786.0,
         "min_elev_deg": 5.0,
-        "loss_floor": 0.002,
-        "loss_slope": 0.01,
+        "loss_floor": 0.005,
+        "loss_slope": 0.02,
         "color": "#c47a1e",
         "note": "4 颗主经度中继星 + 6 颗附加中继星，对西安近乎恒定可见，单程传播时延约 120ms，与 LEO 的切换体验完全不同。",
         "constellation": {
