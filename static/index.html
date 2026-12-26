@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>HACK THE ORBIT // 卫星网络安全靶场</title>
+<title>Hack the Orbit · 卫星网络安全靶场</title>
 <link rel="preload" href="/static/fonts/Rajdhani-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/static/fonts/ChakraPetch-500.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/static/style.css?v=9q">
+<link rel="stylesheet" href="/static/style.css?v=9q-r2">
 </head>
 <body data-view="welcome">
 <div class="fx-grid" aria-hidden="true"></div>
@@ -18,9 +18,9 @@
     <b>HACK <span>THE</span> ORBIT</b>
   </div>
   <div class="nav-tabs">
-    <button class="nav-tab active" data-view="welcome">任务首页</button>
+    <button class="nav-tab active" data-view="welcome">概览</button>
     <button class="nav-tab" data-view="has">真题靶场</button>
-    <button class="nav-tab" data-view="bridge">作战视图</button>
+    <button class="nav-tab" data-view="bridge">指挥中心</button>
     <button class="nav-tab" data-view="attack">攻击终端</button>
   </div>
   <div class="topbar-right">
@@ -39,52 +39,52 @@
 <div class="view view-welcome" id="view-welcome">
   <div class="landing">
     <div class="landing-copy">
-      <div class="eyebrow">GROUND SEGMENT · XI'AN</div>
+      <div class="eyebrow">西安地面站 · SGP4</div>
       <h1 class="glitch" data-text="HACK THE ORBIT">HACK THE<em>ORBIT</em></h1>
 
       <div class="airlock" id="airlock">
         <div class="airlock-head">
-          <i></i><span class="airlock-tag">OPERATOR ACCESS</span>
-          <b id="airlock-state">NO SESSION</b>
+          <i></i><span class="airlock-tag">队伍登录</span>
+          <b id="airlock-state">未登录</b>
         </div>
         <div class="airlock-form" id="airlock-form">
           <label class="airlock-field">
-            <span>CALLSIGN</span>
-            <input id="team-name" placeholder="队伍代号" autocomplete="username" maxlength="24">
+            <span>队伍代号</span>
+            <input id="team-name" placeholder="2–24 个字符" autocomplete="username" maxlength="24">
           </label>
           <label class="airlock-field">
-            <span>PASSCODE</span>
-            <input id="team-pass" type="password" placeholder="口令（≥4 位）" autocomplete="current-password" maxlength="64">
+            <span>口令</span>
+            <input id="team-pass" type="password" placeholder="至少 4 位" autocomplete="current-password" maxlength="64">
           </label>
           <div class="airlock-actions">
-            <button id="btn-register" class="btn-primary">建立身份</button>
+            <button id="btn-register" class="btn-primary">注册</button>
             <button id="btn-login" class="btn-outline">登录</button>
           </div>
         </div>
         <div class="airlock-live" id="airlock-live" hidden>
           <div class="airlock-live-row">
-            <div><span>CALLSIGN</span><b id="al-name">--</b></div>
-            <div><span>SCORE</span><b id="al-score">0</b></div>
-            <div><span>UPLINK</span><b id="al-port">--</b></div>
+            <div><span>队伍代号</span><b id="al-name">--</b></div>
+            <div><span>得分</span><b id="al-score">0</b></div>
+            <div><span>上行端口</span><b id="al-port">--</b></div>
           </div>
           <button id="btn-logout" class="airlock-logout">退出登录</button>
         </div>
       </div>
 
       <button id="btn-enter-bridge" class="cta-button">
-        <span class="cta-label">进入作战视图</span>
-        <span class="cta-sub">MISSION BOARD</span>
+        <span class="cta-label">进入指挥中心</span>
+        <span class="cta-sub">查看当前可访问目标</span>
       </button>
     </div>
     <div class="landing-globe">
       <div class="landing-globe-host" id="globe-host">
         <canvas id="globe" width="1170" height="545"></canvas>
         <div class="globe-scanline" aria-hidden="true"></div>
-        <div class="globe-corner tl">34.3416N / 108.9398E</div>
+        <div class="globe-corner tl">34.34°N 108.94°E</div>
         <div class="globe-corner br">SGP4 · <span id="tle-source">--</span></div>
         <div class="direct-panel" id="direct-panel">
-          <div class="dp-head"><i></i>GROUND LINK</div>
-          <div class="dp-num"><b id="dp-count">--</b><span>可直连 / <em id="dp-total">27</em> 星</span></div>
+          <div class="dp-head"><i></i>地面站直连</div>
+          <div class="dp-num"><b id="dp-count">--</b><span>颗可直连 / 共 <em id="dp-total">27</em> 星</span></div>
           <div class="dp-rows">
             <div><span class="dp-dot leo"></span>LEO<b id="dp-leo">--</b></div>
             <div><span class="dp-dot meo"></span>MEO<b id="dp-meo">--</b></div>
@@ -99,14 +99,14 @@
         <button class="sat-card-close" id="sc-close" aria-label="关闭">✕</button>
         <div class="sat-card-top">
           <span class="sat-id" id="sc-id">--</span>
-          <span class="sat-badge" id="sc-state">NOMINAL</span>
+          <span class="sat-badge" id="sc-state">正常</span>
         </div>
         <div class="sat-name" id="sc-name">--</div>
         <div class="sat-tags">
           <span id="sc-orbit">LEO</span>
           <span id="sc-source">TLE</span>
         </div>
-        <div class="sat-brief" id="sc-brief">TM LOCK · NOMINAL</div>
+        <div class="sat-brief" id="sc-brief">遥测正常</div>
         <div class="sc-chal" id="sc-chal"><span>题目</span><b id="sc-chal-name">--</b><em id="sc-chal-slug"></em></div>
         <div class="sat-kv" id="sc-kv">
           <div><span>仰角</span><b id="sc-elev">--</b></div>
@@ -149,7 +149,7 @@
   </div>
 
   <div class="orbit-strip" id="orbit-compare"></div>
-  <div class="teacher-row"><a href="/api/teacher/export.csv" download>教师端导出 CSV</a></div>
+  <div class="teacher-row"><a href="/api/teacher/export.csv" download>导出成绩 CSV</a></div>
   <div class="hidden-metrics" aria-hidden="true">
     <span id="m-orbit"></span><span id="m-sat"></span><span id="m-sat-id"></span><span id="m-ho-seq"></span>
     <span id="m-hops"></span><span id="m-isl-km"></span><span id="m-isl-delay"></span>
@@ -163,19 +163,19 @@
 <div class="view view-has" id="view-has">
   <div class="has-head">
     <div class="has-title">
-      <div class="eyebrow">HACK-A-SAT 2020 QUALIFIER · OPEN CTF</div>
-      <h2>真题靶场 <em>CHALLENGES</em></h2>
-      <p>34 道真题已挂到星座节点上。攻破节点，解锁下一跳。</p>
+      <div class="eyebrow">HACK-A-SAT 2020 QUALIFIER</div>
+      <h2>真题靶场</h2>
+      <p>按星座节点状态开放。攻破节点，解锁下一跳。</p>
     </div>
     <div class="has-stats">
-      <div><span>题目总数</span><b id="has-count">--</b></div>
+      <div><span>题目</span><b id="has-count">--</b></div>
       <div><span>分类</span><b>7</b></div>
-      <div><span>届次</span><b>2020</b></div>
+      <div><span>年份</span><b>2020</b></div>
     </div>
   </div>
   <div class="has-source">
-    <span class="has-source-tag">SRC</span>
-    <a id="has-repo-link" href="https://github.com/cromulencellc/hackasat-qualifier-2020" target="_blank" rel="noopener">Hack-a-Sat 2020 官方题源 ↗</a>
+    <span class="has-source-tag">来源</span>
+    <a id="has-repo-link" href="https://github.com/cromulencellc/hackasat-qualifier-2020" target="_blank" rel="noopener">Hack-a-Sat 2020 官方题库 ↗</a>
   </div>
   <div class="has-cats" id="has-cats"></div>
 </div>
@@ -184,29 +184,29 @@
 <div class="view view-bridge" id="view-bridge">
   <div class="bridge">
     <div class="bridge-top">
-      <span class="status-chip" id="bridge-status">状态 · 未开始</span>
+      <span class="status-chip" id="bridge-status">未登录</span>
       <div class="bridge-top-mid">
-        <span class="bridge-tag">ORBITAL COMMAND</span>
+        <span class="bridge-tag">指挥中心</span>
         <span class="bridge-sep">/</span>
-        <span class="bridge-tag dim">SECTOR <b id="bridge-orbit">LEO</b></span>
+        <span class="bridge-tag dim">当前轨道 <b id="bridge-orbit">LEO</b></span>
       </div>
       <div class="bridge-top-right">
         <span class="bridge-clock" id="bridge-clock">--:--:--</span>
-        <span class="bridge-tag dim">LINK <b id="bridge-link">--</b></span>
-        <span class="bridge-tag dim" id="bridge-blue-wrap">BLUE <b id="bridge-blue">--</b></span>
+        <span class="bridge-tag dim">链路 <b id="bridge-link">--</b></span>
+        <span class="bridge-tag dim" id="bridge-blue-wrap">蓝军 <b id="bridge-blue">--</b></span>
       </div>
     </div>
 
     <div class="bridge-main">
       <aside class="mission-panel" id="mission-panel">
         <div class="mp-head">
-          <span>MISSION BOARD</span>
+          <span>任务面板</span>
           <b id="mp-progress">0 / 13</b>
         </div>
         <div class="mp-section">
           <span class="mp-k">当前目标</span>
           <b class="mp-v" id="mp-target">--</b>
-          <span class="mp-sub" id="mp-target-orbit">尚未锁定</span>
+          <span class="mp-sub" id="mp-target-orbit">未选择目标</span>
         </div>
         <div class="mp-section">
           <span class="mp-k">可见窗口</span>
@@ -214,11 +214,11 @@
           <span class="mp-sub" id="mp-window-note">等待过境</span>
         </div>
         <div class="mp-section">
-          <span class="mp-k">跳板链 / 已攻破</span>
-          <div class="mp-chain" id="mp-chain"><span class="mp-chain-empty">尚未攻破任何卫星</span></div>
+          <span class="mp-k">已攻破节点</span>
+          <div class="mp-chain" id="mp-chain"><span class="mp-chain-empty">尚未攻破节点</span></div>
         </div>
         <div class="mp-section mp-gs">
-          <span class="mp-k">地面站 · 入口与敌方站</span>
+          <span class="mp-k">地面站</span>
           <div class="mp-gs-list" id="mp-gs-list"></div>
         </div>
         <div class="mp-section mp-legend">
@@ -240,14 +240,14 @@
         <div class="screen-corner bl"></div>
         <div class="screen-corner br"></div>
         <div class="screen-hud top">
-          <span>TACTICAL MAP // 混合星座</span>
-          <span id="screen-count">-- NODES</span>
-          <span class="direct-chip" id="screen-direct">DIRECT --</span>
-          <span id="contact-window" class="contact-window">CONTACT --</span>
+          <span>星图 · 混合星座</span>
+          <span id="screen-count">-- 个节点</span>
+          <span class="direct-chip" id="screen-direct">直连 --</span>
+          <span id="contact-window" class="contact-window">接触 --</span>
         </div>
         <div class="screen-hud bottom">
-          <span id="screen-target">TARGET --</span>
-          <span class="engage" id="screen-engage">NO TARGET</span>
+          <span id="screen-target">目标 --</span>
+          <span class="engage" id="screen-engage">未选择目标</span>
           <span id="screen-route">--</span>
         </div>
       </div>
@@ -260,11 +260,11 @@
         <div class="intel-id" id="bi-sat">--</div>
         <div class="intel-sub" id="bi-sub">--</div>
         <div class="intel-block">
-          <span class="intel-k">遥测帧</span>
+          <span class="intel-k">遥测</span>
           <p id="bi-title">--</p>
         </div>
         <div class="intel-block">
-          <span class="intel-k">轨道根数</span>
+          <span class="intel-k">轨道</span>
           <p id="bi-brief">--</p>
         </div>
         <div class="intel-grid">
@@ -321,10 +321,10 @@
     <div class="cockpit">
       <div class="console left">
         <span class="console-k">接入星</span><b id="bridge-sat">--</b>
-        <span class="console-k">ISL 跳数</span><b id="bridge-hop">--</b>
+        <span class="console-k">星间跳数</span><b id="bridge-hop">--</b>
       </div>
       <div class="console center">
-        <span class="console-k">跳板链进度</span>
+        <span class="console-k">节点进度</span>
         <div class="console-slots" id="bridge-slots"></div>
       </div>
       <div class="console right">
@@ -361,7 +361,7 @@
       <div class="net-table-wrap">
         <table class="net-table">
           <thead><tr><th>节点</th><th>IP</th><th>段</th><th>状态</th><th>跳</th><th>RTT</th></tr></thead>
-          <tbody id="net-routes"><tr><td colspan="6" class="net-empty">先建立身份并进入视图</td></tr></tbody>
+          <tbody id="net-routes"><tr><td colspan="6" class="net-empty">登录后查看路由</td></tr></tbody>
         </table>
       </div>
       <div class="hint-line">测控站 <span>10.32.1.53</span> 属隔离网，任何探测返回 <span>ttc_hardened</span>；只能读星上遥测。</div>
@@ -463,12 +463,12 @@
   <div class="attack-head">
     <button id="btn-back-bridge" class="ghost-button">← 返回靶场</button>
     <div class="attack-heading">
-      <h2>ATTACK CONSOLE</h2>
-      <div class="attack-sub">TARGET <span id="a-target-sub">--</span></div>
+      <h2>攻击终端</h2>
+      <div class="attack-sub">目标 <span id="a-target-sub">--</span></div>
     </div>
-    <div class="attack-status" id="attack-status"><span class="pulse-dot"></span> <b id="attack-link">LINK --</b></div>
+    <div class="attack-status" id="attack-status"><span class="pulse-dot"></span> <b id="attack-link">未连接</b></div>
     <div class="contact-timer" id="contact-timer" hidden>
-      <span class="ct-k">CONTACT</span>
+      <span class="ct-k">接触窗口</span>
       <b id="ct-remain">--</b>
       <span class="ct-sub" id="ct-sub">直连剩余</span>
     </div>
@@ -479,7 +479,7 @@
       <div class="atk-globe-wrap" id="atk-globe-host"></div>
       <div class="atk-warn" id="atk-warn" hidden></div>
       <section class="panel atk-sat-panel">
-        <div class="panel-head"><h2 id="ak-title">卫星实时状态</h2><span class="live-tag" id="ak-state">--</span></div>
+        <div class="panel-head"><h2 id="ak-title">节点状态</h2><span class="live-tag" id="ak-state">--</span></div>
         <div class="atk-sat-kv" id="ak-kv">
           <div><span>节点</span><b id="ak-node">--</b></div>
           <div><span>轨道</span><b id="ak-orbit">--</b></div>
@@ -509,7 +509,7 @@
           <p class="hd-desc" id="ad-desc">--</p>
           <div class="hd-play" id="ad-play" hidden>
             <div class="hd-steps">
-              <div class="hd-step" id="ad-step-attach"><span>附件</span><a id="ad-attach" href="#" download>下载 ↓</a></div>
+              <div class="hd-step" id="ad-step-attach"><span>附件</span><a id="ad-attach" href="#" download>下载</a></div>
               <div class="hd-step" id="ad-step-connect"><span>连接</span><code id="ad-connect">nc ...</code><button class="hd-copy" id="ad-copy" type="button">复制</button></div>
               <div class="hd-step hd-step-first" id="ad-step-first"><span>首行</span><code id="ad-firstline">TEAM ...</code></div>
             </div>
@@ -538,7 +538,7 @@
 <!-- 链路事件告警：卫星脱离接触 / 直连转星间中继 -->
 <div class="link-alert" id="link-alert" hidden role="alertdialog" aria-modal="true" aria-labelledby="link-alert-title">
   <div class="link-alert-box" data-kind="info">
-    <div class="link-alert-kicker" id="link-alert-kicker">LINK EVENT</div>
+    <div class="link-alert-kicker" id="link-alert-kicker">链路事件</div>
     <h2 id="link-alert-title">链路状态变化</h2>
     <div class="link-alert-body" id="link-alert-body"></div>
     <div class="link-alert-meta" id="link-alert-meta"></div>
@@ -555,6 +555,6 @@
   }
 }
 </script>
-<script type="module" src="/static/app.js?v=9q"></script>
+<script type="module" src="/static/app.js?v=9q-r2"></script>
 </body>
 </html>
