@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from '/static/vendor/OrbitControls.js';
-import { HAS_CATEGORIES, HAS_TOTAL, HAS_REPO } from '/static/has2020.js?v=9q-r2';
+import { HAS_CATEGORIES, HAS_TOTAL, HAS_REPO } from '/static/has2020.js?v=9q-r4';
 
 const EARTH_RADIUS_KM = 6378.137;
 const GS_LAT = 34.3416 * Math.PI / 180;
@@ -285,7 +285,7 @@ function renderHasBoard() {
             <span class="hc-relay-mark" title="需要星间多跳转发">中继</span>
             <div class="hc-top">
               <span class="hc-id">${escapeHtml(c.slug)}</span>
-              <span class="hc-diff" title="官方难度 ${c.diff}/5">难度 ${c.diff}/5</span>
+              <span class="hc-diff" title="${c.diffOfficial === false ? "难度评估" : "官方难度"} ${c.diff}/5">难度 ${c.diff}/5</span>
             </div>
             <span class="hc-tower" title="地面站 · 直接访问" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -370,6 +370,24 @@ async function refreshHasNodes() {
         }
       }
     }
+    // 未绑定物理节点的独立题（例如 HaaS 2022 的 3 道机动题）：直接可做，
+    // 不占用 32 个物理节点；不编造节点/轨道状态。
+    document.querySelectorAll(".has-card").forEach((card) => {
+      const slug = card.dataset.slug;
+      if ((data.items || {})[slug]) return;
+      // 只给已上线的独立题加标签；原待部署的 spacedb/spacerace 保持待部署样式。
+      if (!card.querySelector(".hc-deploy.ready")) return;
+      card.dataset.state = "DIRECT";
+      card.dataset.kind = "independent";
+      const badge = card.querySelector(".hc-node");
+      if (badge) {
+        badge.innerHTML = '<span class="hc-node-id">独立题</span>'
+          + '<span class="hc-node-label">无需绑定节点</span>'
+          + '<span class="hc-state direct">可直接做</span>';
+      }
+      const stamp = card.querySelector(".hc-stamp");
+      if (stamp) stamp.style.display = "none";
+    });
     if (document.body.dataset.view === "attack") renderAttackView();
     else renderSelectedCard();
     return data;
@@ -657,7 +675,7 @@ function openHasDetail(cat, ch) {
   $("hd-mode").textContent = MODE_LABEL[ch.mode] || ch.mode;
   $("hd-desc").textContent = ch.desc;
   $("hd-slug").textContent = ch.slug;
-  $("hd-repo").href = HAS_REPO;
+  $("hd-repo").href = cat.repo || HAS_REPO;
 
   // 做题区：只对已部署题开放
   const play = $("hd-play"), pending = $("hd-pending");
@@ -678,6 +696,8 @@ function openHasDetail(cat, ch) {
     $("hd-attach").textContent = "下载附件";
     $("hd-attach").href = "#";
     $("hd-submit-btn").onclick = () => hasSubmitFlag(ch);
+    // 独立题没有物理节点，攻击终端（按节点锁定目标）不适用；仅保留题目内做题/提交。
+    $("hd-enter").hidden = !hasNodeOf(ch.slug);
     $("hd-enter").onclick = () => {
       const item = hasNodeOf(ch.slug);
       if (item && item.state === "OUT") { toast("目标不在通信范围", "warn"); return; }

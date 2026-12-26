@@ -84,13 +84,13 @@ async def main():
 
         # 2. 分类与卡片
         cat_count = await evaluate("document.querySelectorAll('.has-cat').length")
-        check("渲染 7 个分类", cat_count == 7, cat_count)
+        check("渲染 8 个分类", cat_count == 8, cat_count)
         card_count = await evaluate("document.querySelectorAll('.has-card').length")
-        check("渲染 34 道题卡", card_count == 34, card_count)
+        check("渲染 37 道题卡", card_count == 37, card_count)
         total_label = await evaluate("document.getElementById('has-count').textContent")
-        check("题数统计显示 34", str(total_label) == "34", total_label)
+        check("题数统计显示 37", str(total_label) == "37", total_label)
         cat_names = await evaluate("Array.from(document.querySelectorAll('.has-cat-name b')).map(e=>e.textContent).join('|')")
-        check("7 类名称齐全", all(n in str(cat_names) for n in ["新兵", "天文", "卫星平台", "地面段", "通信", "载荷", "综合"]), cat_names)
+        check("8 类名称齐全", all(n in str(cat_names) for n in ["新兵", "天文", "卫星平台", "地面段", "通信", "载荷", "综合", "HaaS 2022"]), cat_names)
 
         # 3. 卡片内容（名 + 描述 + 交互形式），抽查第一张
         first_name = await evaluate("document.querySelector('.has-card .hc-name')?.textContent")
@@ -127,7 +127,7 @@ async def main():
         dv2 = await evaluate("document.body.dataset.view")
         check("清除身份后仍停留在靶场（免登录）", dv2 == "has", dv2)
         cards2 = await evaluate("document.querySelectorAll('.has-card').length")
-        check("免登录卡片仍全部渲染", cards2 == 34, cards2)
+        check("免登录卡片仍全部渲染", cards2 == 37, cards2)
 
         # 7. 无 JS 报错
         errs = await evaluate("window.__hasErrors ? window.__hasErrors.length : 0")

@@ -59,8 +59,9 @@ async def main():
         await ev("document.querySelector('.nav-tab[data-view=has]').click()")
         await asyncio.sleep(1.5)
         check("进入真题靶场", await ev("document.body.dataset.view") == "has")
-        check("可做题卡片 31 道", await ev("document.querySelectorAll('.hc-deploy.ready').length") == 31)
+        check("可做题卡片 34 道", await ev("document.querySelectorAll('.hc-deploy.ready').length") == 34)
         check("待部署卡片 3 道", await ev("document.querySelectorAll('.hc-deploy.pending').length") == 3)
+        check("HaaS 2022 独立题 3 道", await ev("document.querySelectorAll('.has-card[data-kind=independent]').length") == 3)
         check("节点状态已同步到卡片", await ev("document.querySelectorAll('.has-card:not([data-state=OUT])').length") > 0)
         check("GEO 新手题恒定直连", await ev("document.querySelector('.has-card[data-slug=basic-file]').dataset.state") == "DIRECT")
 

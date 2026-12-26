@@ -21,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = os.path.dirname(HERE)  # targets/has-2020
+BASE2022 = os.path.join(os.path.dirname(BASE), "has-2022")
 
 SEED_MAP = {}
 SEED_MAP_PATH = ""
@@ -198,6 +199,39 @@ def build_routes(antenna_port: int):
             "cwd": os.path.join(BASE, "monroe"),
             "cmd": [py, "-u", "run.py"],
             "env": {"TIMEOUT": "300"},
+        },
+        # HaaS 3 2022 资格赛官方公开题（官方目录/源码未改动）
+        "black_hole": {
+            "port": 17236,
+            "cwd": os.path.join(BASE2022, "black_hole", "challenge"),
+            "cmd": [py, "-u", os.path.join(BASE2022, "black_hole", "challenge", "chal.py")],
+            "env": {"TIMEOUT": "300"},
+        },
+        "sunfun": {
+            "port": 17237,
+            # 官方 challenge.py 从当前目录读取 sat.tle / de440s.bsp；
+            # 运行目录用官方 static/，脚本仍从官方 challenge/ 启动（不改源码）。
+            "cwd": os.path.join(BASE2022, "sunfun", "static"),
+            "cmd": [py, "-u", os.path.join(BASE2022, "sunfun", "challenge", "challenge.py")],
+            "env": {
+                "TIMEOUT": "120",
+                # 项目主环境 skyfield 1.18 过旧；用隔离的官方 PyPI skyfield 1.49。
+                "PYTHONPATH": os.path.join(BASE2022, "runtime", "skyfield149"),
+            },
+        },
+        "dijkstar": {
+            "port": 17238,
+            # 官方 challenge.py 通过 /challenge/test.sh 调用随题二进制；
+            # 只读挂载到 /challenge + 已有 python:3.12-slim 基础镜像，保持原始路径与源码。
+            "cwd": BASE2022,
+            "cmd": [
+                "docker", "run", "--rm", "-i",
+                "-v", os.path.join(BASE2022, "dijkstar", "challenge") + ":/challenge:ro",
+                "-w", "/challenge",
+                "-e", "SEED", "-e", "FLAG", "-e", "TIMEOUT",
+                "python:3.12-slim", "python3", "-u", "challenge.py",
+            ],
+            "env": {"TIMEOUT": "120"},
         },
     }
 

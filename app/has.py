@@ -33,6 +33,7 @@ from . import config
 
 SEED_MAP_PATH = config.DATA_DIR / "has_seed_map.json"
 HAS_DIR = config.ROOT / "targets" / "has-2020"
+HAS2022_DIR = config.ROOT / "targets" / "has-2022"
 ATTACH_DIR = HAS_DIR / "antenna" / "static"
 ATTACH_CACHE = config.DATA_DIR / "has_attach"
 
@@ -192,6 +193,20 @@ DEPLOYED: dict[str, dict] = {
         "kind": "file", "port": None,
         "attach_name": "challenge.wav",
         "attach_label": "challenge.wav（被噪声与频偏干扰的 DQPSK 遥测采样）",
+    },
+    # HaaS 3 2022 资格赛官方公开题（cromulencellc/hackasat-qualifier-2022）
+    # 均为 stdin/stdout，原样从环境变量 FLAG 输出本队 flag。
+    "black_hole": {
+        "kind": "nc", "port": 17236,
+        "attach_name": "", "attach_label": "",
+    },
+    "sunfun": {
+        "kind": "nc", "port": 17237,
+        "attach_name": "", "attach_label": "",
+    },
+    "dijkstar": {
+        "kind": "nc", "port": 17238,
+        "attach_name": "", "attach_label": "",
     },
 }
 

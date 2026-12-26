@@ -135,6 +135,22 @@ export const HAS_CATEGORIES = [
         desc: "有台不明发射机占着你的频段。8 颗卫星都收到了信号，找出伪基站在哪。" },
     ],
   },
+  {
+    id: "has2022",
+    en: "Hack-a-Sat 3 Qualifier 2022",
+    cn: "HaaS 2022 资格赛",
+    color: "#9d8df1",
+    tag: "Crypto / 姿控 / 路由逆向",
+    repo: "https://github.com/cromulencellc/hackasat-qualifier-2022",
+    challenges: [
+      { name: "Black Hole", slug: "black_hole", diff: 2, mode: "nc", deployed: true,
+        desc: "卫星每次连接都会更换编码方式。它给出一条编码后的报文，需要在有限次提问中还原原文并送回卫星。" },
+      { name: "Fun in the Sun", slug: "sunfun", diff: 2, mode: "nc", deployed: true,
+        desc: "在指定时刻，计算卫星太阳帆板（-X 轴）指向太阳所需的姿态四元数。" },
+      { name: "Once Unop a Dijkstar", slug: "dijkstar", diff: 3, diffOfficial: false, mode: "nc", deployed: true,
+        desc: "Starlunk 的路由程序被破坏。修正它，算出从邮轮到檀香山应经过的卫星路线。" },
+    ],
+  },
 ];
 
 export const HAS_TOTAL = HAS_CATEGORIES.reduce((n, c) => n + c.challenges.length, 0);

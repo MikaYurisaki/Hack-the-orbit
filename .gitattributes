@@ -26,3 +26,8 @@ targets/has-2020/rfmagic/vmips binary
 
 # SPARC/RTEMS 固件二进制（challenge.elf 与附件 test.elf）
 *.elf binary
+
+# HaaS 2022 官方无扩展名二进制与上游校验清单：必须逐字节一致，禁止换行归一化
+targets/has-2022/dijkstar/challenge/once_unop_a_dijkstar binary
+targets/has-2022/dijkstar/solver/once_unop_a_dijkstar binary
+targets/has-2022/SHA256SUMS.upstream binary
