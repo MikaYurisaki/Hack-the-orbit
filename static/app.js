@@ -541,7 +541,7 @@ function renderAttackView() {
     const eff = node && node.effect;
     if (eff && (eff.degraded || eff.attitude_state === "TUMBLE" || eff.attitude_state === "LOST")) {
       warn.hidden = false; warn.classList.remove("is-out");
-      warn.innerHTML = `<b>${escapeHtml(node.node)} 已被攻破</b> · 姿态${attitudeLabel(eff.attitude_state)}`
+      warn.innerHTML = `<b>${escapeHtml(node.node)} 已被攻破</b> · ${attitudeLabel(eff.attitude_state)}`
         + ` · 指向误差 ${Number(eff.pointing_error_deg || 0).toFixed(1)}°`
         + ` · 链路余量 ${Number(eff.link_margin_db || 0).toFixed(1)} dB`
         + ` · 带宽 ${Math.round(Number(eff.bandwidth_scale ?? 1) * 100)}%`;
