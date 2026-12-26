@@ -1306,7 +1306,10 @@ async def has_open(request: Request):
     if slug not in has.DEPLOYED:
         return JSONResponse(status_code=404, content={"error": "not_deployed"})
     item = _has_node_item(team["id"], token, slug)
-    if item and item["state"] == "OUT":
+    # 过境门控只决定"何时能开题"。已经开过题的队伍，即使目标星此刻转出视野/链路，
+    # 仍可重新取回同一道题（seed/flag 不变），不因卫星运动丢失进度。
+    already = bool(has.status(team["id"], token, slug).get("opened"))
+    if item and item["state"] == "OUT" and not already:
         return JSONResponse(status_code=403, content={
             "error": "node_out_of_range", "node": item["node"],
             "message": f"目标节点 {item['node']} 当前不在通信范围内，等待过境或先攻破前置节点。",
@@ -1314,7 +1317,9 @@ async def has_open(request: Request):
     out = has.issue(team["id"], token, slug)
     out["node"] = item["node"] if item else config.HAS_NODE_MAP.get(slug)
     out["node_label"] = item["node_label"] if item else ""
+    out["node_kind"] = item["node_kind"] if item else ""
     out["state"] = item["state"] if item else "DIRECT"
+    out["opened"] = True
     out["los_in_sec"] = item.get("los_in_sec") if item else None
     out["aos_in_sec"] = item.get("aos_in_sec") if item else None
     return out
@@ -1347,11 +1352,8 @@ async def has_submit(request: Request):
     if team is None:
         return JSONResponse(status_code=401, content={"error": "invalid token"})
     item = _has_node_item(team["id"], token, slug)
-    if item and item["state"] == "OUT":
-        return JSONResponse(status_code=403, content={
-            "error": "node_out_of_range", "node": item["node"],
-            "message": f"目标节点 {item['node']} 当前不在通信范围内，无法提交。",
-        })
+    # 判据只看 flag 本身（由队伍 + 题号派生的 seed 决定，与卫星实时位置无关）。
+    # 卫星此刻在不在通信范围，最多影响"开题"这一步，不能影响已经拿到的答案判分。
     result = has.submit(team["id"], token, flag, slug)
     if result.get("ok"):
         node = (item or {}).get("node") or config.HAS_NODE_MAP.get(slug)
@@ -1373,9 +1375,11 @@ async def has_submit(request: Request):
                 from . import effects
                 eff = effects.apply(team["id"], slug, node)
                 if eff:
+                    result["effect"] = eff
                     add_event("node_effect", json.dumps(
                         {"team": team["id"], "node": node, "challenge": slug,
                          "effect": eff["kind"], "bias_deg": eff["bias_deg"]}))
+            result["node"] = node
             DB.commit()
         add_event("has_solved", json.dumps({"team": team["id"], "challenge": slug, "node": node}))
     return result

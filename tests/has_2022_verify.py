@@ -5,8 +5,10 @@ Run on the server (needs docker for dijkstar's upstream binary):
     cd /home/ubuntu/space-cyber-range
     ./.venv/bin/python tests/has_2022_verify.py [BASE_URL]
 
-It registers one temporary team, opens each challenge, runs its reference client
-against the bridge port, submits the returned SATCTF flag, and checks solved.
+It registers one temporary team, opens each challenge (if a bound LEO node is out
+of contact it writes a same-node prerequisite capture row, like a player who has
+already solved the other challenge on that node), runs each reference client
+against the bridge port, submits the returned flag, and checks solved.
 No real flag is printed.
 """
 from __future__ import annotations
@@ -15,6 +17,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -28,6 +31,13 @@ ROOT = Path(os.environ.get("RANGE_ROOT", "/home/ubuntu/space-cyber-range"))
 PY = ROOT / ".venv" / "bin" / "python"
 TARGETS = ROOT / "targets" / "has-2022"
 FLAG_RE = re.compile(r"SATCTF\{[0-9a-f]{20}\}")
+
+# slug -> (bridge port, bound satellite node)
+SPECS = [
+    ("black_hole", 17236, "G02"),
+    ("sunfun", 17237, "L01-01"),
+    ("dijkstar", 17238, "G03"),
+]
 
 passed = failed = 0
 
@@ -79,6 +89,25 @@ def tcp_port_open(port: int) -> bool:
         return False
 
 
+def ensure_reachable(reg: dict, token: str, slug: str) -> dict:
+    """目标星此刻不在直连/中继窗口时，写入同节点前置攻破记录（等价于解出该节点另一题）。"""
+    q = urllib.parse.urlencode({"token": token})
+    code, nodes = get("/api/has/nodes?" + q)
+    item = ((nodes.get("items") or {}).get(slug) or {}) if code == 200 else {}
+    if item and item.get("state") == "OUT":
+        node = item.get("node") or ""
+        db = sqlite3.connect(str(ROOT / "data" / "range.db"))
+        db.execute(
+            "INSERT OR IGNORE INTO has_node_capture(team_id,slug,node,solved_at) VALUES(?,?,?,?)",
+            (reg["id"], "prereq-" + node, node, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())),
+        )
+        db.commit()
+        db.close()
+        code, nodes = get("/api/has/nodes?" + q)
+        item = ((nodes.get("items") or {}).get(slug) or {}) if code == 200 else {}
+    return item
+
+
 def main() -> None:
     name = "has2022-" + time.strftime("%H%M%S")
     code, reg = post("/api/register", {"name": name, "password": "test1234"})
@@ -88,20 +117,20 @@ def main() -> None:
         print(f"==== HAS2022 VERIFY: {passed} PASS / {failed} FAIL ====")
         raise SystemExit(1)
 
-    specs = [
-        ("black_hole", 17236),
-        ("sunfun", 17237),
-        ("dijkstar", 17238),
-    ]
-    for slug, port in specs:
+    for slug, port, node in SPECS:
+        item = ensure_reachable(reg, token, slug)
+        check(
+            f"{slug} bound to satellite node {node}",
+            item.get("node") == node and item.get("node_kind") == "satellite",
+            item,
+        )
         code, info = post("/api/has/open", {"token": token, "slug": slug})
         check(
             f"{slug} open deployed nc port {port}",
             code == 200 and info.get("deployed") is True and info.get("kind") == "nc"
-            and info.get("port") == port and not info.get("node"),
+            and info.get("port") == port and info.get("node") == node,
             {"code": code, "info": {k: info.get(k) for k in ("deployed", "kind", "port", "node", "error")}},
         )
-        # Independent题走 has_map 之外的 DEPLOYED 放行；端口必须由 bridge 监听。
         check(f"{slug} bridge port {port} listening", tcp_port_open(port))
 
         script = TARGETS / slug / "solve_ref.py"
@@ -135,15 +164,25 @@ def main() -> None:
         code, info2 = post("/api/has/open", {"token": token, "slug": slug})
         check(f"{slug} reopen shows solved", code == 200 and info2.get("solved") is True, info2.get("solved"))
 
-    # 原 32 个节点映射与 3 道新独立题互不混淆
+    # 2022 三题与 2020 题共用同一颗星；原 32 条映射保留并追加 3 条
     code, nodes = get("/api/has/nodes?token=" + urllib.parse.quote(token))
     items = (nodes.get("items") or {}) if code == 200 else {}
-    check("old node map still 32 entries", len(nodes.get("map") or {}) == 32, len(nodes.get("map") or {}))
-    check("new slugs are independent (not in node items)",
-          all(slug not in items for slug, _ in specs), [s for s, _ in specs if s in items])
+    mp = (nodes.get("map") or {}) if code == 200 else {}
+    check("node map covers 35 entries (32 + 3 HaaS 2022)", len(mp) == 35, len(mp))
+    check("HaaS 2022 slugs are in node items",
+          all(s in items for s, _, _ in SPECS), [s for s, _, _ in SPECS if s not in items])
+    check("black_hole shares G02 with basic-service",
+          mp.get("black_hole") == mp.get("basic-service") == "G02", mp.get("basic-service"))
+    check("dijkstar shares G03 with basic-handoff",
+          mp.get("dijkstar") == mp.get("basic-handoff") == "G03", mp.get("basic-handoff"))
+    check("sunfun shares L01-01 with bus",
+          mp.get("sunfun") == mp.get("bus") == "L01-01", mp.get("bus"))
+    # 同星多题：解出 black_hole 不会把同节点的 basic-service 连带标成已解
+    bs = items.get("basic-service") or {}
+    check("solving black_hole does not mark basic-service solved",
+          bs.get("solved") is not True and bs.get("state") != "SOLVED", bs.get("state"))
     check("old pending cards remain mapped/pending",
-          all(s in items for s in ("vaxthesat", "spacedb", "spacerace")) is False
-          and "vaxthesat" in items,
+          "vaxthesat" in items and "spacedb" not in items and "spacerace" not in items,
           {s: s in items for s in ("vaxthesat", "spacedb", "spacerace")})
 
     print(f"==== HAS2022 VERIFY: {passed} PASS / {failed} FAIL ====")

@@ -67,11 +67,12 @@ CHALLENGE_SATELLITES: dict[str, str] = {
 }
 CHALLENGE_SATELLITE_IDS = tuple(CHALLENGE_SATELLITES)
 
-# HaaS 2020 真题 → 物理节点绑定（按题目类型归位，不划分星上舱位；舱位留给硬件端）。
+# 真题 → 物理节点绑定（按题目类型归位，不划分星上舱位；舱位留给硬件端）。
 #   * 新兵营 3 题放 GEO：对西安恒定可见，不用死等过境窗口；
 #   * 地面段 5 题对应 5 个敌方地面站 GS-02..GS-06（开局全部可攻击）；
 #   * 重分析/长会话题放 GEO + MEO（可见窗口长），短平快交互题放 LEO；
-#   * 27 道已映射卫星题：LEO 10 + MEO 10 + GEO 7。
+#   * 27 颗卫星各有一道 2020 题；HaaS 2022 的 3 题复用既有卫星节点（一星多题），
+#     不再有"无需绑定节点"的独立题：编码服务→G02，星间路由→G03，对日指向→L01-01。
 HAS_NODE_MAP: dict[str, str] = {
     # 新兵训练营 → GEO 恒定可见
     "basic-file": "G01",
@@ -109,6 +110,10 @@ HAS_NODE_MAP: dict[str, str] = {
     "rfmagic": "L02-03",
     "tweet": "L02-04",
     "apollo_gcm": "L02-05",
+    # HaaS 2022 真题：接到既有卫星节点（与 2020 题共用该星，同样受过境/ISL 门控）
+    "black_hole": "G02",
+    "dijkstar": "G03",
+    "sunfun": "L01-01",
 }
 HAS_GROUND_SLUGS = tuple(s for s, n in HAS_NODE_MAP.items() if n.startswith("GS-"))
 

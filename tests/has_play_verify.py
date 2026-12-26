@@ -61,7 +61,17 @@ async def main():
         check("进入真题靶场", await ev("document.body.dataset.view") == "has")
         check("可做题卡片 34 道", await ev("document.querySelectorAll('.hc-deploy.ready').length") == 34)
         check("待部署卡片 3 道", await ev("document.querySelectorAll('.hc-deploy.pending').length") == 3)
-        check("HaaS 2022 独立题 3 道", await ev("document.querySelectorAll('.has-card[data-kind=independent]').length") == 3)
+        check("无'独立题'例外（2022 三题已接到卫星节点）",
+              await ev("document.querySelectorAll('.has-card[data-kind=independent]').length") == 0)
+        check("HaaS 2022 三题绑定的卫星节点正确", await ev("""(() => {
+          const want = { black_hole: 'G02', dijkstar: 'G03', sunfun: 'L01-01' };
+          return Object.entries(want).every(([slug, node]) => {
+            const c = document.querySelector(`.has-card[data-slug="${slug}"]`);
+            if (!c) return false;
+            const badge = c.querySelector('.hc-node-id');
+            return c.dataset.kind === 'satellite' && badge && badge.textContent === node;
+          });
+        })()"""))
         check("节点状态已同步到卡片", await ev("document.querySelectorAll('.has-card:not([data-state=OUT])').length") > 0)
         check("GEO 新手题恒定直连", await ev("document.querySelector('.has-card[data-slug=basic-file]').dataset.state") == "DIRECT")
 

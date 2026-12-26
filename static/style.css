@@ -1315,3 +1315,11 @@ body[data-view="has"] #view-has { display: block; }
   .has-card { min-height: 0; padding: 14px 14px 12px; }
   .has-cat-head { padding: 10px 14px; }
 }
+
+/* 同星多题：攻击终端题头切换条 */
+.ad-switch { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; }
+.ad-switch-btn { font-family: var(--font-tech); font-size: 12px; letter-spacing: .04em; color: #cfe6f5; padding: 6px 12px; cursor: pointer; background: linear-gradient(180deg, rgba(87,226,255,.10), rgba(87,226,255,.02)); border: 1px solid rgba(87,226,255,.28); clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px); }
+.ad-switch-btn:hover { border-color: rgba(87,226,255,.62); color: #eaf8ff; }
+.ad-switch-btn.active { color: #06121c; background: linear-gradient(180deg, #9af3ff, #46cdf5); border-color: #9af3ff; box-shadow: 0 0 14px rgba(87,226,255,.32); }
+.ad-switch-btn.done { color: #ffd166; }
+.ad-switch-btn.done.active { color: #06121c; }

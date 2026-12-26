@@ -42,12 +42,12 @@ DEPLOYED: dict[str, dict] = {
     "antenna": {
         "kind": "nc", "port": 17200,
         "attach_name": "examples.tar.gz",
-        "attach_label": "examples.tar.gz（TLE + 历史样例）",
+        "attach_label": "examples.tar.gz",
     },
     "attitude": {
         "kind": "nc", "port": 17202,
         "attach_name": "test.txt",
-        "attach_label": "test.txt（星表）",
+        "attach_label": "test.txt",
     },
     "basic-service": {
         "kind": "nc", "port": 17203,
@@ -67,12 +67,12 @@ DEPLOYED: dict[str, dict] = {
     "verizon": {
         "kind": "nc", "port": 17205,
         "attach_name": "telemetry.xtce",
-        "attach_label": "telemetry.xtce（XTCE 遥测定义）",
+        "attach_label": "telemetry.xtce",
     },
     "spacebook": {
         "kind": "nc", "port": 17206,
         "attach_name": "test.txt",
-        "attach_label": "test.txt（星表）",
+        "attach_label": "test.txt",
     },
     "centroids": {
         "kind": "nc", "port": 17207,
@@ -82,12 +82,12 @@ DEPLOYED: dict[str, dict] = {
     "jackson": {
         "kind": "nc", "port": 17208,
         "attach_name": "stations.txt",
-        "attach_label": "stations.txt（卫星 TLE 列表）",
+        "attach_label": "stations.txt",
     },
     "goose": {
         "kind": "nc", "port": 17209,
         "attach_name": "LaunchDotCom_Carnac_2.pdf",
-        "attach_label": "LaunchDotCom_Carnac_2.pdf（卫星设计文档）",
+        "attach_label": "LaunchDotCom_Carnac_2.pdf",
     },
     "mission": {
         "kind": "nc", "port": 17210,
@@ -102,22 +102,22 @@ DEPLOYED: dict[str, dict] = {
     "tweet": {
         "kind": "nc", "port": 17212,
         "attach_name": "images.tar",
-        "attach_label": "images.tar（卫星拍摄图集）",
+        "attach_label": "images.tar",
     },
     "phasor": {
         "kind": "file", "port": None,
         "attach_name": "challenge.wav",
-        "attach_label": "challenge.wav（BPSK 基带采样）",
+        "attach_label": "challenge.wav",
     },
     "phasor2": {
         "kind": "file", "port": None,
         "attach_name": "challenge.wav",
-        "attach_label": "challenge.wav（差分 QPSK 基带采样）",
+        "attach_label": "challenge.wav",
     },
     "myspace": {
         "kind": "nc", "port": 17213,
         "attach_name": "test.txt",
-        "attach_label": "test.txt（星表）",
+        "attach_label": "test.txt",
     },
     "filter": {
         "kind": "nc", "port": 17214,
@@ -132,52 +132,52 @@ DEPLOYED: dict[str, dict] = {
     "modem": {
         "kind": "nc", "port": 17216,
         "attach_name": "notes.tar.gz",
-        "attach_label": "notes.tar.gz（通话解调文本 + 便签）",
+        "attach_label": "notes.tar.gz",
     },
     "major_tom": {
         "kind": "file", "port": None,
         "attach_name": "challenge.wav",
-        "attach_label": "challenge.wav（差分 Gray-QPSK 基带采样）",
+        "attach_label": "challenge.wav",
     },
     "leaky": {
         "kind": "file", "port": None,
         "attach_name": "leaky.zip",
-        "attach_label": "leaky.zip（Readme.txt + test.txt 计时数据）",
+        "attach_label": "leaky.zip",
     },
     "rfmagic": {
         "kind": "nc", "port": 17217,
         "attach_name": "rfmagic.zip",
-        "attach_label": "rfmagic.zip（firmware.bin + vmips 模拟器 + 说明）",
+        "attach_label": "rfmagic.zip",
     },
     "chagford": {
         "kind": "nc", "port": 17218,
         "attach_name": "capture.pcap",
-        "attach_label": "capture.pcap（一次正常的加密命令会话抓包）",
+        "attach_label": "capture.pcap",
     },
     "rogue": {
         "kind": "nc", "port": 17219,
         "attach_name": "rogue.zip",
-        "attach_label": "rogue.zip（ref.wav + sat_1..8.wav + info.txt，约 90MB）",
+        "attach_label": "rogue.zip",
     },
     "sparc1": {
         "kind": "nc", "port": 17220,
         "attach_name": "test.elf",
-        "attach_label": "test.elf（已打入本队 cookie 的 SPARC/RTEMS 星载固件）",
+        "attach_label": "test.elf",
     },
     "sparc2": {
         "kind": "nc", "port": 17221,
         "attach_name": "test.elf",
-        "attach_label": "test.elf（SPARC/RTEMS 星载固件，带符号与调试信息）",
+        "attach_label": "test.elf",
     },
     "patch": {
         "kind": "nc", "port": 17222,
         "attach_name": "patch.zip",
-        "attach_label": "patch.zip（本队 kit_to.so + 地面站接口说明）",
+        "attach_label": "patch.zip",
     },
     "rbs_m2": {
         "kind": "nc", "port": 17233,
         "attach_name": "rbs_m2_signals.zip",
-        "attach_label": "rbs_m2_signals.zip（本队三路天线 PWM 侧信道采样 signal_0..2.bin）",
+        "attach_label": "rbs_m2_signals.zip",
     },
     "apollo_gcm": {
         "kind": "nc", "port": 17234,
@@ -187,12 +187,12 @@ DEPLOYED: dict[str, dict] = {
     "monroe": {
         "kind": "nc", "port": 17235,
         "attach_name": "cosmos.tar.gz",
-        "attach_label": "cosmos.tar.gz（COSMOS 地面站工具，约 24MB）",
+        "attach_label": "cosmos.tar.gz",
     },
     "nena": {
         "kind": "file", "port": None,
         "attach_name": "challenge.wav",
-        "attach_label": "challenge.wav（被噪声与频偏干扰的 DQPSK 遥测采样）",
+        "attach_label": "challenge.wav",
     },
     # HaaS 3 2022 资格赛官方公开题（cromulencellc/hackasat-qualifier-2022）
     # 均为 stdin/stdout，原样从环境变量 FLAG 输出本队 flag。

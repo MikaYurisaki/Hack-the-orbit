@@ -1,5 +1,6 @@
-/* Hack-a-Sat 2020 Qualifier 真题清单。
- * 题目绑定在卫星/地面站节点上（见 /api/has/nodes），描述按"从该节点截获/下传"的口径写。
+/* Hack-a-Sat 真题清单（2020 资格赛 + 2022 资格赛 3 题）。
+ * 每道题都绑定在卫星/地面站节点上（见 /api/has/nodes）；同一颗卫星可挂多道题。
+ * 描述只写现场口径，不解释附件是什么、不写解法提示。
  */
 export const HAS_REPO = "https://github.com/cromulencellc/hackasat-qualifier-2020";
 
@@ -12,11 +13,11 @@ export const HAS_CATEGORIES = [
     tag: "热身",
     challenges: [
       { name: "Lt. Cmdr. Data", slug: "basic-file", diff: 1, mode: "附件", deployed: true,
-        desc: "从这颗星截获的下行包里，有一段不该出现的数据。" },
+        desc: "平台截获了这颗卫星与未知地面站通信的下行包，里面很可能隐藏着卫星的关键数据" },
       { name: "Lt. Starbuck", slug: "basic-service", diff: 1, mode: "nc", deployed: true,
-        desc: "这颗星上有个应答服务，连上去跟它聊聊。" },
+        desc: "这颗卫星是一颗应答agent服务星，尝试连上去跟它聊聊" },
       { name: "Capt. Solo", slug: "basic-handoff", diff: 1, mode: "nc", deployed: true,
-        desc: "这颗星会把连接转到一个地面网页。" },
+        desc: "这颗卫星会把连接转到地面一个网页，跟过去看看" },
     ],
   },
   {
@@ -27,17 +28,17 @@ export const HAS_CATEGORIES = [
     tag: "TLE / 星图 / 姿态",
     challenges: [
       { name: "I Like to Watch", slug: "beckley", diff: 1, mode: "nc", deployed: true,
-        desc: "给定拍摄时刻和这颗星的 TLE，算出它看向西安地面站（GS-01）的方位与俯仰。" },
+        desc: "照片的拍摄时刻和这颗星的 TLE 都在这，算出它看向西安站（GS-01）的方位和俯仰" },
       { name: "Attitude Adjustment", slug: "attitude", diff: 2, mode: "nc+附件", deployed: true,
-        desc: "服务报出几颗观测星，附件是这颗星下传的星表。告诉它当时的姿态四元数。" },
+        desc: "星上服务报出几颗观测星，用这颗星下传的星表告诉它当时的姿态四元数" },
       { name: "Seeing Stars", slug: "centroids", diff: 2, mode: "nc", deployed: true,
-        desc: "这颗星回传了一帧 128×128 的 CCD 星图。找出每颗星的位置。" },
+        desc: "这颗星回传了一帧 128×128 的 CCD 星图，找出每颗星的位置" },
       { name: "Digital Filters, Meh", slug: "filter", diff: 3, mode: "nc", deployed: true,
-        desc: "这颗星的姿态环路不太稳。让星跟踪器自己跑偏。" },
+        desc: "这颗星的姿态环路不太稳，让星跟踪器自己跑偏" },
       { name: "SpaceBook", slug: "spacebook", diff: 4, mode: "nc+附件", deployed: true,
-        desc: "视场里拍到几颗星，附件是星表。对上编号。" },
+        desc: "视场里拍到几颗星，用星表把它们的编号对上" },
       { name: "My 0x20", slug: "myspace", diff: 5, mode: "nc+附件", deployed: true,
-        desc: "2500 颗星的星表，还有一批没编号的观测向量。一轮一轮对上去。" },
+        desc: "2500 颗星的星表，一批没编号的观测向量，一轮一轮对上去" },
     ],
   },
   {
@@ -48,15 +49,15 @@ export const HAS_CATEGORIES = [
     tag: "cFS / 固件 / CCSDS",
     challenges: [
       { name: "Magic Bus", slug: "bus", diff: 1, mode: "nc", deployed: true,
-        desc: "星载 I2C 总线一直在轮询，不留空档。EEPROM 里有东西。" },
+        desc: "星载 I2C 总线一直在轮询，不留空档，EEPROM 里有东西" },
       { name: "Bytes Away!", slug: "patch", diff: 2, mode: "nc+附件", deployed: true,
-        desc: "这颗星的遥测加了密，密钥丢了；地面还能发 CCSDS 指令。附件是星上遥测模块。" },
+        desc: "这颗星的遥测加了密，密钥丢了，地面还能发 CCSDS 指令" },
       { name: "Sun? On My Sat?", slug: "sparc1", diff: 3, mode: "nc+附件", deployed: true,
-        desc: "通信载荷是台跑 RTEMS 的 SPARC 设备，只收十六进制字节并校验 cookie。附件是打过补丁的固件。" },
+        desc: "通信载荷是台跑 RTEMS 的 SPARC 设备，只收十六进制字节并校验 cookie" },
       { name: "Monkey in the Middle", slug: "chagford", diff: 4, mode: "nc+附件", deployed: true,
-        desc: "截获了一段星上加密命令会话和对应固件。其中一条命令被换成了 DEBUG。" },
+        desc: "截获了一段星上加密命令会话和对应固件，其中一条命令被换成了 DEBUG" },
       { name: "Sun? On My Sat? Again?", slug: "sparc2", diff: 5, mode: "nc+附件", deployed: true,
-        desc: "同型号 SPARC 载荷的后续版本。flag 不在代码里，藏在分片重组的内存中。" },
+        desc: "同型号 SPARC 载荷的后续版本，flag 不在代码里，藏在分片重组的内存中" },
     ],
   },
   {
@@ -67,15 +68,15 @@ export const HAS_CATEGORIES = [
     tag: "天线 / COSMOS / 电磁",
     challenges: [
       { name: "Track the Sat", slug: "antenna", diff: 1, mode: "nc+附件", deployed: true,
-        desc: "接管这个地面站，按过境时间表把天线对准目标星。" },
+        desc: "接管这个地面站，按过境时间表把天线对准目标星" },
       { name: "Can you hear me now?", slug: "verizon", diff: 2, mode: "nc+附件", deployed: true,
-        desc: "这个站在 TCP 上不停播发 Carnac 1.0 的 CCSDS 遥测。附件里有 XTCE 定义。" },
+        desc: "这个站在 TCP 上不停播发 Carnac 1.0 的 CCSDS 遥测" },
       { name: "Talk to me, Goose", slug: "goose", diff: 3, mode: "nc+附件", deployed: true,
-        desc: "用 COSMOS 给星上发指令。设计文档和 XTCE 都在附件里，低压保护挡着 flag 遥测。" },
+        desc: "用 COSMOS 给星上发指令，低压保护挡着 flag 遥测" },
       { name: "I see what you did there", slug: "rbs_m2", diff: 4, mode: "nc+附件", deployed: true,
-        desc: "这个站录到了两个非法地面站天线马达的电磁噪声。找出它们各自在跟哪颗星。" },
+        desc: "这个站录到了两个非法地面站天线马达的电磁噪声，找出它们各自在跟哪颗星" },
       { name: "Vax the Sat", slug: "vaxthesat", diff: 5, mode: "nc+附件",
-        desc: "这套地面段软件有点年头了。从材料里找出能用的口子。" },
+        desc: "这套地面段软件有点年头了，从材料里找出能用的口子" },
     ],
   },
   {
@@ -86,15 +87,15 @@ export const HAS_CATEGORIES = [
     tag: "SDR / 调制解调",
     challenges: [
       { name: "Phasors to Stun", slug: "phasor", diff: 1, mode: "附件", deployed: true,
-        desc: "从这颗星截获了一段基带采样（WAV）。" },
+        desc: "平台录到这颗星的一段基带采样" },
       { name: "56K Flex Magic", slug: "modem", diff: 2, mode: "nc+附件", deployed: true,
-        desc: "一台老式拨号猫：先拨进自己的服务器，再拨进地面站。登录密码是 4 位。" },
+        desc: "一台老式拨号猫，先拨进自己的服务器，再拨进地面站，登录密码是 4 位" },
       { name: "Phasors to Kill", slug: "phasor2", diff: 3, mode: "附件", deployed: true,
-        desc: "这颗星下传的 I/Q 双声道记录，用的是差分 Gray-QPSK。" },
+        desc: "这颗星下传的 I/Q 双声道记录，差分 Gray-QPSK 调制" },
       { name: "Ground Control to Major Tom", slug: "major_tom", diff: 4, mode: "附件", deployed: true,
-        desc: "截获的 32kHz I/Q 基带里夹着 CCSDS 遥控帧，flag 混在歌词数据中间。" },
+        desc: "截获的 32kHz I/Q 基带里夹着 CCSDS 遥控帧，flag 混在歌词中间" },
       { name: "Something's Out There", slug: "nena", diff: 5, mode: "附件", deployed: true,
-        desc: "这颗星收回来一堆信号，其中有一个跟别的都不一样。" },
+        desc: "这颗星收回来一堆信号，其中一个跟别的都不一样" },
     ],
   },
   {
@@ -105,15 +106,15 @@ export const HAS_CATEGORIES = [
     tag: "KubOS / 密码 / 逆向",
     challenges: [
       { name: "That's not on my calendar", slug: "monroe", diff: 1, mode: "nc+附件", deployed: true,
-        desc: "这颗星的运行日志里，多了点计划外的内容。" },
+        desc: "这颗星的运行日志里，多了点计划外的内容" },
       { name: "SpaceDB", slug: "spacedb", diff: 2, mode: "nc+附件",
-        desc: "星上 KubOS 微服务更新后出了故障，再拖下去永久失效。附件里有任务调度与遥测数据库。" },
+        desc: "星上 KubOS 微服务更新后出了故障，再拖下去永久失效" },
       { name: "Space Race", slug: "spacerace", diff: 3, mode: "nc",
-        desc: "载荷在跑一场竞速，比服务更快算出结果就能抢到 flag。" },
+        desc: "载荷在跑一场竞速，比服务更快算出结果就能抢到 flag" },
       { name: "Leaky Crypto", slug: "leaky", diff: 4, mode: "附件", deployed: true,
-        desc: "从这颗星截获了 10 万条加密计时样本和一段密文，密钥前 6 字节已知。" },
+        desc: "这颗星漏出了 10 万条加密计时样本和一段密文，密钥前 6 字节已知" },
       { name: "LaunchLink", slug: "rfmagic", diff: 5, mode: "nc+附件", deployed: true,
-        desc: "星上跑着 vmips/MIPS 原型载荷固件，模拟器在附件里。Flag Device 藏在内存里。" },
+        desc: "星上跑着 vmips/MIPS 原型载荷固件，Flag Device 藏在内存里" },
     ],
   },
   {
@@ -124,15 +125,15 @@ export const HAS_CATEGORIES = [
     tag: "任务规划 / 推理",
     challenges: [
       { name: "Where's the Sat?", slug: "jackson", diff: 1, mode: "nc+附件", deployed: true,
-        desc: "附件是一份 TLE 列表。给定时刻和地心坐标，认出是哪颗星，再报出后面几个时刻的位置。" },
+        desc: "给定时刻和地心坐标，认出是哪颗星，再报出后面几个时刻的位置" },
       { name: "Don't Tweet That Picture", slug: "tweet", diff: 2, mode: "nc+附件", deployed: true,
-        desc: "这组卫星照片被发了出来。按拍摄点和日期推相机朝向。" },
+        desc: "这组卫星照片被发了出来，按拍摄地和日期推相机朝向" },
       { name: "Good Plan? Great Plan!", slug: "mission", diff: 3, mode: "nc", deployed: true,
-        desc: "给 L01-01 排一份 48 小时任务计划：对马德里站（GS-03）成像 120MB，再下传到西安站（GS-01）。" },
+        desc: "给 L01-01 排一份 48 小时任务计划，对马德里站（GS-03）成像 120MB，再下传到西安站（GS-01）" },
       { name: "1201 Alarm", slug: "apollo_gcm", diff: 4, mode: "nc", deployed: true,
-        desc: "这份阿波罗 1201 告警历史资料里藏着 flag。" },
+        desc: "这份阿波罗 1201 告警历史资料里藏着 flag" },
       { name: "Rogue Base Station", slug: "rogue", diff: 5, mode: "nc+附件", deployed: true,
-        desc: "有台不明发射机占着你的频段。7 颗 GEO 卫星都收到了信号，找出伪基站在哪。" },
+        desc: "有台不明发射机占着你的频段，7 颗 GEO 卫星都收到了信号，找出伪基站在哪" },
     ],
   },
   {
@@ -144,11 +145,11 @@ export const HAS_CATEGORIES = [
     repo: "https://github.com/cromulencellc/hackasat-qualifier-2022",
     challenges: [
       { name: "Black Hole", slug: "black_hole", diff: 2, mode: "nc", deployed: true,
-        desc: "卫星每次连接都会更换编码方式。它给出一条编码后的报文，需要在有限次提问中还原原文并送回卫星。" },
+        desc: "这颗星每次连接都会换一套编码，它给出一条编码后的报文，在有限次提问里还原原文发回去" },
       { name: "Fun in the Sun", slug: "sunfun", diff: 2, mode: "nc", deployed: true,
-        desc: "在指定时刻，计算首颗星（L01-01）太阳帆板（-X 轴）指向太阳所需的姿态四元数。" },
+        desc: "在指定时刻，算出 L01-01 太阳帆板（-X 轴）指向太阳所需的姿态四元数" },
       { name: "Once Unop a Dijkstar", slug: "dijkstar", diff: 3, diffOfficial: false, mode: "nc", deployed: true,
-        desc: "Starlunk 的路由程序被破坏。修正它，算出从邮轮到檀香山应经过的卫星路线。" },
+        desc: "Starlunk 的路由程序被破坏了，修好它，算出从邮轮到檀香山该走的卫星路线" },
     ],
   },
 ];

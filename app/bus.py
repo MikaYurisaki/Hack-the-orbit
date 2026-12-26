@@ -182,7 +182,13 @@ class SatBus:
             target = abs(self.bias_deg)
             self.pointing_error_deg += (target - self.pointing_error_deg) * min(1.0, 0.30 * dt)
             self.wheel_rpm += (WHEEL_NOMINAL_RPM - self.wheel_rpm) * min(1.0, 0.10 * dt)
-            if self.pointing_error_deg <= TUMBLE_POINTING_DEG and self.state == "TUMBLE":
+            if self.pointing_error_deg > TUMBLE_POINTING_DEG:
+                # 姿控基准本身被改写（不是控制回路发散）：偏出标称锥就进入 TUMBLE，
+                # 让攻破后果在姿态状态/星图/遥测里立刻可见，而不是停在 NOMINAL。
+                if self.state in ("NOMINAL", "DRIFT"):
+                    self.state = "TUMBLE"
+                    self.last_action = "姿控基准被改写，指向偏出标称锥"
+            elif self.pointing_error_deg <= TUMBLE_POINTING_DEG and self.state == "TUMBLE":
                 self.state = "DRIFT" if self.pointing_error_deg > 0.5 else "NOMINAL"
 
         if self.wheel_rpm >= WHEEL_SATURATED_RPM:

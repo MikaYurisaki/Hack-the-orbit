@@ -84,12 +84,17 @@ def build(orbits: dict, team_id: int, gate: dict,
 
     items: dict[str, dict] = {}
     for slug, node in config.HAS_NODE_MAP.items():
-        has_solved = False
-        if has_status_fn and team_id > 0:
+        # 每道题的解题状态只看自己的 flag 记录（同一颗星上可以挂多道题），
+        # 不再用节点级 captured 集合推"这题也过了"。
+        st = {}
+        has_status = bool(has_status_fn) and team_id > 0
+        if has_status:
             try:
-                has_solved = bool(has_status_fn(team_id, token, slug).get("solved"))
+                st = has_status_fn(team_id, token, slug) or {}
             except Exception:
-                has_solved = False
+                st = {}
+        has_solved = bool(st.get("solved"))
+        opened = bool(st.get("opened")) if has_status else False
         is_gs = node.startswith("GS-")
         if is_gs:
             # 地面站题不经过过境门控：站点本身直接可访问（打穿后才解锁该站视野）。
@@ -110,6 +115,7 @@ def build(orbits: dict, team_id: int, gate: dict,
                 "elevation_deg": None,
                 "visible_sats": gs_vis.get(node, []) if captured else None,
                 "solved": solved,
+                "opened": opened or solved,
                 "stamp": "",
             }
         else:
@@ -117,7 +123,8 @@ def build(orbits: dict, team_id: int, gate: dict,
             direct = node in roots
             in_gate = node in accessible_sats
             hops = _hops_to(node, roots, adj, config.MAX_ISL_HOPS) if in_gate else None
-            solved = node in solved_sats or has_solved
+            # 优先按题判分；没有 status 查询上下文（离线/脚本）时才退回节点级集合。
+            solved = has_solved if has_status else (node in solved_sats)
             if solved:
                 state = "SOLVED"
             elif direct:
@@ -146,10 +153,12 @@ def build(orbits: dict, team_id: int, gate: dict,
                 "doppler_hz": met["doppler_hz"],
                 "loss_probability": met["loss_probability"],
                 "solved": solved,
+                "opened": opened or solved,
                 "stamp": "不在通信范围" if state == "OUT" else "",
             }
-            if solved and team_id > 0:
-                # 攻破后链路/姿态后果（effects.apply 写进该队该星的 SatBus）
+            if team_id > 0:
+                # 姿态/链路后果（effects.apply 写进该队该星的 SatBus）：
+                # 未攻破时是标称值，攻破后同源反映到节点条目上。
                 try:
                     from . import effects
                     item["effect"] = effects.summary(team_id, node)
