@@ -326,7 +326,9 @@ class OrbitEngine:
         loss = min(0.35, self.loss_floor + max(0.0, (25.0 - elev) / 25.0) * self.loss_slope)
         visible = elev >= self.min_elev
 
-        if self.mode == "sgp4":
+        if self.sat_id and self.mode == "sgp4":
+            source = "星座 TLE · SGP4"
+        elif self.mode == "sgp4":
             source = "CelesTrak TLE" if self.tle_fetched else "本地缓存 TLE"
         else:
             source = "解析轨道模型"
@@ -682,24 +684,31 @@ def universe_probe(engines: dict[str, "ConstellationEngine"], satellite: str,
 
 
 def build_members(key: str) -> list[OrbitEngine]:
-    """构建指定轨道的全部卫星传播器。"""
+    """构建指定轨道的全部卫星传播器：三层统一读全星座 TLE 真值源。"""
+    from . import tle_gen
+
     base = config.ORBIT_DEFS[key]
     specs = config.CONSTELLATIONS[key]
     members: list[OrbitEngine] = []
-    tle_pair = None
-    fetched = False
+    tles = tle_gen.load_constellation_tles()
+    fallback = None
     if base["mode"] == "sgp4":
-        line1, line2, fetched = load_tle()
-        base_num = int(line1[2:7]) if line1[2:7].isdigit() else 25544
+        fallback = load_tle()
+        base_num = int(fallback[0][2:7]) if fallback[0][2:7].isdigit() else 25544
 
     for i, spec in enumerate(specs, start=1):
         kwargs = dict(definition=_member_definition(key, spec), name=spec["label"])
-        if base["mode"] == "sgp4":
+        pair = tles.get(spec["id"])
+        if pair is not None:
+            kwargs["definition"]["mode"] = "sgp4"
+            kwargs["tle"] = pair
+            kwargs["tle_fetched"] = False
+        elif fallback is not None:
             satnum = base_num + i
-            d1 = _derive_tle(line1, satnum)
-            d2 = _derive_tle(line2, satnum, spec["raan_offset_deg"], spec["ma_offset_deg"])
+            d1 = _derive_tle(fallback[0], satnum)
+            d2 = _derive_tle(fallback[1], satnum, spec["raan_offset_deg"], spec["ma_offset_deg"])
             kwargs["tle"] = (d1, d2)
-            kwargs["tle_fetched"] = fetched
+            kwargs["tle_fetched"] = fallback[2]
         engine = OrbitEngine(key, **kwargs)
         engine.sat_id = spec["id"]
         engine.spec = spec

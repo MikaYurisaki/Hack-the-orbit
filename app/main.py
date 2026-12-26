@@ -1370,6 +1370,12 @@ async def has_submit(request: Request):
             )
             if not node.startswith("GS-"):
                 record_probe(team["id"], {node})
+                from . import effects
+                eff = effects.apply(team["id"], slug, node)
+                if eff:
+                    add_event("node_effect", json.dumps(
+                        {"team": team["id"], "node": node, "challenge": slug,
+                         "effect": eff["kind"], "bias_deg": eff["bias_deg"]}))
             DB.commit()
         add_event("has_solved", json.dumps({"team": team["id"], "challenge": slug, "node": node}))
     return result

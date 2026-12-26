@@ -115,17 +115,18 @@ def synth_channel_pair(az_duty_cycles, el_duty_cycles, noise_seed):
 def main():
     seed = int(os.environ["SEED"])
     out_path = os.environ["HAS_RBS_OUT"]
-    tle_file = os.path.join(HERE, "active.txt")
-    ground_file = os.path.join(HERE, "worldcities_agg.csv")
+    tle_file = os.environ.get("HAS_TLE_FILE", os.path.join(HERE, "active.txt"))
+    ground_file = os.environ.get("HAS_GS_FILE", os.path.join(HERE, "worldcities_agg.csv"))
 
     rcf = RandomChallengeFactory(tle_file, ground_file)
-    challenge = rcf.create_random_challenge(seed >> 2)
+    num_sats = 2  # 与 challenge.py NUM_CHALLENGE_SATS 一致
+    challenge = rcf.create_random_challenge(seed >> 2, num_sats=num_sats)
 
     tmp_dir = out_path + ".d"
     os.makedirs(tmp_dir, exist_ok=True)
     try:
         with zipfile.ZipFile(out_path + ".tmp", "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-            for i in range(3):
+            for i in range(num_sats):
                 obs = make_observations(challenge, tle_file, i)
                 az_dc = [o[1] for o in obs]
                 el_dc = [o[2] for o in obs]

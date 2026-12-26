@@ -148,6 +148,13 @@ def build(orbits: dict, team_id: int, gate: dict,
                 "solved": solved,
                 "stamp": "不在通信范围" if state == "OUT" else "",
             }
+            if solved and team_id > 0:
+                # 攻破后链路/姿态后果（effects.apply 写进该队该星的 SatBus）
+                try:
+                    from . import effects
+                    item["effect"] = effects.summary(team_id, node)
+                except Exception:
+                    pass
         items[slug] = item
 
     return {

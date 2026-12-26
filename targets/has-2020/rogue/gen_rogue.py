@@ -20,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 SPEED_OF_LIGHT_KM_NS = 0.000299792
 GEO_ORBIT_KM = 42164
 SEALEVEL_KM = 6371
-NUM_SATS = int(os.getenv("NUM_SATS", "8"))
+NUM_SATS = int(os.getenv("NUM_SATS", "7"))  # 与本星座 7 颗 GEO 星一致
 MIN_A = np.deg2rad(15)
 MAX_A = np.deg2rad(35)
 MIN_DIST = 5
@@ -43,7 +43,15 @@ def haversine_np(lon1, lat1, lon2, lat2):
 
 
 def ground_station():
-    gll = [50 * np.random.rand() - 25.0, 300 * np.random.rand() - 150.0]
+    gs_file = os.getenv("HAS_GS_FILE")
+    if gs_file and os.path.exists(gs_file):
+        with open(gs_file, "r", encoding="utf-8") as f:
+            rows = [ln.strip().split(",") for ln in f if ln.strip()]
+        idx = int(os.getenv("HAS_ROGUE_SEED", os.getenv("SEED", "0"))) & 0xFFFFFFFF
+        g = rows[idx % len(rows)]
+        gll = [float(g[1]), float(g[2])]
+    else:
+        gll = [50 * np.random.rand() - 25.0, 300 * np.random.rand() - 150.0]
     return gll, get_cart_xyz(gll[0], gll[1])
 
 

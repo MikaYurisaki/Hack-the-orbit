@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from '/static/vendor/OrbitControls.js';
-import { HAS_CATEGORIES, HAS_TOTAL, HAS_REPO } from '/static/has2020.js?v=9q-r4';
+import { HAS_CATEGORIES, HAS_TOTAL, HAS_REPO } from '/static/has2020.js?v=9q-r5';
 
 const EARTH_RADIUS_KM = 6378.137;
 const GS_LAT = 34.3416 * Math.PI / 180;
@@ -1497,6 +1497,7 @@ function renderBridgeScene(view) {
     // 雷达回波：看得到轮廓，但比直连星暗、小——暗示"还连不上"。
     const isEcho = !direct && s.radar !== false;
     const att = attitudeOf(id);
+    const attInfo = nodeAttitude(id);
     if (isSel) col.setHex(0xffb454);
     else if (onPath) col.lerp(new THREE.Color(0xffc46b), 0.62);
     else if (direct) col.lerp(new THREE.Color(0x9fffe0), 0.6);
@@ -1505,6 +1506,8 @@ function renderBridgeScene(view) {
     // 姿态失控的星在图上就是红的：这不是装饰，是它真的把天线偏出去了。
     if (att === "TUMBLE") col.setHex(0xff6a4a);
     if (att === "LOST") col.setHex(0x8f1f2b);
+    // 被攻破但还没失联：链路已降级（指向偏置），用橙色和正常星区分。
+    if (att !== "TUMBLE" && att !== "LOST" && attInfo && attInfo.degraded) col.setHex(0xff9d3c);
     if (!isSel && !dimmed && capturedSlugOfNode(id)) col.lerp(new THREE.Color(0xffd166), 0.82);
     if (dimmed) col.multiplyScalar(0.34);
     sp.material.color.copy(col);
@@ -2219,9 +2222,10 @@ function renderSelectedCard() {
   setMetric("sc-margin", known ? (att ? `${Number(att.link_margin_db || 0).toFixed(1)} dB` : "--") : "--");
   const badge = $("sc-state");
   if (badge) {
-    badge.textContent = !known ? "未识别" : echo ? "回波" : attitudeLabel(attState);
+    const deg = !!(att && att.degraded) && attState === "NOMINAL";
+    badge.textContent = !known ? "未识别" : echo ? "回波" : deg ? "链路降级" : attitudeLabel(attState);
     badge.className = "sat-badge" + (!known || echo ? " warn"
-      : attState === "LOST" ? " down" : attState === "TUMBLE" ? " warn" : "");
+      : attState === "LOST" ? " down" : (attState === "TUMBLE" || deg) ? " warn" : "");
   }
   const capture = $("sc-capture");
   if (capture) {
@@ -2392,11 +2396,12 @@ function updateIntel() {
   const attState = att ? att.attitude_state : "NOMINAL";
   const attPoint = att ? Number(att.pointing_error_deg || 0) : 0;
   const attMargin = att ? Number(att.link_margin_db || 0) : 0;
+  const attDegraded = !!(att && att.degraded);
   const echo = selectedSlug ? echoInfo(selectedSlug) : null;
   const knownSel = selectedSlug ? isKnownSat(selectedSlug) : false;
   setMetric("bi-sub", !tel ? "--" : knownSel ? `${tel.label} · 遥测` : "未识别目标");
   setMetric("bi-title", !tel || !knownSel ? "--"
-    : attState === "NOMINAL"
+    : attState === "NOMINAL" && !attDegraded
       ? `正常 · ${plat ? plat.voltage : "--"}V · ${plat ? plat.temp : "--"}°C`
       : `姿态 ${attitudeLabel(attState)} · 指向 ${attPoint.toFixed(1)}° · 余量 ${attMargin.toFixed(1)} dB`);
   setMetric("bi-brief", !knownSel ? (echo ? "雷达回波 · 无平台遥测" : "--")
@@ -2407,8 +2412,8 @@ function updateIntel() {
   if (state) {
     state.textContent = !selectedSlug ? "未锁定"
       : !knownSel ? (echo ? "雷达回波" : "未识别")
-        : attState === "NOMINAL" ? "遥测在线" : `姿态 ${attitudeLabel(attState)}`;
-    state.className = selectedSlug ? (attState === "NOMINAL" && !echo && knownSel ? "on" : "warn") : "";
+        : attState === "NOMINAL" ? (attDegraded ? "链路降级" : "遥测在线") : `姿态 ${attitudeLabel(attState)}`;
+    state.className = selectedSlug ? (attState === "NOMINAL" && !attDegraded && !echo && knownSel ? "on" : "warn") : "";
   }
   const btn = $("btn-engage");
   const m = effectiveMetrics();

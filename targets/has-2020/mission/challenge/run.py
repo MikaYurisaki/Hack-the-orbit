@@ -11,6 +11,27 @@ def setUp():
     with open('instructions.txt', 'r') as f:
         instructions = f.read()
 
+    # 注入本星座数据时同步刷新题面，保证题面 TLE/站址/时刻与模拟器真值一致
+    if os.getenv("HAS_TLE_FILE") or os.getenv("HAS_GS_FILE") or os.getenv("HAS_MISSION_T0"):
+        t0_str = f"{T0[0]:04d}-{T0[1]:02d}-{T0[2]:02d}"
+        instructions = instructions.replace(
+            "The current time is April 22, 2020 at midnight (2020-04-22T00:00:00Z).",
+            f"The current time is {t0_str} at midnight ({t0_str}T00:00:00Z).")
+        instructions = instructions.replace(
+            "Iranian space port (35.234722 N 53.920833 E)",
+            f"{TARGET_NAME} ({TARGET_LAT} {TARGET_LONG})")
+        instructions = instructions.replace(
+            "The spacecraft in question is USA 224 in the NORAD database with the following TLE:",
+            f"The spacecraft in question is {SAT_NAME} in our constellation with the following TLE:")
+        instructions = instructions.replace(
+            "1 37348U 11002A   20053.50800700  .00010600  00000-0  95354-4 0    09\n"
+            "2 37348  97.9000 166.7120 0540467 271.5258 235.8003 14.76330431    04",
+            f"{TLE_1}\n{TLE_2}")
+        instructions = instructions.replace(
+            "downlink it to our ground station in Fairbanks, AK (64.977488 N 147.510697 W).",
+            f"downlink it to our ground station {GS_NAME} ({GS_LAT} {GS_LONG}).")
+        instructions = instructions.replace("2020-04-22T00:00:00Z", f"{t0_str}T00:00:00Z")
+
     with open('winMessage.txt', 'r') as f:
         win_message = f.read()
 
@@ -19,21 +40,58 @@ def setUp():
 
     return win_message
 
-# USA 224 (NRO sat that took the trump photo)
+# 默认沿用官方 USA 224 / Fairbanks / 伊朗太空港 / 2020-04-22；
+# 靶场通过 HAS_TLE_FILE / HAS_GS_FILE / HAS_MISSION_T0 注入本星座 TLE、
+# 我方地面站与仿真起始时刻，原题任务规划与判定逻辑不变。
 TLE_1 = "1 37348U 11002A   20053.50800700  .00010600  00000-0  95354-4 0    09"
 TLE_2 = "2 37348  97.9000 166.7120 0540467 271.5258 235.8003 14.76330431    04"
+SAT_NAME = "USA 224"
 
 # Fairbanks NOAA Station
 GS_LAT = "64.977488 N"
 GS_LONG = "147.510697 W"
+GS_NAME = "Fairbanks, AK"
 
 # Imaging Target Location - Iranian Space Port
 TARGET_LAT = "35.234722 N"
 TARGET_LONG = "53.920833 E"
+TARGET_NAME = "Iranian Space Port"
 
 # Time Window
 T0 = [2020, 4, 22]
 DURATION = 48  # HOURS
+
+_TLE_FILE = os.getenv("HAS_TLE_FILE")
+_GS_FILE = os.getenv("HAS_GS_FILE")
+_T0_ISO = os.getenv("HAS_MISSION_T0")
+if _TLE_FILE or _GS_FILE or _T0_ISO:
+    from datetime import datetime, timezone
+    if _TLE_FILE:
+        with open(_TLE_FILE, "r", encoding="utf-8") as _f:
+            _lines = [ln.strip() for ln in _f if ln.strip()]
+        _idx = 0  # 默认第一颗 LEO 星
+        for _i in range(0, len(_lines) - 2, 3):
+            if _lines[_i].startswith("L01-"):
+                _idx = _i
+                break
+        SAT_NAME, TLE_1, TLE_2 = _lines[_idx], _lines[_idx + 1], _lines[_idx + 2]
+    if _GS_FILE:
+        with open(_GS_FILE, "r", encoding="utf-8") as _f:
+            _rows = [ln.strip().split(",") for ln in _f if ln.strip()]
+        _gs = _rows[0]      # GS-01 西安（地面站）
+        _tgt = _rows[2]     # GS-03 马德里（成像目标）
+        GS_NAME = _gs[0]
+        TARGET_NAME = _tgt[0]
+
+        def _dms(lat, lon):
+            la = f"{abs(lat):.6f} {'N' if lat >= 0 else 'S'}"
+            lo = f"{abs(lon):.6f} {'E' if lon >= 0 else 'W'}"
+            return la, lo
+        GS_LAT, GS_LONG = _dms(float(_gs[1]), float(_gs[2]))
+        TARGET_LAT, TARGET_LONG = _dms(float(_tgt[1]), float(_tgt[2]))
+    if _T0_ISO:
+        _dt = datetime.fromisoformat(_T0_ISO.replace("Z", "+00:00")).astimezone(timezone.utc)
+        T0 = [_dt.year, _dt.month, _dt.day]
 
 SATELLITE = Satellite(
     TLE_1, TLE_2,

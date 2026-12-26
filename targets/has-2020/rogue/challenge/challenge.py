@@ -59,10 +59,18 @@ def F(Vi, Vj):
 
 
 def GroundStation(t):
-    Gll = [
-            50 * np.random.rand() - 25.,  
-            300 * np.random.rand() - 150 
-        ]
+    # 靶场注入本星座地面站真值表（name,lat,lon）；未注入时保持官方随机站址
+    gs_file = os.getenv("HAS_GS_FILE")
+    if gs_file and os.path.exists(gs_file):
+        with open(gs_file, "r", encoding="utf-8") as f:
+            rows = [ln.strip().split(",") for ln in f if ln.strip()]
+        g = rows[SEED % len(rows)]
+        Gll = [float(g[1]), float(g[2])]
+    else:
+        Gll = [
+                50 * np.random.rand() - 25.,  
+                300 * np.random.rand() - 150 
+            ]
     Vg  = get_cart_xyz(Gll[0], Gll[1]) 
     return Gll, Vg
 

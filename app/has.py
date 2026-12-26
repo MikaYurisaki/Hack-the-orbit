@@ -473,7 +473,9 @@ def _rogue_zip(seed: str) -> Path:
         return out
     tmp = ATTACH_CACHE / f"rogue_{seed}_{os.getpid()}.zip.tmp"
     gen = HAS_DIR / "rogue" / "gen_rogue.py"
-    env = dict(os.environ, HAS_ROGUE_SEED=str(seed), HAS_ROGUE_OUT=str(tmp))
+    from . import tle_gen
+    env = dict(os.environ, HAS_ROGUE_SEED=str(seed), HAS_ROGUE_OUT=str(tmp),
+               NUM_SATS="7", **tle_gen.env())
     subprocess.run([sys.executable, str(gen)], env=env, check=True, timeout=120)
     tmp.replace(out)
     return out
@@ -525,7 +527,8 @@ def _rbs_m2_zip(seed: str) -> Path:
         return out
     tmp = ATTACH_CACHE / f"rbs_m2_{seed}_{os.getpid()}.zip.tmp"
     gen = HAS_DIR / "rbs_m2" / "gen_rbs_m2.py"
-    env = dict(os.environ, SEED=str(seed), HAS_RBS_OUT=str(tmp))
+    from . import tle_gen
+    env = dict(os.environ, SEED=str(seed), HAS_RBS_OUT=str(tmp), **tle_gen.env())
     subprocess.run([sys.executable, str(gen)], env=env, check=True, timeout=180)
     tmp.replace(out)
     return out
@@ -544,12 +547,15 @@ def _nena_wav(seed: str, flag: str) -> Path:
         return out
     tmpdir = Path(tempfile.mkdtemp(prefix=f"nena_{key}_", dir=str(ATTACH_CACHE)))
     gen_dir = HAS_DIR / "nena" / "generator"
-    env = dict(os.environ, SEED=str(seed), FLAG=flag)
+    from . import tle_gen
+    tle_file = tle_gen.CONSTELLATION_TLE_PATH
+    env = dict(os.environ, SEED=str(seed), FLAG=flag, HAS_TLE_FILE="/data/constellation.tle")
     cname = f"has-nena-{os.getpid()}-{threading.get_ident()}"
     cmd = [
         "docker", "run", "--rm", "--name", cname,
         "-v", f"{gen_dir}:/generator:ro", "-v", f"{tmpdir}:/out",
-        "-e", "SEED", "-e", "FLAG", "-e", "DIR=/out",
+        "-v", f"{tle_file}:/data/constellation.tle:ro",
+        "-e", "SEED", "-e", "FLAG", "-e", "DIR=/out", "-e", "HAS_TLE_FILE",
         "has2020/nena-gen:local", "bash", "-c",
         "mkdir -p /mnt /work && cp -r /generator/. /work/ && "
         "cd /work/utils && python3 setup.py install >/tmp/setup.log 2>&1 && "
@@ -618,7 +624,8 @@ def attachment_response(token: str, slug: str, team_id: int):
             return Response(status_code=404)
         return FileResponse(p, filename="telemetry.xtce", media_type="application/xml")
     if slug == "jackson":
-        p = HAS_DIR / "jackson" / "static" / "stations.txt"
+        from . import tle_gen
+        p = tle_gen.CONSTELLATION_TLE_PATH
         if not p.exists():
             return Response(status_code=404)
         return FileResponse(p, filename="stations.txt", media_type="text/plain")

@@ -4,6 +4,7 @@ from ccsds.model.TCChannelCoding import CLTUEncoder, CLTUDecoder
 from ccsds.model.TCDataLinkPacket import TCDataLinkProtocolEncoder, ControlCommandFlag, TCDataLinkProtocolDecoder
 from tletools import TLE
 
+import os
 import random
 import sys
 
@@ -40,7 +41,13 @@ with open(TEST_FLAG_FILE, 'rb') as f:
 with open(TEST_INPUT_FILE, 'rb') as f:
     #the TLE Packet is in ascii format
 
-    tle = """
+    tle_path = os.environ.get("HAS_TLE_FILE")
+    if tle_path:
+        with open(tle_path, "r", encoding="utf-8") as _f:
+            _lines = [ln.strip() for ln in _f if ln.strip()]
+        tle = "\n" + "\n".join(_lines[:3]) + "\n"
+    else:
+        tle = """
     ISS (ZARYA)
     1 25544U 98067A   19249.04864348  .00001909  00000-0  40858-4 0  9990
     2 25544  51.6464 320.1755 0007999  10.9066  53.2893 15.50437522187805

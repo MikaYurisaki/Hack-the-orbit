@@ -11,7 +11,7 @@ from randomize_challenge import RandomChallenge, RandomChallengeFactory
 WAIT_SEC = 1.0
 AZIMUTH_TOLERANCE = 1.0
 ELEVATION_TOLERANCE = 1.0
-NUM_CHALLENGE_SATS = 3
+NUM_CHALLENGE_SATS = 2  # 本星座 LEO 稀疏，改为双星侧信道识别（原题逻辑不变）
 TIMESTEP = 1/2048000
 
 ARGS = [
@@ -57,7 +57,7 @@ class StdinChallengeSolution(ChallengeSolution):
         print("Please submit {} satellite names as listed in active.txt (one per line, followed by a blank line)".format(NUM_CHALLENGE_SATS), file=sys.stdout, flush=True)
 
         line = sys.stdin.readline()
-        while len(line) and line != "\n" and len(submitted_sats) < 3:
+        while len(line) and line != "\n" and len(submitted_sats) < NUM_CHALLENGE_SATS:
             submitted_sats.append(line.strip())
             line = sys.stdin.readline()
         try:

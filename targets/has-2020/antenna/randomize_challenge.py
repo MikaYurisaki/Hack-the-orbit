@@ -32,7 +32,9 @@ class RandomChallenge(object):
 
 class RandomChallengeFactory(object):
     ONE_WEEK_TIME = datetime.timedelta(days=7)
-    CHALLENGE_INTERVAL = datetime.timedelta(minutes=12)
+    # 官方 active.txt 的 12 分钟窗口在本星座 700 km LEO 下长于单次过境（约 10 分钟），
+    # 缩短到 8 分钟以保证整段可见、序列可解；observations 由窗口长度动态决定。
+    CHALLENGE_INTERVAL = datetime.timedelta(minutes=8)
     TWO_HOUR_ORBIT_RADIANS_PER_MIN = 0.05235987755983
 
     def __init__(
@@ -63,32 +65,22 @@ class RandomChallengeFactory(object):
         challenge_t_start = time_min + challenge_time_offset
         challenge_t_end = challenge_t_start + self.CHALLENGE_INTERVAL
 
+        def _sky_time(dt_utc):
+            return ts.utc(dt_utc.year, dt_utc.month, dt_utc.day, dt_utc.hour,
+                          dt_utc.minute, dt_utc.second + dt_utc.microsecond / 1000000.0)
+
         challenge_t_utc = (datetime.datetime.utcfromtimestamp(challenge_t_start.timestamp()),
                            datetime.datetime.utcfromtimestamp(challenge_t_end.timestamp()))
+        challenge_t_ts = (_sky_time(challenge_t_utc[0]), _sky_time(challenge_t_utc[1]))
 
-        challenge_t_ts = (
-            ts.utc(challenge_t_utc[0].year,
-                challenge_t_utc[0].month,
-                challenge_t_utc[0].day,
-                challenge_t_utc[0].hour,
-                challenge_t_utc[0].minute,
-                challenge_t_utc[0].second + challenge_t_utc[0].microsecond / 1000000.0
-            ),
-            ts.utc(challenge_t_utc[1].year,
-               challenge_t_utc[1].month,
-               challenge_t_utc[1].day,
-               challenge_t_utc[1].hour,
-               challenge_t_utc[1].minute,
-               challenge_t_utc[1].second + challenge_t_utc[0].microsecond / 1000000.0
-            )
-        )
-
-        # retry up to 10 times (very unlikely)
-        for i in range(10):
+        groundstations = self.load_groundstations(self.groundstations_filepath)
+        locs = [Topos(g.latitude, g.longitude) for g in groundstations]
+        # 本星座只有 10 颗 LEO（官方 active.txt 有 2700+ 颗），随机时刻未必有整段过境窗口。
+        # 无可见星时按固定步长顺延一个观察窗口再试，仍完全由 seed 决定，保证每题可解。
+        for i in range(3000):
             # choose a groundstation
-            groundstations = self.load_groundstations(self.groundstations_filepath)
             challenge_groundstation: Groundstation = random.choice(groundstations)
-            loc = Topos(challenge_groundstation.latitude, challenge_groundstation.longitude)
+            loc = locs[groundstations.index(challenge_groundstation)]
 
             # find visible satellites
             candidate_satellites = []
@@ -100,10 +92,14 @@ class RandomChallengeFactory(object):
                     candidate_satellites.append(sat)
 
             if len(candidate_satellites) == 0:
-                print("Unable to find valid sats for this groundstation and this time! "
-                      "Retrying...", file=sys.stderr)
-                # otherwise, try again with next groundstation (in random sequence)
-                # but this is not a problem in this version
+                challenge_t_start += self.CHALLENGE_INTERVAL
+                challenge_t_end = challenge_t_start + self.CHALLENGE_INTERVAL
+                if challenge_t_start > time_max:
+                    challenge_t_start = time_min
+                    challenge_t_end = challenge_t_start + self.CHALLENGE_INTERVAL
+                challenge_t_utc = (datetime.datetime.utcfromtimestamp(challenge_t_start.timestamp()),
+                                   datetime.datetime.utcfromtimestamp(challenge_t_end.timestamp()))
+                challenge_t_ts = (_sky_time(challenge_t_utc[0]), _sky_time(challenge_t_utc[1]))
                 continue
 
             # choose random satellite from candidates

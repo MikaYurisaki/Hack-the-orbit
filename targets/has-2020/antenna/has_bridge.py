@@ -21,7 +21,32 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = os.path.dirname(HERE)  # targets/has-2020
-BASE2022 = os.path.join(os.path.dirname(BASE), "has-2022")
+ROOT = os.path.dirname(os.path.dirname(BASE))  # 项目根（BASE=targets/has-2020）
+BASE2022 = os.path.join(ROOT, "targets", "has-2022")
+DATA = os.path.join(ROOT, "data")
+# 全星座统一真值源：题容器与选手附件、服务端轨道引擎读同一份文件
+TLE_FILE = os.environ.get("HAS_TLE_FILE", os.path.join(DATA, "constellation.tle"))
+GS_FILE = os.environ.get("HAS_GS_FILE", os.path.join(DATA, "groundstations.csv"))
+SIM_EPOCH = os.environ.get("HAS_SIM_EPOCH", "2026-11-23T01:30:00Z")
+# 我方西安站（与 app/config.py GROUND_STATIONS[0] 一致）
+OWN_GS_LAT = "34.3416 N"
+OWN_GS_LON = "108.9398 E"
+
+
+def _prepare_sunfun_dir() -> str:
+    """官方 sunfun 从 cwd 读 sat.tle/de440s.bsp；用隔离目录注入本星座 TLE，
+    官方 39 个文件与 SHA256SUMS.upstream 保持逐字节不变。"""
+    d = os.path.join(DATA, "has_sunfun_run")
+    os.makedirs(d, exist_ok=True)
+    bsp = os.path.join(BASE2022, "sunfun", "static", "de440s.bsp")
+    link = os.path.join(d, "de440s.bsp")
+    if not os.path.exists(link):
+        os.symlink(bsp, link)
+    with open(TLE_FILE, "r", encoding="utf-8") as f:
+        lines = [ln.strip() for ln in f if ln.strip()]
+    with open(os.path.join(d, "sat.tle"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines[:3]) + "\n")
+    return d
 
 SEED_MAP = {}
 SEED_MAP_PATH = ""
@@ -37,8 +62,8 @@ def build_routes(antenna_port: int):
             "port": antenna_port,
             "cwd": HERE,
             "cmd": [py, "-u", os.path.join(HERE, "challenge.py"),
-                    "--tle-file", os.path.join(HERE, "active.txt"),
-                    "--groundstation-file", os.path.join(HERE, "worldcities_agg.csv")],
+                    "--tle-file", TLE_FILE,
+                    "--groundstation-file", GS_FILE],
         },
         "attitude": {
             "port": 17202,
@@ -84,7 +109,12 @@ def build_routes(antenna_port: int):
             "port": 17208,
             "cwd": os.path.join(BASE, "jackson", "challenge"),
             "cmd": [py, "-u", "challenge.py"],
-            "env": {"TIMEOUT": "600"},
+            "env": {
+                "TIMEOUT": "600",
+                "HAS_TLE_FILE": TLE_FILE,
+                "HAS_JACKSON_TIME": SIM_EPOCH,
+                "HAS_JACKSON_GS": f"{OWN_GS_LAT}|{OWN_GS_LON}",
+            },
         },
         "goose": {
             "port": 17209,
@@ -96,7 +126,12 @@ def build_routes(antenna_port: int):
             "port": 17210,
             "cwd": os.path.join(BASE, "mission", "challenge"),
             "cmd": [py, "-u", "run.py"],
-            "env": {"TIMEOUT": "300"},
+            "env": {
+                "TIMEOUT": "300",
+                "HAS_TLE_FILE": TLE_FILE,
+                "HAS_GS_FILE": GS_FILE,
+                "HAS_MISSION_T0": SIM_EPOCH,
+            },
         },
         "bus": {
             "port": 17211,
@@ -126,7 +161,12 @@ def build_routes(antenna_port: int):
             "port": 17215,
             "cwd": os.path.join(BASE, "beckley"),
             "cmd": [py, "-u", "challenge.py"],
-            "env": {"TIMEOUT": "300"},
+            "env": {
+                "TIMEOUT": "300",
+                "HAS_TLE_FILE": TLE_FILE,
+                "HAS_GS_FILE": GS_FILE,
+                "HAS_BECKLEY_TIME": SIM_EPOCH,
+            },
         },
         "modem": {
             "port": 17216,
@@ -156,7 +196,8 @@ def build_routes(antenna_port: int):
             "port": 17219,
             "cwd": os.path.join(BASE, "rogue", "challenge"),
             "cmd": [py, "-u", "challenge.py"],
-            "env": {"TIMEOUT": "600"},
+            # 与本星座 7 颗 GEO 星和地面站真值表对齐
+            "env": {"TIMEOUT": "600", "NUM_SATS": "7", "HAS_GS_FILE": GS_FILE},
             "banner": "Ticket please:\r\n",
         },
         "sparc1": {
@@ -184,8 +225,8 @@ def build_routes(antenna_port: int):
             "port": 17233,
             "cwd": os.path.join(BASE, "rbs_m2"),
             "cmd": [py, "-u", os.path.join(BASE, "rbs_m2", "challenge.py"),
-                    "--tle-file", os.path.join(BASE, "rbs_m2", "active.txt"),
-                    "--groundstation-file", os.path.join(BASE, "rbs_m2", "worldcities_agg.csv")],
+                    "--tle-file", TLE_FILE,
+                    "--groundstation-file", GS_FILE],
             "env": {"TIMEOUT": "300"},
         },
         "apollo_gcm": {
@@ -209,9 +250,9 @@ def build_routes(antenna_port: int):
         },
         "sunfun": {
             "port": 17237,
-            # 官方 challenge.py 从当前目录读取 sat.tle / de440s.bsp；
-            # 运行目录用官方 static/，脚本仍从官方 challenge/ 启动（不改源码）。
-            "cwd": os.path.join(BASE2022, "sunfun", "static"),
+            # 隔离运行目录：sat.tle 注入本星座 TLE，de440s.bsp 软链到官方文件；
+            # 官方 challenge/ 源码与 SHA256SUMS.upstream 保持逐字节不变。
+            "cwd": _prepare_sunfun_dir(),
             "cmd": [py, "-u", os.path.join(BASE2022, "sunfun", "challenge", "challenge.py")],
             "env": {
                 "TIMEOUT": "120",
@@ -304,7 +345,10 @@ async def handle_client(route, client_r, client_w):
         print(f"[bridge:{slug}] {peer} token={token!r} seed={seed}", flush=True)
 
         cmd = [c.replace("{PY}", sys.executable) for c in route["cmd"]]
-        env = dict(os.environ, SEED=seed, FLAG=flag)
+        # 所有 HaaS 题容器统一拿到本星座真值源（TLE / 地面站 / 仿真历元），
+        # 题面数据与容器里可读取的环境同源；各题的 route.env 仍可覆盖。
+        env = dict(os.environ, SEED=seed, FLAG=flag,
+                   HAS_TLE_FILE=TLE_FILE, HAS_GS_FILE=GS_FILE, HAS_SIM_EPOCH=SIM_EPOCH)
         env.update(route.get("env") or {})
         env.pop("TRAILS", None)  # attitude/spacebook/centroids 要求缺省轮数
         proc = await asyncio.create_subprocess_exec(

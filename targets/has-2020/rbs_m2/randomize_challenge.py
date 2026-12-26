@@ -7,7 +7,9 @@ from typing import List, Tuple
 from attr import dataclass
 from skyfield.api import load, Topos, EarthSatellite, utc
 
-MIN_CANDIDATE_DISTANCE_DEGREES = 5
+# 本星座只有 10 颗 LEO（官方 active.txt 有 2700+ 颗），把角距阈值从 5° 降到 1°
+# 并支持 num_sats=2，保证同一地面站 2 分钟窗口内总能找到可区分的被跟踪卫星。
+MIN_CANDIDATE_DISTANCE_DEGREES = 1
 
 @dataclass
 class Groundstation(object):
@@ -67,32 +69,21 @@ class RandomChallengeFactory(object):
         challenge_t_start = time_min + challenge_time_offset
         challenge_t_end = challenge_t_start + self.CHALLENGE_INTERVAL
 
+        def _sky_time(dt_utc):
+            return ts.utc(dt_utc.year, dt_utc.month, dt_utc.day, dt_utc.hour,
+                          dt_utc.minute, dt_utc.second + dt_utc.microsecond / 1000000.0)
+
         challenge_t_utc = (datetime.datetime.utcfromtimestamp(challenge_t_start.timestamp()),
                            datetime.datetime.utcfromtimestamp(challenge_t_end.timestamp()))
+        challenge_t_ts = (_sky_time(challenge_t_utc[0]), _sky_time(challenge_t_utc[1]))
 
-        challenge_t_ts = (
-            ts.utc(challenge_t_utc[0].year,
-                challenge_t_utc[0].month,
-                challenge_t_utc[0].day,
-                challenge_t_utc[0].hour,
-                challenge_t_utc[0].minute,
-                challenge_t_utc[0].second + challenge_t_utc[0].microsecond / 1000000.0
-            ),
-            ts.utc(challenge_t_utc[1].year,
-               challenge_t_utc[1].month,
-               challenge_t_utc[1].day,
-               challenge_t_utc[1].hour,
-               challenge_t_utc[1].minute,
-               challenge_t_utc[1].second + challenge_t_utc[0].microsecond / 1000000.0
-            )
-        )
-
-        # retry up to 10 times (very unlikely)
-        for i in range(10):
+        groundstations = self.load_groundstations(self.groundstations_filepath)
+        locs = [Topos(g.latitude, g.longitude) for g in groundstations]
+        # 本星座 LEO 稀疏：无可用窗口时按固定步长顺延一个观察间隔再试（仍完全由 seed 决定）
+        for i in range(2000):
             # choose a groundstation
-            groundstations = self.load_groundstations(self.groundstations_filepath)
             challenge_groundstation: Groundstation = random.choice(groundstations)
-            loc = Topos(challenge_groundstation.latitude, challenge_groundstation.longitude)
+            loc = locs[groundstations.index(challenge_groundstation)]
 
             # find visible satellites
             candidate_satellites = []
@@ -107,10 +98,14 @@ class RandomChallengeFactory(object):
                         (sat, alt_at_t_start.degrees, az_at_t_start.degrees, alt_at_t_end.degrees, az_at_t_end.degrees))
 
             if len(candidate_satellites) == 0:
-                print("Unable to find valid sats for this groundstation and this time! "
-                      "Retrying...", file=sys.stderr)
-                # otherwise, try again with next groundstation (in random sequence)
-                # but this is not a problem in this version
+                challenge_t_start += self.CHALLENGE_INTERVAL
+                challenge_t_end = challenge_t_start + self.CHALLENGE_INTERVAL
+                if challenge_t_start > time_max:
+                    challenge_t_start = time_min
+                    challenge_t_end = challenge_t_start + self.CHALLENGE_INTERVAL
+                challenge_t_utc = (datetime.datetime.utcfromtimestamp(challenge_t_start.timestamp()),
+                                   datetime.datetime.utcfromtimestamp(challenge_t_end.timestamp()))
+                challenge_t_ts = (_sky_time(challenge_t_utc[0]), _sky_time(challenge_t_utc[1]))
                 continue
 
             def satellites_not_too_close(sat1, sat2):
@@ -149,13 +144,9 @@ class RandomChallengeFactory(object):
             # choose random satellite from candidates
             challenge_satellites = []
             retry = False
-            for i in range(3):
+            for _j in range(num_sats):
 
-                if len(candidate_satellites) < 3:
-                    print("Unable to find valid sats for this groundstation and this time! "
-                          "Retrying...", file=sys.stderr)
-                    # otherwise, try again with next groundstation (in random sequence)
-                    # but this is not a problem in this version
+                if len(candidate_satellites) < num_sats - _j:
                     retry = True
                     break
 
@@ -166,6 +157,14 @@ class RandomChallengeFactory(object):
                 challenge_satellites.append(challenge_sat[0])
 
             if retry:
+                challenge_t_start += self.CHALLENGE_INTERVAL
+                challenge_t_end = challenge_t_start + self.CHALLENGE_INTERVAL
+                if challenge_t_start > time_max:
+                    challenge_t_start = time_min
+                    challenge_t_end = challenge_t_start + self.CHALLENGE_INTERVAL
+                challenge_t_utc = (datetime.datetime.utcfromtimestamp(challenge_t_start.timestamp()),
+                                   datetime.datetime.utcfromtimestamp(challenge_t_end.timestamp()))
+                challenge_t_ts = (_sky_time(challenge_t_utc[0]), _sky_time(challenge_t_utc[1]))
                 continue
 
             start = challenge_t_utc[0].replace(tzinfo=datetime.timezone.utc)

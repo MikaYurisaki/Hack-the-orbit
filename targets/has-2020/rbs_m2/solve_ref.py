@@ -36,9 +36,14 @@ def main() -> int:
         print("需要 --token 与 --seed（或环境变量 TEAM_TOKEN / SEED）", file=sys.stderr)
         return 2
 
-    rcf = RandomChallengeFactory(
-        os.path.join(HERE, "active.txt"), os.path.join(HERE, "worldcities_agg.csv"))
-    challenge = rcf.create_random_challenge(int(args.seed) >> 2)
+    # 与本星座真值源、题容器使用同一份 TLE/站址；默认 official 文件仅在脱离靶场时兜底
+    root = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))  # 项目根
+    tle = os.environ.get("HAS_TLE_FILE", os.path.join(root, "data", "constellation.tle"))
+    gs = os.environ.get("HAS_GS_FILE", os.path.join(root, "data", "groundstations.csv"))
+    if not os.path.exists(tle):
+        tle, gs = os.path.join(HERE, "active.txt"), os.path.join(HERE, "worldcities_agg.csv")
+    rcf = RandomChallengeFactory(tle, gs)
+    challenge = rcf.create_random_challenge(int(args.seed) >> 2, num_sats=2)
     names = [sat.name for sat in challenge.satellites]
     print(f"[solve_ref] seed->sats: {names}", file=sys.stderr)
 

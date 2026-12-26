@@ -6,12 +6,23 @@ import sys
 import os
 from datetime import datetime, timedelta, timezone
 
+# 数据源注入：默认保持官方 stations.txt / 2020-03-18 / Bluffton；
+# 靶场通过 HAS_TLE_FILE / HAS_JACKSON_TIME / HAS_JACKSON_GS 切换为
+# 本星座 TLE、仿真起始日与我方西安站，原题求解逻辑不变。
+TLE_FILE = os.getenv('HAS_TLE_FILE', 'stations.txt')
+_EPOCH = datetime.fromisoformat(
+    os.getenv('HAS_JACKSON_TIME', '2020-03-18T00:00:00Z').replace('Z', '+00:00')
+).astimezone(timezone.utc)
+Y, M, D = _EPOCH.year, _EPOCH.month, _EPOCH.day
+_GS = os.getenv('HAS_JACKSON_GS', '36.17237297 N|-115.13431754 W').split('|')
+OBS = Topos(_GS[0], _GS[1])
+
 logging.disable(logging.INFO)
 
 #Challenge
 #Grab data from local text file for speed and consistency
 #-------------------------------------------#
-satellites = load.tle('stations.txt')
+satellites = load.tle(TLE_FILE)
 #-------------------------------------------#
 
 SEED = int(os.getenv("SEED", 0))
@@ -23,10 +34,10 @@ ts = load.timescale(builtin=True)
 random_hour = random.randint(1, 23)
 random_minute = random.randint(0, 59)
 random_second = random.randint(0, 59)
-t = ts.utc(2020, 3, 18, random_hour, random_minute, random_second)
+t = ts.utc(Y, M, D, random_hour, random_minute, random_second)
 #Return dynamically generated time to player
 #print(f'DEBUG: {t.utc}') # OLD. Bad, very bad.
-print(f'Please use the following time to find the correct satellite:(2020, 3, 18, {random_hour}, {random_minute}, {random_second}.0)')
+print(f'Please use the following time to find the correct satellite:({Y}, {M}, {D}, {random_hour}, {random_minute}, {random_second}.0)')
 sys.stdout.flush()
 #-------------------------------------------#
 
@@ -47,7 +58,7 @@ while True:
     string_only_satellites.pop(random_satellite_number)
     
     #Create first topocentric for comparison, testing to ensure satellites are not in a collision path
-    bluffton = Topos('36.17237297 N','-115.13431754 W')
+    bluffton = OBS
     difference = player_satellite_for_input_solver - bluffton
 
     #The result will be the position of the satellite relative to you as an observer (bluffton vairable). 
@@ -55,7 +66,7 @@ while True:
 
     restart = False
     for satellite in string_only_satellites:
-        bluffton = Topos('36.17237297 N','-115.13431754 W')
+        bluffton = OBS
         difference = satellite - bluffton
         
         #The result will be the position of the satellite relative to you as an observer (bluffton vairable). 
@@ -93,8 +104,8 @@ while True:
         random_hour = random.randint(1, 23)
         random_minute = random.randint(0, 59)
         random_second = random.randint(0, 59)
-        random_times.append(ts.utc(2020, 3, 18, random_hour, random_minute, random_second))
-        r_times_pretty.append(f'(2020, 3, 18, {random_hour}, {random_minute}, {random_second}.0)')
+        random_times.append(ts.utc(Y, M, D, random_hour, random_minute, random_second))
+        r_times_pretty.append(f'({Y}, {M}, {D}, {random_hour}, {random_minute}, {random_second}.0)')
     else:
         break
         

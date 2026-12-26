@@ -94,7 +94,7 @@ def readline_timeout(f, timeout=60.0) -> bytes:
 
 
 def solve(host: str, port: int, token: str, basedir: str, rx_wav: str,
-          n_sats: int = 8, timeout: float = 120.0):
+          n_sats: int = 7, timeout: float = 120.0):
     ref = os.path.join(basedir, "ref.wav")
     Ts = []
     min_t = int(((GEO_ORBIT_KM - SEALEVEL_KM) * 0.98) / SPEED_OF_LIGHT_KM_NS)

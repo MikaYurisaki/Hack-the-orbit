@@ -11,7 +11,7 @@ FAKE_FLAG = b'This is not a flag\x00\x00\x00'
 
 IMAGE_FILE = "./resources/satellite.jpg"
 LYRIC_FILE = './resources/red_balloon_song.txt'
-TLE_LOC = "./resources/tles.txt"
+TLE_LOC = os.getenv("HAS_TLE_FILE", "./resources/tles.txt")
 
 seed = os.getenv("SEED", "0")
 random.seed(seed)
