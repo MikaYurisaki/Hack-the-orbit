@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from '/static/vendor/OrbitControls.js';
-import { HAS_CATEGORIES, HAS_TOTAL, HAS_REPO } from '/static/has2020.js?v=9q-r6';
+import { HAS_CATEGORIES, HAS_TOTAL, HAS_REPO } from '/static/has2020.js?v=9q-r7';
 
 const EARTH_RADIUS_KM = 6378.137;
 const GS_LAT = 34.3416 * Math.PI / 180;

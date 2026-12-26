@@ -179,10 +179,10 @@ def main() -> None:
     health = api("/api/health")
     assert health["ok"], health
     assert set(health["orbits"]) == {"leo", "meo", "geo"}, health
-    assert health["satellites"] == {"leo": 10, "meo": 10, "geo": 7}, health
+    assert health["satellites"] == {"leo": 10, "meo": 10, "geo": 10}, health
     assert health["challenges"] == 8, health
     assert health["ground_stations"] == 6, health
-    print("[PASS] health: 3 orbits / 27 satellites (LEO 10 / MEO 10 / GEO 7) / 8 challenges + 6 ground stations")
+    print("[PASS] health: 3 orbits / 30 satellites (LEO 10 / MEO 10 / GEO 10) / 8 challenges + 6 ground stations")
 
     all_challenges = api("/api/challenges")
     assert len(all_challenges) == 8, len(all_challenges)
@@ -359,16 +359,16 @@ def main() -> None:
     assert len(topo["nodes"]) == 10 and len(topo["edges"]) == 15, (len(topo["nodes"]), len(topo["edges"]))
     meo_topo = api("/api/topology?orbit=meo")
     geo_topo = api("/api/topology?orbit=geo")
-    assert len(meo_topo["nodes"]) == 10 and len(geo_topo["nodes"]) == 7
+    assert len(meo_topo["nodes"]) == 10 and len(geo_topo["nodes"]) == 10
     print(f"[PASS] multi-orbit mesh: LEO 10/15, MEO {len(meo_topo['nodes'])}, GEO {len(geo_topo['nodes'])}")
 
-    # 三轨道混合星座：一次给出 27 星与跨轨道激光中继，直连数由仰角门限算出。
+    # 三轨道混合星座：一次给出 30 星与跨轨道激光中继，直连数由仰角门限算出。
     uni = api("/api/universe")
-    assert len(uni["nodes"]) == 27, len(uni["nodes"])
+    assert len(uni["nodes"]) == 30, len(uni["nodes"])
     assert any(e["kind"] == "cross" for e in uni["edges"]), "no cross-orbit ISL"
     assert set(uni["coverages"]) == {"leo", "meo", "geo"}
-    assert isinstance(uni["direct_count"], int) and 0 <= uni["direct_count"] <= 27
-    print(f"[PASS] hybrid universe: 27 nodes / {len(uni['edges'])} links / {uni['direct_count']} direct")
+    assert isinstance(uni["direct_count"], int) and 0 <= uni["direct_count"] <= 30
+    print(f"[PASS] hybrid universe: 30 nodes / {len(uni['edges'])} links / {uni['direct_count']} direct")
 
     summary = api("/api/teacher/summary")
     assert summary["teams"] >= 1 and summary["challenges"] == 8, summary

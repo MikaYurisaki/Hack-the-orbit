@@ -13,7 +13,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from app import bus, config, effects, has, has_map  # noqa: E402
+from app import bus, config, effects, has, has_map, tle_gen  # noqa: E402
 
 passed = failed = 0
 
@@ -29,22 +29,34 @@ def check(name: str, ok: bool, detail="") -> None:
 
 
 def main() -> None:
-    # 1) 所有已部署题都有物理节点；2022 三题接到既有卫星（同星多题）
+    # 1) 所有已部署题都有物理节点；2022 三题挂新增的专属 GEO 中继节点，不与 2020 题共用
     check("节点映射 35 条（32 既有 + 3 道 HaaS 2022）", len(config.HAS_NODE_MAP) == 35,
           len(config.HAS_NODE_MAP))
     check("34 道已部署题全部绑定节点", set(has.DEPLOYED) <= set(config.HAS_NODE_MAP),
           sorted(set(has.DEPLOYED) - set(config.HAS_NODE_MAP)))
-    check("black_hole -> G02（与 basic-service 同星）",
-          config.HAS_NODE_MAP.get("black_hole") == "G02"
+    check("无重复节点：35 条绑定覆盖 35 个不同物理节点",
+          len(set(config.HAS_NODE_MAP.values())) == len(config.HAS_NODE_MAP),
+          len(set(config.HAS_NODE_MAP.values())))
+    check("black_hole -> G08（新 GEO 节点，不与 basic-service 共用）",
+          config.HAS_NODE_MAP.get("black_hole") == "G08"
           and config.HAS_NODE_MAP.get("basic-service") == "G02")
-    check("dijkstar -> G03（与 basic-handoff 同星）",
-          config.HAS_NODE_MAP.get("dijkstar") == "G03"
+    check("dijkstar -> G09（新 GEO 节点，不与 basic-handoff 共用）",
+          config.HAS_NODE_MAP.get("dijkstar") == "G09"
           and config.HAS_NODE_MAP.get("basic-handoff") == "G03")
-    check("sunfun -> L01-01（与 bus 同星）",
-          config.HAS_NODE_MAP.get("sunfun") == "L01-01"
+    check("sunfun -> G10（新 GEO 节点，不与 bus 共用）",
+          config.HAS_NODE_MAP.get("sunfun") == "G10"
           and config.HAS_NODE_MAP.get("bus") == "L01-01")
+    geo_ids = {x["id"] for x in config.CONSTELLATIONS["geo"]}
+    check("G08/G09/G10 均在 GEO 星座中", {"G08", "G09", "G10"} <= geo_ids, sorted(geo_ids))
+    check("GEO 共 10 星 / 全星座 30 星",
+          len(geo_ids) == 10 and sum(len(v) for v in config.CONSTELLATIONS.values()) == 30,
+          {k: len(v) for k, v in config.CONSTELLATIONS.items()})
+    tles = tle_gen.load_constellation_tles()
+    check("TLE 真值源含 30 星且与原 27 星同名保留",
+          len(tles) == 30 and {"G08", "G09", "G10", "L01-01", "G02", "G03"} <= set(tles),
+          len(tles))
 
-    # 2) 同星多题：解题状态按 slug 独立判定，不会被节点级记录连带
+    # 2) 同星多题机制仍保留：临时把 black_hole 指到 G02，按 slug 独立判分不连带
     def fake_status(tid, token, slug):
         if slug == "basic-service":
             return {"opened": True, "solved": True}
@@ -52,7 +64,13 @@ def main() -> None:
             return {"opened": True, "solved": False}
         return {"opened": False, "solved": False}
 
-    snap = has_map.build({}, 42, {}, {"G02"}, fake_status, "tok")
+    orig_map = dict(config.HAS_NODE_MAP)
+    try:
+        config.HAS_NODE_MAP["black_hole"] = "G02"
+        snap = has_map.build({}, 42, {}, {"G02"}, fake_status, "tok")
+    finally:
+        config.HAS_NODE_MAP.clear()
+        config.HAS_NODE_MAP.update(orig_map)
     items = snap["items"]
     check("同星多题：basic-service 已解", items["basic-service"]["solved"] is True
           and items["basic-service"]["state"] == "SOLVED")
@@ -71,12 +89,12 @@ def main() -> None:
           has._flag_for("sunfun", has._seed_for(8, "sunfun")) != f1)
 
     # 4) 攻破效果：写 bias -> tick 后进入 TUMBLE 且链路明显降级（余量仍 > 0，不触发蓝军复位）
-    r = effects.apply(77, "sunfun", "L01-01")
+    r = effects.apply(77, "sunfun", "G10")
     check("攻破写入姿控偏置 4.0°", r and r["kind"] == "control" and r["bias_deg"] == 4.0, r)
-    b = bus.REGISTRY.get(77, "L01-01")
+    b = bus.REGISTRY.get(77, "G10")
     for _ in range(40):
         b.tick(0.5 * 3 * 0.25)
-    s = effects.summary(77, "L01-01")
+    s = effects.summary(77, "G10")
     check("姿态状态进入 TUMBLE", s["attitude_state"] == "TUMBLE", s["attitude_state"])
     check("链路降级且带宽压到 40% 以下", s["degraded"] and s["bandwidth_scale"] < 0.4,
           s["bandwidth_scale"])
@@ -84,8 +102,8 @@ def main() -> None:
           s["link_margin_db"])
     check("指向误差与偏置量级一致", abs(s["pointing_error_deg"] - 4.0) < 0.5,
           s["pointing_error_deg"])
-    r2 = effects.apply(77, "bus", "L01-01")
-    check("同星第二题攻破不叠加偏置", r2 and r2["bias_deg"] == 4.0, r2)
+    r2 = effects.apply(77, "sunfun", "G10")
+    check("重复提交不叠加偏置（仍为 4.0°）", r2 and r2["bias_deg"] == 4.0, r2)
 
     # 5) 附件显示名只写文件名；题面末尾无句号、不解释附件
     bad_labels = [(k, v["attach_label"]) for k, v in has.DEPLOYED.items()

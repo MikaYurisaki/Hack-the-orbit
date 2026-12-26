@@ -34,9 +34,9 @@ FLAG_RE = re.compile(r"SATCTF\{[0-9a-f]{20}\}")
 
 # slug -> (bridge port, bound satellite node)
 SPECS = [
-    ("black_hole", 17236, "G02"),
-    ("sunfun", 17237, "L01-01"),
-    ("dijkstar", 17238, "G03"),
+    ("black_hole", 17236, "G08"),
+    ("sunfun", 17237, "G10"),
+    ("dijkstar", 17238, "G09"),
 ]
 
 passed = failed = 0
@@ -164,19 +164,21 @@ def main() -> None:
         code, info2 = post("/api/has/open", {"token": token, "slug": slug})
         check(f"{slug} reopen shows solved", code == 200 and info2.get("solved") is True, info2.get("solved"))
 
-    # 2022 三题与 2020 题共用同一颗星；原 32 条映射保留并追加 3 条
+    # 2022 三题挂在新增的专属 GEO 中继节点，不与 2020 题共用卫星
     code, nodes = get("/api/has/nodes?token=" + urllib.parse.quote(token))
     items = (nodes.get("items") or {}) if code == 200 else {}
     mp = (nodes.get("map") or {}) if code == 200 else {}
     check("node map covers 35 entries (32 + 3 HaaS 2022)", len(mp) == 35, len(mp))
     check("HaaS 2022 slugs are in node items",
           all(s in items for s, _, _ in SPECS), [s for s, _, _ in SPECS if s not in items])
-    check("black_hole shares G02 with basic-service",
-          mp.get("black_hole") == mp.get("basic-service") == "G02", mp.get("basic-service"))
-    check("dijkstar shares G03 with basic-handoff",
-          mp.get("dijkstar") == mp.get("basic-handoff") == "G03", mp.get("basic-handoff"))
-    check("sunfun shares L01-01 with bus",
-          mp.get("sunfun") == mp.get("bus") == "L01-01", mp.get("bus"))
+    check("black_hole on dedicated G08 (not basic-service's G02)",
+          mp.get("black_hole") == "G08" and mp.get("basic-service") != "G08", mp.get("black_hole"))
+    check("dijkstar on dedicated G09 (not basic-handoff's G03)",
+          mp.get("dijkstar") == "G09" and mp.get("basic-handoff") != "G09", mp.get("dijkstar"))
+    check("sunfun on dedicated G10 (not bus's L01-01)",
+          mp.get("sunfun") == "G10" and mp.get("bus") != "G10", mp.get("sunfun"))
+    check("all 35 node bindings are unique (no satellite shared)",
+          len(set(mp.values())) == len(mp) == 35, len(set(mp.values())))
     # 同星多题：解出 black_hole 不会把同节点的 basic-service 连带标成已解
     bs = items.get("basic-service") or {}
     check("solving black_hole does not mark basic-service solved",

@@ -64,7 +64,7 @@ async def main():
         check("无'独立题'例外（2022 三题已接到卫星节点）",
               await ev("document.querySelectorAll('.has-card[data-kind=independent]').length") == 0)
         check("HaaS 2022 三题绑定的卫星节点正确", await ev("""(() => {
-          const want = { black_hole: 'G02', dijkstar: 'G03', sunfun: 'L01-01' };
+          const want = { black_hole: 'G08', dijkstar: 'G09', sunfun: 'G10' };
           return Object.entries(want).every(([slug, node]) => {
             const c = document.querySelector(`.has-card[data-slug="${slug}"]`);
             if (!c) return false;

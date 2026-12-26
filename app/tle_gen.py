@@ -1,14 +1,14 @@
-"""全星座权威 TLE 真值源：27 颗星统一历元、统一 SGP4。
+"""全星座权威 TLE 真值源：30 颗星统一历元、统一 SGP4。
 
 它是靶场内所有"基于卫星/地面站数据"的题目的唯一数据来源：
-  - 服务端轨道引擎 app/orbit.py 从这里读 27 颗星；
+  - 服务端轨道引擎 app/orbit.py 从这里读 30 颗星；
   - HaaS 题容器（antenna / rbs_m2 / jackson / beckley / mission / nena / sunfun）
     通过 data/constellation.tle 与 data/groundstations.csv 拿到完全相同的星历和站址；
   - 选手下载的附件也是同一份文件，因此题目、内核、前端星图三者可互相独立复算。
 
 LEO 10 颗由本地缓存的真实 ISS TLE 传播到冻结历元后派生（继承倾角/偏心率/阻力项）；
 MEO 10 颗按 20200 km / 55° 中性导航轨道参数拟合；
-GEO 7 颗按 35786 km 赤道同步轨道参数拟合，相位对齐配置文件里的固定经度。
+GEO 10 颗按 35786 km 赤道同步轨道参数拟合（含 HaaS 2022 专用的 G08~G10），相位对齐配置文件里的固定经度。
 所有卫星的 NORAD 编号为仿真编号，不是真实在轨编目。
 """
 from __future__ import annotations
@@ -64,7 +64,7 @@ def _format_tle(satnum: int, epoch_str: str, inc_deg: float, raan_deg: float,
     c1 = list(_L1_TEMPLATE[:68])
     c1[2:7] = list(f"{satnum:05d}")
     # 每颗仿真星必须有唯一国际编号（9:17）；否则 nena 等按 intl-designator
-    # 排序恢复 flag 的题会把 27 颗星折叠成同一把钥匙。
+    # 排序恢复 flag 的题会把全部卫星折叠成同一把钥匙。
     if satnum >= 70000:
         c1[9:17] = list(f"26{satnum - 70000:03d}A  ")
     c1[18:32] = list(epoch_str)
@@ -143,7 +143,7 @@ def _sim_epoch() -> datetime:
 
 
 def build_constellation_tle() -> tuple[str, list[dict]]:
-    """返回 (TLE 文本, 元数据列表)，27 颗星按 config.CONSTELLATIONS 顺序。"""
+    """返回 (TLE 文本, 元数据列表)，全部卫星按 config.CONSTELLATIONS 顺序。"""
     from . import orbit
 
     epoch = _sim_epoch()

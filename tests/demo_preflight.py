@@ -60,8 +60,8 @@ def main() -> None:
         check(False, "服务健康", str(exc))
         return
     check(h.get("ok"), "服务健康")
-    check(h.get("satellites") == {"leo": 10, "meo": 10, "geo": 7},
-          "三轨道 27 星（LEO 10 / MEO 10 / GEO 7）", str(h.get("satellites")))
+    check(h.get("satellites") == {"leo": 10, "meo": 10, "geo": 10},
+          "三轨道 30 星（LEO 10 / MEO 10 / GEO 10）", str(h.get("satellites")))
     check(h.get("challenges") == 8, "8 类星上载荷", str(h.get("challenges")))
 
     # 2. 磁盘水位：这是同机邻居日志暴涨时最先崩的地方

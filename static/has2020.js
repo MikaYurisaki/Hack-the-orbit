@@ -133,7 +133,7 @@ export const HAS_CATEGORIES = [
       { name: "1201 Alarm", slug: "apollo_gcm", diff: 4, mode: "nc", deployed: true,
         desc: "这份阿波罗 1201 告警历史资料里藏着 flag" },
       { name: "Rogue Base Station", slug: "rogue", diff: 5, mode: "nc+附件", deployed: true,
-        desc: "有台不明发射机占着你的频段，7 颗 GEO 卫星都收到了信号，找出伪基站在哪" },
+        desc: "有台不明发射机占着你的频段，多颗 GEO 卫星都收到了信号，找出伪基站在哪" },
     ],
   },
   {
@@ -147,7 +147,7 @@ export const HAS_CATEGORIES = [
       { name: "Black Hole", slug: "black_hole", diff: 2, mode: "nc", deployed: true,
         desc: "这颗星每次连接都会换一套编码，它给出一条编码后的报文，在有限次提问里还原原文发回去" },
       { name: "Fun in the Sun", slug: "sunfun", diff: 2, mode: "nc", deployed: true,
-        desc: "在指定时刻，算出 L01-01 太阳帆板（-X 轴）指向太阳所需的姿态四元数" },
+        desc: "在指定时刻，算出这颗中继卫星太阳帆板（-X 轴）指向太阳所需的姿态四元数" },
       { name: "Once Unop a Dijkstar", slug: "dijkstar", diff: 3, diffOfficial: false, mode: "nc", deployed: true,
         desc: "Starlunk 的路由程序被破坏了，修好它，算出从邮轮到檀香山该走的卫星路线" },
     ],

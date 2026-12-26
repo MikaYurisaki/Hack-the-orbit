@@ -71,8 +71,9 @@ CHALLENGE_SATELLITE_IDS = tuple(CHALLENGE_SATELLITES)
 #   * 新兵营 3 题放 GEO：对西安恒定可见，不用死等过境窗口；
 #   * 地面段 5 题对应 5 个敌方地面站 GS-02..GS-06（开局全部可攻击）；
 #   * 重分析/长会话题放 GEO + MEO（可见窗口长），短平快交互题放 LEO；
-#   * 27 颗卫星各有一道 2020 题；HaaS 2022 的 3 题复用既有卫星节点（一星多题），
-#     不再有"无需绑定节点"的独立题：编码服务→G02，星间路由→G03，对日指向→L01-01。
+#   * 27 颗卫星各有一道 2020 题；HaaS 2022 的 3 道难题挂到新增的 GEO 中继节点
+#     G08/G09/G10（不与 2020 题共用卫星）：编码服务(black_hole)→G08，
+#     星间路由(dijkstar)→G09，对日指向(sunfun)→G10。
 HAS_NODE_MAP: dict[str, str] = {
     # 新兵训练营 → GEO 恒定可见
     "basic-file": "G01",
@@ -110,10 +111,10 @@ HAS_NODE_MAP: dict[str, str] = {
     "rfmagic": "L02-03",
     "tweet": "L02-04",
     "apollo_gcm": "L02-05",
-    # HaaS 2022 真题：接到既有卫星节点（与 2020 题共用该星，同样受过境/ISL 门控）
-    "black_hole": "G02",
-    "dijkstar": "G03",
-    "sunfun": "L01-01",
+    # HaaS 2022 真题：挂在新增的 GEO 中继节点，不与 2020 题共用卫星
+    "black_hole": "G08",
+    "dijkstar": "G09",
+    "sunfun": "G10",
 }
 HAS_GROUND_SLUGS = tuple(s for s, n in HAS_NODE_MAP.items() if n.startswith("GS-"))
 
@@ -322,7 +323,7 @@ ORBIT_DEFS: dict[str, dict] = {
         },
     },
     "geo": {
-        "label": "GEO · 中继星座 7 星",
+        "label": "GEO · 中继星座 10 星",
         "short": "GEO",
         "mode": "fixed_longitude",
         "alt_km": 35786.0,
@@ -330,7 +331,7 @@ ORBIT_DEFS: dict[str, dict] = {
         "loss_floor": 0.002,
         "loss_slope": 0.01,
         "color": "#c47a1e",
-        "note": "4 颗主经度中继星 + 3 颗附加中继星，对西安近乎恒定可见，单程传播时延约 120ms，与 LEO 的切换体验完全不同。",
+        "note": "4 颗主经度中继星 + 6 颗附加中继星，对西安近乎恒定可见，单程传播时延约 120ms，与 LEO 的切换体验完全不同。",
         "constellation": {
             "longitudes_deg": [75.0, 105.0, 135.0, 165.0],
             "family_cycle": ["nav-spoof", "ground-station", "ccsds-overflow", "weak-prng"],
@@ -341,6 +342,10 @@ ORBIT_DEFS: dict[str, dict] = {
                 {"id": "G05", "label": "RELAY-05", "lon_deg": 85.0, "family": "ground-ops"},
                 {"id": "G06", "label": "RELAY-06", "lon_deg": 55.0, "family": "relay"},
                 {"id": "G07", "label": "RELAY-07", "lon_deg": 145.0, "family": "relay"},
+                # HaaS 2022 三道难题的专用节点：新增 GEO 星，不占用 2020 题卫星
+                {"id": "G08", "label": "RELAY-08", "lon_deg": 65.0, "family": "relay"},
+                {"id": "G09", "label": "RELAY-09", "lon_deg": 115.0, "family": "relay"},
+                {"id": "G10", "label": "RELAY-10", "lon_deg": 175.0, "family": "relay"},
             ],
             "isl_max_range_km": 85000.0,
             "isl_processing_ms": 1.2,
