@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hack the Orbit · 演练态势</title>
+<link rel="stylesheet" href="/static/drill.css?v=13">
+</head>
+<body>
+<div class="d-grid" aria-hidden="true"></div>
+<div class="d-scan" aria-hidden="true"></div>
+
+<div id="app">
+  <header class="d-top d-panel">
+    <div class="d-brand">
+      <span class="mark">◈</span>
+      <b>HACK <span>THE</span> ORBIT</b>
+      <span class="sub">演练态势</span>
+    </div>
+    <div class="d-top-mid">
+      <span><i class="live-dot"></i>实时遥测</span>
+      <span id="d-clock">--:--:--</span>
+      <span>遥测周期 <b>1.0s</b></span>
+    </div>
+    <div class="d-top-right">
+      <a class="d-back" href="/" title="返回 CTF 靶场">CTF</a>
+    </div>
+  </header>
+
+  <section class="d-ticker d-panel" aria-live="polite">
+    <div class="d-ticker-label">实时播报</div>
+    <div class="d-feed">
+      <div class="d-feed-main" id="d-feed-main">
+        <span class="t">--:--:--</span>
+        <span class="src">--</span>
+        <span class="arrow">➜</span>
+        <span class="src">--</span>
+        <span class="method">等待攻击事件</span>
+      </div>
+      <div class="d-feed-sub" id="d-feed-sub"></div>
+    </div>
+  </section>
+
+  <main class="d-stage d-panel purple">
+    <canvas id="d-canvas"></canvas>
+    <div class="d-labels" id="d-labels"></div>
+
+    <div class="d-stage-hud">
+      <div class="d-hud-chip">告警等级<b id="hud-alert">NOMINAL</b></div>
+      <div class="d-hud-chip">在轨节点<b id="hud-sats">7/7</b></div>
+      <div class="d-hud-chip">轨道偏差<b id="hud-dev">0.00 km</b></div>
+    </div>
+
+    <div class="d-legend" id="d-legend"></div>
+    <aside class="d-inspect" id="d-inspect" hidden></aside>
+  </main>
+
+  <section class="d-bottom" id="d-bottom">
+    <div class="d-panel purple d-pad" id="own-panel">
+      <div class="d-head">
+        <h2>我方卫星实时状态</h2>
+        <span class="tag">06 · TELEMETRY</span>
+      </div>
+      <div class="own-id">
+        <div class="own-orb" id="own-orb"></div>
+        <div class="own-name"><b>6 号卫星</b></div>
+        <div class="own-state" id="own-state">NOMINAL</div>
+      </div>
+      <div class="bays">
+        <div class="bay" id="bay-payload"><span>PAYLOAD</span><b>在线</b></div>
+        <div class="bay" id="bay-comms"><span>COMMS</span><b>在线</b></div>
+        <div class="bay" id="bay-adcs"><span>ADCS</span><b>在线</b></div>
+      </div>
+      <div class="metrics">
+        <div class="metric"><label>链路余量</label><b id="m-margin">--</b><div class="bar-track"><div class="bar-fill" id="bar-margin"></div></div></div>
+        <div class="metric"><label>丢包率</label><b id="m-loss">--</b><div class="bar-track"><div class="bar-fill" id="bar-loss"></div></div></div>
+        <div class="metric"><label>单程时延</label><b id="m-delay">--</b><div class="bar-track"><div class="bar-fill" id="bar-delay"></div></div></div>
+        <div class="metric"><label>时延抖动</label><b id="m-jitter">--</b><div class="bar-track"><div class="bar-fill" id="bar-jitter"></div></div></div>
+        <div class="metric"><label>可用带宽</label><b id="m-bw">--</b><div class="bar-track"><div class="bar-fill" id="bar-bw"></div></div></div>
+        <div class="metric"><label>指向误差</label><b id="m-point">--</b><div class="bar-track"><div class="bar-fill" id="bar-point"></div></div></div>
+      </div>
+    </div>
+
+    <div class="d-panel d-pad">
+      <div class="d-head">
+        <h2>遭遇威胁与处置</h2>
+        <span class="tag">THREAT &amp; RESPONSE</span>
+      </div>
+      <div class="treat-list" id="d-treats"></div>
+    </div>
+
+    <div class="d-panel d-pad">
+      <div class="d-head">
+        <h2>星上安全策略</h2>
+        <span class="tag">ONBOARD POLICY</span>
+      </div>
+      <div class="policy-list" id="d-policies"></div>
+    </div>
+
+    <div class="d-panel red d-pad d-blueforce">
+      <div class="d-head">
+        <h2>对端节点态势</h2>
+        <span class="tag">06 NODES</span>
+      </div>
+      <div class="blue-grid" id="d-blue-grid"></div>
+    </div>
+  </section>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "/static/vendor/three.module.js"
+  }
+}
+</script>
+<script type="module" src="/static/drill.js?v=13"></script>
+</body>
+</html>

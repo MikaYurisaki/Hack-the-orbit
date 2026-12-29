@@ -81,36 +81,27 @@ async def main():
         ver = await evaluate("document.querySelector('script[type=module]').src")
         check("静态资源为 v=9q", "v=9q" in str(ver), ver)
 
-        # --- 1. 形态徽标可点 + 预览切换 ---
+        # --- 1. 右上角唯一形态按钮：演练版 → 演练态势页，演练页 CTF → 返回靶场 ---
         badge_tag = await evaluate("document.getElementById('edition-badge').tagName")
-        check("形态徽标是 button", badge_tag == "BUTTON", badge_tag)
+        check("形态按钮是 button", badge_tag == "BUTTON", badge_tag)
         label0 = await evaluate("document.getElementById('edition-badge').textContent")
-        check("初始标签为演练专业版", "演练" in str(label0), label0)
+        check("CTF 页按钮标签为演练版", "演练版" in str(label0), label0)
+        check("不再单独列出演练态势入口", await evaluate("!document.getElementById('drill-entry')") is True)
         hidden0 = await evaluate("getComputedStyle(document.getElementById('ad-submit-btn')).display")
         check("演练版也显示 flag 提交框（不因形态隐藏）", hidden0 != "none", hidden0)
         console0 = await evaluate("getComputedStyle(document.querySelector('.atk-detail-panel')).display")
         check("演练版显示攻击页题目详情区", console0 != "none", console0)
-
-        # 点击徽标切到 CTF 预览
-        await evaluate("document.getElementById('edition-badge').click()")
-        await asyncio.sleep(0.5)
-        label1 = await evaluate("document.getElementById('edition-badge').textContent")
-        check("点击后切到 CTF 预览", "CTF" in str(label1), label1)
         body_ed = await evaluate("document.body.dataset.edition")
-        check("body.edition 变为 ctf", body_ed == "ctf", body_ed)
+        check("body.edition 为 range", body_ed == "range", body_ed)
         cap_disp = await evaluate("!!document.getElementById('bus-panel') || !!document.getElementById('capture-panel') || !!document.getElementById('console-input')")
         check("攻击终端已移除三舱、占领与旧命令控制台", cap_disp is False, cap_disp)
         form_disp = await evaluate("getComputedStyle(document.getElementById('ad-submit-btn')).display")
         check("攻击页保留 FLAG 提交按钮", form_disp != "none", form_disp)
-        # 服务端形态不受影响
+        drill_src = urllib.request.urlopen(BASE + "/static/drill.html", timeout=5).read().decode("utf-8", "replace")
+        check("演练页返回按钮为 CTF", 'class="d-back" href="/"' in drill_src and ">CTF</a>" in drill_src)
+        check("演练页无额外切换组", 'class="d-switch"' not in drill_src)
         health2 = json.loads(urllib.request.urlopen(BASE + "/api/health", timeout=5).read())
-        check("前端预览不改服务端形态", health2.get("edition") == "range", health2.get("edition"))
-
-        # 切回来
-        await evaluate("document.getElementById('edition-badge').click()")
-        await asyncio.sleep(0.4)
-        label2 = await evaluate("document.getElementById('edition-badge').textContent")
-        check("再次点击切回演练版", "演练" in str(label2), label2)
+        check("服务端形态为 range", health2.get("edition") == "range", health2.get("edition"))
 
         # --- 2. 攻击页核心元素：3D 地球 + 卫星详情 + 剩余时间 + 非直连警告 + FLAG 提交 ---
         for eid in ("atk-globe-host", "contact-timer", "ct-remain", "ct-sub",

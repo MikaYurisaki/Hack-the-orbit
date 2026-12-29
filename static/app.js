@@ -61,16 +61,12 @@ const $ = (id) => document.getElementById(id);
 const EDITION_VIEW_KEY = "orbit-edition-view";
 const EDITION_LABEL = { ctf: "CTF 版", range: "演练版" };
 
-/* 形态徽标只切界面预览，服务端能力不变。 */
+/* 右上角唯一形态按钮：点击切到演练态势页，服务端形态不变。 */
 function renderEditionBadge() {
   const badge = $("edition-badge");
   if (!badge) return;
-  const isPreview = viewEdition !== serverEdition;
-  badge.textContent = EDITION_LABEL[viewEdition] || viewEdition || "···";
-  badge.title = isPreview
-    ? `界面预览：${EDITION_LABEL[viewEdition]} · 点击切回`
-    : "切换界面预览：CTF 版 / 演练版";
-  badge.classList.toggle("previewing", !!isPreview);
+  badge.textContent = "演练版";
+  badge.title = "切换到演练态势";
 }
 
 function setViewEdition(next, announce = true) {
@@ -88,26 +84,18 @@ function setViewEdition(next, announce = true) {
 }
 
 function toggleEditionView() {
-  if (!serverEdition) return toast("形态尚未就绪", "warn");
-  setViewEdition(viewEdition === "range" ? "ctf" : "range");
+  location.href = "/static/drill.html";
 }
 
 function applyEdition(data) {
   if (!data || !data.edition) return;
   editionInfo = data;
   serverEdition = data.edition;
-  // 首次：沿用上次预览选择；服务端形态变化时（重启切了环境变量）以服务端为准。
-  const serverChanged = lastServerEdition !== null && lastServerEdition !== serverEdition;
-  if (!viewEdition || serverChanged) {
-    let saved = null;
-    try { saved = localStorage.getItem(EDITION_VIEW_KEY); } catch (e) { /* ignore */ }
-    viewEdition = (!serverChanged && (saved === "ctf" || saved === "range")) ? saved : serverEdition;
-    if (serverChanged) {
-      try { localStorage.setItem(EDITION_VIEW_KEY, serverEdition); } catch (e) { /* ignore */ }
-    }
-  }
+  // 形态完全由服务端下发，不再保留前端预览态
+  viewEdition = serverEdition;
   lastServerEdition = serverEdition;
   document.body.dataset.edition = viewEdition;
+  try { localStorage.removeItem(EDITION_VIEW_KEY); } catch (e) { /* ignore */ }
   // 虚拟端已收敛为 CTF 靶场：蓝军/占领留给飞腾派硬件端，UI 不再显示。
   const blueWrap = $("bridge-blue-wrap");
   if (blueWrap) blueWrap.hidden = true;
