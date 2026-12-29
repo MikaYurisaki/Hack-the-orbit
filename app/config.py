@@ -252,7 +252,7 @@ LINK_MAX_RETRIES = 4
 LINK_RTO_BASE_SEC = 0.25
 LINK_RTO_MAX_SEC = 3.0
 
-# 动态 flag 签名密钥，生产环境应从环境变量注入
+# 动态 flag 签名密钥；默认值仅供本地离线演示，部署时必须通过 RANGE_FLAG_SECRET 覆盖
 FLAG_SECRET = os.environ.get("RANGE_FLAG_SECRET", "m1-local-demo-secret-change-me")
 
 # 默认展示轨道，可用 RANGE_ACTIVE_ORBIT 覆盖
