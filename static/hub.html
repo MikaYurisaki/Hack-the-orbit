@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>题目自主接入 · Hack the Orbit</title>
+<link rel="stylesheet" href="/static/style.css?v=9q-r10">
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #070d17; color: #dce6f2; font-family: "Chakra Petch", "Rajdhani", system-ui, sans-serif; }
+  .hub-top { display: flex; align-items: center; justify-content: space-between; padding: 14px 28px; border-bottom: 1px solid #1e334a; background: #0a1322; }
+  .hub-top b { font-size: 18px; letter-spacing: 1px; }
+  .hub-top b span { color: #4bd6c8; }
+  .hub-links { display: flex; gap: 10px; }
+  .hub-links a { color: #9fc0dc; text-decoration: none; border: 1px solid #27425e; padding: 7px 14px; font-size: 13px; }
+  .hub-links a:hover { color: #fff; border-color: #4bd6c8; }
+  .hub-wrap { max-width: 1360px; margin: 0 auto; padding: 24px 28px 48px; }
+  .hub-grid { display: grid; grid-template-columns: 1fr 1.15fr; gap: 20px; }
+  .hub-card { background: linear-gradient(160deg,#0d1a2b,#091320); border: 1px solid #23405c; box-shadow: inset 0 0 24px #0a2b3d55; padding: 20px 22px; clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px)); }
+  .hub-card h2 { margin: 0 0 4px; font-size: 17px; color: #eaf4ff; }
+  .hub-card .sub { margin: 0 0 16px; font-size: 12px; color: #7895b0; }
+  .hub-field { display: block; margin-bottom: 12px; }
+  .hub-field > span { display: block; font-size: 12px; color: #8fb0cc; margin-bottom: 5px; }
+  .hub-field input, .hub-field textarea { width: 100%; box-sizing: border-box; background: #07111e; border: 1px solid #284865; color: #e6f2ff; padding: 9px 11px; font: inherit; font-size: 13px; }
+  .hub-field textarea { min-height: 66px; resize: vertical; }
+  .hub-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .hub-btn { background: #123b4d; border: 1px solid #3bd3c4; color: #d9fffb; padding: 9px 18px; cursor: pointer; font: inherit; font-size: 13px; }
+  .hub-btn:hover { background: #1a5568; }
+  .hub-btn.ghost { background: transparent; border-color: #2f4d68; color: #a8c4dc; }
+  .hub-btn.small { padding: 4px 10px; font-size: 12px; }
+  .hub-msg { margin-top: 12px; font-size: 12px; min-height: 18px; color: #7ee2c8; }
+  .hub-msg.err { color: #ff8b8b; }
+  table.hub-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .hub-table th, .hub-table td { text-align: left; padding: 8px 8px; border-bottom: 1px solid #1c3248; }
+  .hub-table th { color: #7895b0; font-weight: 500; }
+  .hub-table td { color: #c8d9e9; }
+  .hub-tag { display: inline-block; padding: 2px 7px; font-size: 11px; border: 1px solid #2d4d69; }
+  .hub-tag.pending { color: #ffc978; border-color: #8a6530; }
+  .hub-tag.approved { color: #7ee2c8; border-color: #2a7d6e; }
+  .hub-tag.rejected { color: #ff8b8b; border-color: #8a3d43; }
+  .hub-empty { color: #64809a; font-size: 12px; padding: 14px 0; }
+  .hub-tools { display: flex; gap: 8px; margin-bottom: 12px; }
+  .hub-tools input { background: #07111e; border: 1px solid #284865; color: #e6f2ff; padding: 7px 10px; font: inherit; font-size: 12px; flex: 1; }
+  .hash { font-family: monospace; color: #6f8fab; }
+</style>
+</head>
+<body>
+<header class="hub-top">
+  <b>HACK <span>THE</span> ORBIT · 题目自主接入</b>
+  <div class="hub-links">
+    <a href="/">返回 CTF 靶场</a>
+    <a href="/static/drill.html">演练版</a>
+  </div>
+</header>
+
+<div class="hub-wrap">
+  <div class="hub-grid">
+    <section class="hub-card">
+      <h2>提交自研题目包</h2>
+      <p class="sub">按规范打包上传，平台完成校验与合规留痕后进入人工审核</p>
+      <label class="hub-field"><span>选择题目包（.zip，≤ 8 MB）</span>
+        <input id="pkg" type="file" accept=".zip,application/zip">
+      </label>
+      <label class="hub-field"><span>提交人代号</span>
+        <input id="submitter" placeholder="默认使用当前登录代号">
+      </label>
+      <label class="hub-field"><span>合规声明（原创或已获授权，不含恶意代码，不针对真实信息系统）</span>
+        <textarea id="declaration" placeholder="本题目为本人原创，不含恶意代码，不针对任何真实信息系统，授权平台用于教学与演练"></textarea>
+      </label>
+      <div class="hub-row">
+        <button class="hub-btn" id="do-submit">提交审核</button>
+        <a class="hub-btn ghost" href="/api/hub/template">下载示例题目包</a>
+      </div>
+      <div class="hub-msg" id="submit-msg"></div>
+    </section>
+
+    <section class="hub-card">
+      <h2>我的提交</h2>
+      <p class="sub">提交记录与审核回执，状态由服务端保存</p>
+      <div id="mine" class="hub-empty">登录后显示</div>
+    </section>
+
+    <section class="hub-card">
+      <h2>平台审核</h2>
+      <p class="sub">审核通过后登记到题目目录，由平台方按登记信息部署接入</p>
+      <div class="hub-tools">
+        <input id="admin-token" type="password" placeholder="管理员令牌（未配置时留空即可）">
+        <button class="hub-btn small" id="load-queue">载入队列</button>
+      </div>
+      <div id="queue" class="hub-empty">点击载入队列</div>
+    </section>
+
+    <section class="hub-card">
+      <h2>已上线题目目录</h2>
+      <p class="sub">经审核登记的用户自研题目，纳入统一节点映射与判分体系</p>
+      <div id="catalog" class="hub-empty">加载中…</div>
+    </section>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+function session() {
+  try { return JSON.parse(localStorage.getItem("orbit-team") || "null"); } catch (e) { return null; }
+}
+async function api(path, body) {
+  const opt = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
+  const r = await fetch(path, opt);
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.detail || ("HTTP " + r.status));
+  return d;
+}
+function statusTag(s) {
+  return `<span class="hub-tag ${esc(s)}">${esc(s === "pending" ? "待审核" : s === "approved" ? "已通过" : "已驳回")}</span>`;
+}
+function renderRows(rows, withReview) {
+  if (!rows || !rows.length) return '<div class="hub-empty">暂无记录</div>';
+  return `<table class="hub-table"><tr><th>标识 / 标题</th><th>节点</th><th>端口</th><th>状态</th>${withReview ? "<th>操作</th>" : ""}</tr>` +
+    rows.map(r => `<tr>
+      <td><b>${esc(r.slug || r.title)}</b><br>${esc(r.title || r.description || "")}<br><span class="hash">${esc((r.sha256 || "").slice(0, 12))}</span></td>
+      <td>${esc(r.node || "-")}</td>
+      <td>${esc(r.port || "-")}</td>
+      <td>${statusTag(r.status || "approved")}${r.review_note ? "<br>" + esc(r.review_note) : ""}</td>
+      ${withReview ? `<td>${r.status === "pending" ? `<button class="hub-btn small" data-dec="approve" data-id="${r.id}">通过</button> <button class="hub-btn small ghost" data-dec="reject" data-id="${r.id}">驳回</button>` : ""}</td>` : ""}
+    </tr>`).join("") + "</table>";
+}
+async function refreshMine() {
+  const t = session();
+  if (!t) { $("mine").innerHTML = '<div class="hub-empty">请先在 CTF 靶场注册登录</div>'; return; }
+  try {
+    const d = await api("/api/hub/submissions?token=" + encodeURIComponent(t.token));
+    $("mine").innerHTML = renderRows(d.submissions, false);
+  } catch (e) { $("mine").innerHTML = '<div class="hub-empty">' + esc(e.message) + "</div>"; }
+}
+async function refreshCatalog() {
+  try {
+    const d = await api("/api/hub/catalog");
+    $("catalog").innerHTML = renderRows(d.catalog, false);
+  } catch (e) { $("catalog").innerHTML = '<div class="hub-empty">' + esc(e.message) + "</div>"; }
+}
+async function refreshQueue() {
+  try {
+    const r = await fetch("/api/hub/queue", { headers: { "X-Admin-Token": $("admin-token").value } });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || ("HTTP " + r.status));
+    $("queue").innerHTML = renderRows(d.submissions, true);
+  } catch (e) { $("queue").innerHTML = '<div class="hub-empty">' + esc(e.message) + "</div>"; }
+}
+$("do-submit").onclick = async () => {
+  const box = $("submit-msg");
+  box.className = "hub-msg";
+  box.textContent = "校验中…";
+  const t = session();
+  const file = $("pkg").files[0];
+  if (!t) { box.className = "hub-msg err"; box.textContent = "请先在 CTF 靶场注册登录"; return; }
+  if (!file) { box.className = "hub-msg err"; box.textContent = "请选择 .zip 题目包"; return; }
+  try {
+    const buf = await file.arrayBuffer();
+    let bin = "";
+    const bytes = new Uint8Array(buf);
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    const d = await api("/api/hub/submit", {
+      token: t.token,
+      submitter: $("submitter").value.trim() || t.name,
+      declaration: $("declaration").value,
+      data_b64: btoa(bin),
+    });
+    box.textContent = `已提交：${d.submission.slug} · 端口 ${d.submission.port} · 等待审核`;
+    refreshMine();
+  } catch (e) { box.className = "hub-msg err"; box.textContent = e.message; }
+};
+$("load-queue").onclick = refreshQueue;
+$("queue").onclick = async (ev) => {
+  const btn = ev.target.closest("button[data-dec]");
+  if (!btn) return;
+  try {
+    const r = await fetch("/api/hub/review", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Admin-Token": $("admin-token").value },
+      body: JSON.stringify({ id: Number(btn.dataset.id), decision: btn.dataset.dec, reviewer: "platform" }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || ("HTTP " + r.status));
+    refreshQueue(); refreshCatalog(); refreshMine();
+  } catch (e) { alert(e.message); }
+};
+refreshMine(); refreshCatalog();
+</script>
+</body>
+</html>

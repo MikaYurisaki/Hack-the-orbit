@@ -28,7 +28,7 @@ from . import access as accessmod
 from . import blue as satblue
 from . import bus as satbus
 from . import capture as satcapture
-from . import challenges, config, gs as gsmod, gsblue, has, has_map, ipnet, rf, satnet
+from . import challenges, challenge_hub, config, gs as gsmod, gsblue, has, has_map, ipnet, rf, satnet
 from .challenges import DEFAULT_BY_FAMILY, ORDERED, REGISTRY, resolve
 from .link_proxy import LinkProxy
 from .orbit import ConstellationEngine, universe_probe, universe_snapshot
@@ -152,6 +152,7 @@ def init_db() -> sqlite3.Connection:
     conn = sqlite3.connect(config.DB_PATH, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    challenge_hub.init_schema(conn)
 
     _ensure_column(conn, "teams", "active_challenge", "TEXT NOT NULL DEFAULT 'L01-01'")
     # 账号体系：口令只存 PBKDF2 派生值 + 每队独立 salt，不落明文。
@@ -2399,3 +2400,77 @@ app.mount("/static", StaticFiles(directory=config.STATIC_DIR), name="static")
 @app.get("/")
 async def index():
     return FileResponse(config.STATIC_DIR / "index.html")
+
+
+# ---------------------------------------------------------------- 题目自主接入与合规审核
+@app.get("/api/hub/template")
+async def hub_template():
+    """下载规范示例题目包，供作者按格式准备自研 CTF 题目。"""
+    return Response(
+        content=challenge_hub.template_package(),
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="challenge-template.zip"'},
+    )
+
+
+@app.post("/api/hub/submit")
+async def hub_submit(body: dict):
+    assert DB is not None
+    token = body.get("token") or ""
+    team = team_by_token(token)
+    if team is None:
+        raise HTTPException(status_code=401, detail="invalid token")
+    try:
+        result = challenge_hub.submit(
+            DB,
+            data_b64=body.get("data_b64", ""),
+            declaration=body.get("declaration", ""),
+            submitter=body.get("submitter") or team["name"],
+            team_id=int(team["id"]),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "submission": result}
+
+
+@app.get("/api/hub/submissions")
+async def hub_submissions(token: str = ""):
+    assert DB is not None
+    team = team_by_token(token)
+    if team is None:
+        raise HTTPException(status_code=401, detail="invalid token")
+    return {"submissions": challenge_hub.list_submissions(DB, team_id=int(team["id"]), admin=False)}
+
+
+@app.post("/api/hub/review")
+async def hub_review(body: dict, request: Request):
+    assert DB is not None
+    ok, why = challenge_hub.check_admin(request.headers.get("x-admin-token"))
+    if not ok:
+        raise HTTPException(status_code=403, detail=why)
+    try:
+        result = challenge_hub.review(
+            DB,
+            sub_id=int(body.get("id", -1)),
+            decision=str(body.get("decision", "")),
+            note=str(body.get("note", "")),
+            reviewer=str(body.get("reviewer") or "platform"),
+        )
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "review": result}
+
+
+@app.get("/api/hub/queue")
+async def hub_queue(request: Request):
+    assert DB is not None
+    ok, why = challenge_hub.check_admin(request.headers.get("x-admin-token"))
+    if not ok:
+        raise HTTPException(status_code=403, detail=why)
+    return {"submissions": challenge_hub.list_submissions(DB, admin=True)}
+
+
+@app.get("/api/hub/catalog")
+async def hub_catalog():
+    assert DB is not None
+    return {"catalog": challenge_hub.catalog(DB)}

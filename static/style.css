@@ -1124,6 +1124,7 @@ body[data-view="has"] #view-has { display: block; }
 }
 .has-source a { color: var(--cyan); text-decoration: none; border-bottom: 1px dashed rgba(87, 226, 255, .5); }
 .has-source a:hover { color: #fff; }
+.has-source .hub-entry { margin-left: auto; border: 1px solid rgba(87, 226, 255, .45); border-bottom: 1px solid rgba(87, 226, 255, .45); padding: 4px 12px; font-size: 12px; }
 
 .has-cats { display: flex; flex-direction: column; gap: 34px; }
 .has-cat { position: relative; }

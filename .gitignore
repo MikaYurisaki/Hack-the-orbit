@@ -12,6 +12,7 @@ data/*.db-shm
 data/*.db-wal
 data/has_seed_map.json
 data/has_attach/
+data/hub_packages/
 data/*.bak
 flags/
 logs/

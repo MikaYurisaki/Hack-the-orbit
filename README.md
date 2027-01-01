@@ -19,6 +19,7 @@
 | 靶标容器增删改与扩展机制 | [图2-1 靶标资源管理流程](docs/images/fig2_target_lifecycle.png) |
 | 硬件接入后的运行结果 | [演练版在线页](http://119.45.187.186:18080/static/drill.html) · [防御成功](docs/screenshots/drill_blocked.png) · [星历欺骗](docs/screenshots/drill_taken.png) · [上行洪泛](docs/screenshots/drill_ddos.png) |
 | 完整论证与指标 | [可行性研究报告.docx](docs/可行性研究报告.docx) · [PPT 制作大纲](docs/PPT大纲_三航杯.md) |
+| 用户自主添加题目 | [题目接入页](/static/hub.html) · [题目接入规范](docs/题目接入规范.md) |
 | 实验流程与题型教学 | [实验手册_v0.1.md](docs/实验手册_v0.1.md) · [演示脚本.md](docs/演示脚本.md) |
 | 上游赛题来源与合规说明 | [UPSTREAM.md](UPSTREAM.md) |
 
@@ -49,6 +50,7 @@
 - **识别即权限与零提示**：目标星必须先被直连可见或探针沿 ISL 回传身份才能锁定；界面、靶标 banner、帮助文本和 API 均不暴露载荷类型与解题提示。
 - **攻防后果与蓝军**：攻破写入姿态偏置，指向误差吃掉链路余量并拖低带宽，星体在态势图上晃动变红；专业版含持续占领状态机与蓝军 FDIR 遏制/复位，公益版 `RANGE_EDITION=ctf` 关闭这两项能力。
 - **链路与射频计算进入数据通路**：星地/星间链路预算、姿态增益、RF 干信比与 GNSS 单点定位均作用于真实交互数据，详见 `docs/无线干扰与GNSS欺骗.md`。
+- **题目自主接入与合规审核**：教师与题目作者可按规范打包上传自研 CTF 卫星题目，系统完成格式校验、节点与端口冲突检查、合规声明留痕与人工审核，审核通过后登记到统一题目目录，由平台方按登记信息部署接入；上传包不直接执行，不改轨道内核与现有题库。详见 `docs/题目接入规范.md`。
 
 ## 快速启动
 
@@ -129,21 +131,23 @@ docker run -d --name orbit-ground-ops --network orbit-inner --ip 172.31.0.11 \
 | `RANGE_SATOS_FAMILIES` | 五族全部 | 由容器承接的载荷族 |
 | `RANGE_SATOS_MAX` | `21` | 同时存活容器上限 |
 | `RANGE_SATOS_IDLE` | `1800` | 闲置回收秒数 |
+| `RANGE_HUB_ADMIN_TOKEN` | 空 | 题目审核管理令牌；设置后审核与队列接口须带 `X-Admin-Token` |
 
 ## 目录
 
 ```
-app/          后端模块：orbit/access/backbone/ipnet/rf/link_proxy/satnet/target/has/main 等
-static/       前端五视图与演练版单页、本地化 Three.js 与字体
-data/         星历、地面站与 ISS TLE 真值源
+app/          后端模块：orbit/access/backbone/ipnet/rf/link_proxy/satnet/target/has/challenge_hub/main 等
+static/       前端五视图、演练版单页与题目接入页、本地化 Three.js 与字体
+data/         星历、地面站与 ISS TLE 真值源，用户题目包留痕目录
 targets/      sat-os、ground-ops 与 Hack-a-Sat 2020/2022 题库及桥接进程
-tests/        30 个自动化测试脚本（离线逻辑、接口、Socket、浏览器与线上回归）
-docs/         可行性研究报告、实验手册、演示脚本、架构图与成品截图
+tests/        31 个自动化测试脚本（离线逻辑、接口、Socket、浏览器与线上回归）
+docs/         可行性研究报告、项目说明、题目接入规范、实验手册、演示脚本、架构图与成品截图
 ```
 
 ## 文档与测试
 
 - `docs/项目说明.md`：系统说明书，客观说明能做什么、不能做什么与操作方式
+- `docs/题目接入规范.md`：用户自研题目包格式、校验规则与审核流程
 - `docs/可行性研究报告.docx`：完整技术方案、架构、案例对应与可行性论证
 - `docs/PPT大纲_三航杯.md`：第 24 届"三航杯"逐页制作大纲
 - `docs/实验手册_v0.1.md`：题型教学说明、writeup 与修复建议
@@ -153,7 +157,7 @@ docs/         可行性研究报告、实验手册、演示脚本、架构图与
 
 ## 范围与合规
 
-本系统面向教学、竞赛与授权演练，所有卫星、地面站、账号、口令与密钥均为平台内的教学与演练对象，不对真实在轨卫星发送指令，不发射真实射频信号，也不针对任何真实信息系统。硬件节点按统一的渗透测试演练映射接入平台，演练版呈现的即为其运行结果。上游 Hack-a-Sat 赛题按原许可证引入并保留版权声明，详见 [UPSTREAM.md](UPSTREAM.md)。
+本系统面向教学、竞赛与授权演练，所有卫星、地面站、账号、口令与密钥均为平台内的教学与演练对象，不对真实在轨卫星发送指令，不发射真实射频信号，也不针对任何真实信息系统。硬件节点按统一的渗透测试演练映射接入平台，演练版呈现的即为其运行结果。用户自主上传的题目须承诺原创或已获授权、不含恶意代码、不针对真实信息系统，经人工审核后由平台方部署接入。上游 Hack-a-Sat 赛题按原许可证引入并保留版权声明，详见 [UPSTREAM.md](UPSTREAM.md)。
 
 ## License
 

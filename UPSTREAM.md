@@ -4,8 +4,8 @@
 
 ## 自研部分
 
-- 平台内核：`app/`（轨道、拓扑、链路代理、容器调度、判分、RF/GNSS、IP 网络、占领与蓝军等）
-- 前端：`static/`（原生 JavaScript、Three.js 场景、Canvas 2D 拓扑与界面样式）
+- 平台内核：`app/`（轨道、拓扑、链路代理、容器调度、判分、RF/GNSS、IP 网络、占领与蓝军、题目自主接入与合规审核 `challenge_hub.py` 等）
+- 前端：`static/`（原生 JavaScript、Three.js 场景、Canvas 2D 拓扑、演练版与题目接入界面样式）
 - 自研载荷与靶标：`targets/sat-os/`、`targets/ground-ops/`、`app/target.py` 中的五类协议载荷
 - 真值源与配置：`data/`、`app/config.py`、`static/has2020.js`
 - 文档与测试：`docs/`、`tests/`
